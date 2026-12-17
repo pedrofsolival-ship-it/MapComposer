@@ -1,0 +1,34 @@
+# Workspace do MapComposer: conversão de imagens de mapas (pixéis) em mapas vetoriais OCAD.
+[workspace]
+resolver = "3"
+members = ["crates/mc-core", "crates/mc-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# Mesmas versões fixas do purplepen-rust, para partilhar o grafo de dependências.
+eframe = { version = "=0.37.0", default-features = false, features = ["glow", "accesskit", "default_fonts", "clipboard"] }
+egui = "=0.37.0"
+rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+# purplepen-rust (do mesmo autor), revisão fixa: tema, fontes e PanZoom da interface.
+pp-ui = { git = "https://github.com/pedrofsolival-ship-it/purplepen-rust", rev = "886730ccba968ecb213d22a7e90906a74bdf333c" }
+mc-core = { path = "crates/mc-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"

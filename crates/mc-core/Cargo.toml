@@ -1,0 +1,11 @@
+[package]
+name = "mc-core"
+description = "Modelo do projeto do MapComposer (mapas e processos), sem interface"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
