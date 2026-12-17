@@ -1,80 +1,99 @@
-//! O tema do MapComposer: a direção de marca «Baliza» (Direção B, fase 2), com os tokens dos temas claro e escuro,
-//! cantos retos, títulos em Archivo, texto em Atkinson Hyperlegible e números em JetBrains Mono.
+//! O tema do MapComposer, no estilo da Claude (Anthropic): fundos quentes, laranja como acento, cantos arredondados,
+//! títulos com serifa (Lora) e interface em Poppins.
 //!
-//! Os valores vêm da página «Direção B: tokens de design» (origuesser-tokens). Substitui o tema Semi do Purple Pen,
-//! para que o programa tenha aspeto próprio.
+//! Fontes dos valores:
+//! - marca oficial: skill `brand-guidelines` do repositório `anthropics/skills`
+//!   (<https://github.com/anthropics/skills/blob/main/skills/brand-guidelines/SKILL.md>): escuro `#141413`, claro
+//!   `#faf9f5`, cinzento médio `#b0aea5`, cinzento claro `#e8e6dc`, laranja `#d97757`; tipos de letra Poppins e Lora;
+//! - amostrados de capturas da aplicação Claude (dezembro de 2026): os cinzentos neutros do tema escuro (campos e
+//!   seleção), o branco da área de trabalho clara e as cores de sucesso e erro;
+//! - derivados aqui (não oficiais): o fundo dos botões claros, o texto secundário claro e o fundo das barras escuras,
+//!   escolhidos para cumprir o contraste WCAG AA.
+//!
+//! O laranja `#d97757` só tem 3,1:1 com texto branco; o botão primário usa texto escuro `#141413` (5,9:1).
 
 use egui::epaint::text::{FontTweak, VariationCoords};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle, Visuals};
 use std::sync::Arc;
 
-/// As cores de um tema (tokens `color.*`).
+/// As cores de um tema.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paleta {
-    /// `color.surface`: fundo base.
+    /// Área de trabalho: fundo do visualizador.
     pub superficie: Color32,
-    /// `color.surfaceRaised`: cartões, campos, barras.
+    /// Barras laterais e barras superior e de estado.
     pub superficie_elevada: Color32,
-    /// `color.text`: texto principal.
+    /// Fundo dos botões.
+    pub campo: Color32,
+    /// Fundo do item selecionado e dos botões ao passar o cursor.
+    pub selecao: Color32,
+    /// Texto principal.
     pub texto: Color32,
-    /// `color.textMuted`: texto secundário, legendas.
+    /// Texto secundário.
     pub texto_secundario: Color32,
-    /// `color.primary`: ações principais, ligações, destaque.
+    /// Fundo do botão primário.
     pub primaria: Color32,
-    /// `color.onPrimary`: texto e ícones sobre a cor primária.
+    /// Texto sobre o botão primário.
     pub sobre_primaria: Color32,
-    /// `color.accent`: só gráfico (símbolo, barras, marcador).
+    /// O laranja da marca, nos elementos gráficos.
     pub acento: Color32,
-    /// `color.border`: contorno de campos e cartões.
+    /// Contornos e separadores.
     pub contorno: Color32,
-    /// `color.success`.
+    /// Estado positivo.
     pub sucesso: Color32,
-    /// `color.warning`.
+    /// Aviso.
     pub aviso: Color32,
-    /// `color.danger`.
+    /// Erro.
     pub perigo: Color32,
-    /// `color.info`.
-    pub info: Color32,
-    /// `color.focusRing`.
-    pub foco: Color32,
 }
 
 const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
+/// Escuro da marca (texto principal e fundos escuros).
+pub const MARCA_ESCURO: Color32 = hex(0x141413);
+/// Claro da marca (fundos claros e texto sobre escuro).
+pub const MARCA_CLARO: Color32 = hex(0xFAF9F5);
+/// Cinzento médio da marca (elementos secundários).
+pub const MARCA_CINZENTO_MEDIO: Color32 = hex(0xB0AEA5);
+/// Cinzento claro da marca (fundos subtis).
+pub const MARCA_CINZENTO_CLARO: Color32 = hex(0xE8E6DC);
+/// Laranja da marca (acento principal).
+pub const MARCA_LARANJA: Color32 = hex(0xD97757);
+
 /// O tema claro.
 pub const CLARO: Paleta = Paleta {
     superficie: hex(0xFFFFFF),
-    superficie_elevada: hex(0xF3F2EF),
-    texto: hex(0x111111),
-    texto_secundario: hex(0x575550),
-    primaria: hex(0xC2410C),
-    sobre_primaria: hex(0xFFFFFF),
-    acento: hex(0xFF6A13),
-    contorno: hex(0x8A8780),
-    sucesso: hex(0x1A7F37),
+    superficie_elevada: MARCA_CLARO,
+    campo: hex(0xF0EEE6),
+    selecao: MARCA_CINZENTO_CLARO,
+    texto: MARCA_ESCURO,
+    texto_secundario: hex(0x6B6A63),
+    primaria: MARCA_LARANJA,
+    sobre_primaria: MARCA_ESCURO,
+    acento: MARCA_LARANJA,
+    contorno: MARCA_CINZENTO_CLARO,
+    sucesso: hex(0x266E2F),
     aviso: hex(0x8A5A00),
-    perigo: hex(0xB91C1C),
-    info: hex(0x1D4ED8),
-    foco: hex(0x111111),
+    perigo: hex(0x863636),
 };
 
 /// O tema escuro.
 pub const ESCURO: Paleta = Paleta {
-    superficie: hex(0x0F0F0E),
-    superficie_elevada: hex(0x1C1B19),
-    texto: hex(0xF5F4F0),
-    texto_secundario: hex(0xABA89F),
-    primaria: hex(0xFF7A3D),
-    sobre_primaria: hex(0x111111),
-    acento: hex(0xFF6A13),
-    contorno: hex(0x6B6862),
-    sucesso: hex(0x4ADE80),
+    superficie: MARCA_ESCURO,
+    superficie_elevada: hex(0x1F1E1D),
+    campo: hex(0x303030),
+    selecao: hex(0x404040),
+    texto: MARCA_CLARO,
+    texto_secundario: MARCA_CINZENTO_MEDIO,
+    primaria: MARCA_LARANJA,
+    sobre_primaria: MARCA_ESCURO,
+    acento: MARCA_LARANJA,
+    contorno: hex(0x303030),
+    sucesso: hex(0x6DB178),
     aviso: hex(0xFBBF24),
-    perigo: hex(0xF87171),
-    info: hex(0x7AA7FF),
-    foco: hex(0xF5F4F0),
+    perigo: hex(0xD99D93),
 };
 
 impl Paleta {
@@ -87,28 +106,31 @@ impl Paleta {
     pub fn do_ui(ui: &egui::Ui) -> &'static Paleta {
         Paleta::de(ui.visuals().dark_mode)
     }
-
-    /// Uma cor com a transparência dada (0 a 255).
-    pub fn com_alfa(c: Color32, alfa: u8) -> Color32 {
-        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alfa)
-    }
 }
 
-/// Tamanhos de letra (tokens `font.size.*`, em pontos), na escala de uma aplicação de secretária.
+/// Tamanhos de letra, em pontos.
 pub mod tamanho {
-    /// `font.size.xs`: legendas e barra de estado.
-    pub const XS: f32 = 13.0;
-    /// `font.size.sm`: texto da interface.
-    pub const SM: f32 = 15.0;
-    /// `font.size.lg`: títulos das secções.
-    pub const LG: f32 = 18.0;
+    /// Legendas e barra de estado.
+    pub const XS: f32 = 12.0;
+    /// Texto da interface.
+    pub const SM: f32 = 14.0;
+    /// Títulos das secções.
+    pub const LG: f32 = 19.0;
 }
 
-/// Família dos títulos (Archivo 800).
+/// Raios dos cantos.
+pub mod raio {
+    /// Botões, campos e itens das listas.
+    pub const CONTROLO: u8 = 8;
+    /// Janelas e menus.
+    pub const JANELA: u8 = 12;
+}
+
+/// Família dos títulos (Lora 600).
 const TITULO: &str = "titulo";
-/// Família dos botões (Archivo 600).
+/// Família dos botões (Poppins Medium).
 const BOTAO: &str = "botao";
-/// Família do texto em negrito (Atkinson Hyperlegible 700).
+/// Família do texto em negrito (Poppins SemiBold).
 const NEGRITO: &str = "negrito";
 
 /// Uma fonte variável num peso (`wght`).
@@ -117,22 +139,17 @@ fn variavel(bytes: &'static [u8], peso: f32) -> Arc<FontData> {
     Arc::new(FontData::from_static(bytes).tweak(tweak))
 }
 
-/// As fontes da marca (licença SIL OFL 1.1, ver `assets/fonts`).
+/// Os tipos de letra da marca (licença SIL OFL 1.1, ver `assets/fonts`).
 pub fn fontes() -> FontDefinitions {
-    let archivo: &'static [u8] = include_bytes!("../../../assets/fonts/Archivo-Variable.ttf");
+    let lora: &'static [u8] = include_bytes!("../../../assets/fonts/Lora-Variable.ttf");
     let mono: &'static [u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Variable.ttf");
+    let estatica = |b: &'static [u8]| Arc::new(FontData::from_static(b));
     let mut f = FontDefinitions::default();
     let dados = [
-        (
-            "Atkinson",
-            Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/AtkinsonHyperlegible-Regular.ttf"))),
-        ),
-        (
-            "Atkinson-Bold",
-            Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/AtkinsonHyperlegible-Bold.ttf"))),
-        ),
-        ("Archivo-600", variavel(archivo, 600.0)),
-        ("Archivo-800", variavel(archivo, 800.0)),
+        ("Poppins-Regular", estatica(include_bytes!("../../../assets/fonts/Poppins-Regular.ttf"))),
+        ("Poppins-Medium", estatica(include_bytes!("../../../assets/fonts/Poppins-Medium.ttf"))),
+        ("Poppins-SemiBold", estatica(include_bytes!("../../../assets/fonts/Poppins-SemiBold.ttf"))),
+        ("Lora-600", variavel(lora, 600.0)),
         ("JetBrainsMono-500", variavel(mono, 500.0)),
     ];
     for (nome, d) in dados {
@@ -143,10 +160,10 @@ pub fn fontes() -> FontDefinitions {
     let com_recurso = |primeira: &str| -> Vec<String> {
         std::iter::once(primeira.to_string()).chain(recurso.iter().cloned()).collect()
     };
-    f.families.insert(FontFamily::Proportional, com_recurso("Atkinson"));
-    f.families.insert(FontFamily::Name(NEGRITO.into()), com_recurso("Atkinson-Bold"));
-    f.families.insert(FontFamily::Name(TITULO.into()), com_recurso("Archivo-800"));
-    f.families.insert(FontFamily::Name(BOTAO.into()), com_recurso("Archivo-600"));
+    f.families.insert(FontFamily::Proportional, com_recurso("Poppins-Regular"));
+    f.families.insert(FontFamily::Name(NEGRITO.into()), com_recurso("Poppins-SemiBold"));
+    f.families.insert(FontFamily::Name(BOTAO.into()), com_recurso("Poppins-Medium"));
+    f.families.insert(FontFamily::Name(TITULO.into()), com_recurso("Lora-600"));
     let mono_recurso: Vec<String> = f.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     f.families
         .insert(FontFamily::Monospace, std::iter::once("JetBrainsMono-500".to_string()).chain(mono_recurso).collect());
@@ -171,61 +188,59 @@ pub fn fonte_negrito(t: f32) -> FontId {
 /// Os visuais do egui de um modo.
 pub fn visuais(escuro: bool) -> Visuals {
     let p = Paleta::de(escuro);
-    let reto = CornerRadius::ZERO;
+    let controlo = CornerRadius::same(raio::CONTROLO);
     let mut v = if escuro { Visuals::dark() } else { Visuals::light() };
-    // Sem `override_text_color`: sobrepor-se-ia ao texto sobre a seleção (`color.onPrimary`).
     v.weak_text_color = Some(p.texto_secundario);
     v.panel_fill = p.superficie_elevada;
     v.window_fill = p.superficie;
     v.window_stroke = Stroke::new(1.0, p.contorno);
-    v.window_corner_radius = reto;
-    v.menu_corner_radius = reto;
-    // `shadow.md`: folhas e menus.
-    let sombra = Color32::from_black_alpha(if escuro { 153 } else { 41 });
-    v.window_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: sombra };
+    v.window_corner_radius = CornerRadius::same(raio::JANELA);
+    v.menu_corner_radius = CornerRadius::same(raio::JANELA);
+    let sombra = Color32::from_black_alpha(if escuro { 120 } else { 30 });
+    v.window_shadow = Shadow { offset: [0, 4], blur: 16, spread: 0, color: sombra };
     v.popup_shadow = v.window_shadow;
     v.extreme_bg_color = p.superficie;
     v.text_edit_bg_color = Some(p.superficie);
-    v.faint_bg_color = p.superficie;
-    v.code_bg_color = p.superficie;
-    v.hyperlink_color = p.primaria;
+    v.faint_bg_color = p.campo;
+    v.code_bg_color = p.campo;
+    v.hyperlink_color = p.texto;
     v.warn_fg_color = p.aviso;
     v.error_fg_color = p.perigo;
-    // Seleção: fundo primário e texto sobre primário.
-    v.selection.bg_fill = p.primaria;
-    v.selection.stroke = Stroke::new(1.0, p.sobre_primaria);
+    // Seleção como na aplicação Claude: fundo neutro, texto normal.
+    v.selection.bg_fill = p.selecao;
+    v.selection.stroke = Stroke::new(1.0, p.texto);
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.superficie_elevada;
     w.noninteractive.weak_bg_fill = p.superficie_elevada;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, Paleta::com_alfa(p.contorno, 110));
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.contorno);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.texto);
-    // Botão secundário: superfície, contorno `color.border`; ao passar, contorno do texto; premido, superfície elevada.
-    w.inactive.weak_bg_fill = p.superficie;
-    w.inactive.bg_fill = Paleta::com_alfa(p.contorno, 140);
-    w.inactive.bg_stroke = Stroke::new(1.0, p.contorno);
+    // Botões sem contorno: fundo `campo`; ao passar, `selecao`.
+    w.inactive.weak_bg_fill = p.campo;
+    w.inactive.bg_fill = p.selecao;
+    w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0, p.texto);
-    w.hovered.weak_bg_fill = p.superficie;
-    w.hovered.bg_fill = p.contorno;
-    w.hovered.bg_stroke = Stroke::new(1.5, p.texto);
+    w.hovered.weak_bg_fill = p.selecao;
+    w.hovered.bg_fill = p.texto_secundario;
+    w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.0, p.texto);
     w.hovered.expansion = 0.0;
-    w.active.weak_bg_fill = p.superficie_elevada;
+    w.active.weak_bg_fill = p.selecao;
     w.active.bg_fill = p.texto_secundario;
-    w.active.bg_stroke = Stroke::new(2.0, p.texto);
+    w.active.bg_stroke = Stroke::new(1.0, p.texto_secundario);
     w.active.fg_stroke = Stroke::new(1.0, p.texto);
     w.active.expansion = 0.0;
-    w.open.weak_bg_fill = p.superficie_elevada;
-    w.open.bg_fill = p.superficie_elevada;
-    w.open.bg_stroke = Stroke::new(1.0, p.texto);
+    w.open.weak_bg_fill = p.selecao;
+    w.open.bg_fill = p.selecao;
+    w.open.bg_stroke = Stroke::NONE;
     w.open.fg_stroke = Stroke::new(1.0, p.texto);
     for e in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        e.corner_radius = reto;
+        e.corner_radius = controlo;
     }
     v
 }
 
-/// Aplica o tema ao contexto: fontes, escala tipográfica, espaçamento (múltiplos de 4 px) e os visuais dos dois modos.
+/// Aplica o tema ao contexto: fontes, escala tipográfica, espaçamento e os visuais dos dois modos.
 pub fn aplicar(ctx: &egui::Context, escuro: bool) {
     ctx.set_fonts(fontes());
     ctx.set_visuals_of(egui::Theme::Light, visuais(false));
@@ -240,8 +255,8 @@ pub fn aplicar(ctx: &egui::Context, escuro: bool) {
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(8.0, 4.0);
-        s.spacing.button_padding = egui::vec2(12.0, 4.0);
-        s.spacing.interact_size.y = 28.0;
+        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+        s.spacing.interact_size.y = 30.0;
         s.spacing.window_margin = egui::Margin::same(16);
     });
     ctx.set_theme(if escuro { egui::Theme::Dark } else { egui::Theme::Light });
@@ -266,50 +281,45 @@ mod testes {
     }
 
     #[test]
-    fn contrastes_dos_tokens() {
-        // Os valores da página de tokens, arredondados a uma casa decimal.
-        let casos = [
-            (CLARO.texto, CLARO.superficie, 18.9),
-            (CLARO.texto_secundario, CLARO.superficie, 7.4),
-            (CLARO.primaria, CLARO.superficie, 5.2),
-            (CLARO.sobre_primaria, CLARO.primaria, 5.2),
-            (ESCURO.texto, ESCURO.superficie, 17.4),
-            (ESCURO.texto_secundario, ESCURO.superficie, 8.1),
-            (ESCURO.primaria, ESCURO.superficie, 7.4),
-            (ESCURO.sobre_primaria, ESCURO.primaria, 7.3),
-        ];
-        for (a, b, esperado) in casos {
-            let c = contraste(a, b);
-            assert!((c - esperado).abs() < 0.06, "{a:?} sobre {b:?}: {c:.2} (esperado {esperado})");
-        }
-    }
-
-    #[test]
-    fn texto_secundario_legivel_na_superficie_elevada() {
-        // As barras usam a superfície elevada: o texto secundário mantém pelo menos 4,5:1.
+    fn texto_cumpre_wcag_aa_em_todos_os_fundos() {
         for p in [CLARO, ESCURO] {
-            assert!(contraste(p.texto_secundario, p.superficie_elevada) >= 4.5);
-            assert!(contraste(p.primaria, p.superficie_elevada) >= 4.5);
+            for fundo in [p.superficie, p.superficie_elevada, p.campo, p.selecao] {
+                assert!(contraste(p.texto, fundo) >= 7.0, "texto {:?} sobre {fundo:?}", p.texto);
+            }
+            for fundo in [p.superficie, p.superficie_elevada] {
+                assert!(contraste(p.texto_secundario, fundo) >= 4.5, "secundário sobre {fundo:?}");
+                for estado in [p.sucesso, p.aviso, p.perigo] {
+                    assert!(contraste(estado, fundo) >= 4.5, "{estado:?} sobre {fundo:?}");
+                }
+            }
+            assert!(contraste(p.sobre_primaria, p.primaria) >= 4.5);
         }
     }
 
     #[test]
-    fn visuais_sem_cantos_e_com_selecao_primaria() {
+    fn laranja_da_marca_pede_texto_escuro() {
+        // A razão do texto escuro no botão primário.
+        assert!(contraste(Color32::WHITE, MARCA_LARANJA) < 4.5);
+        assert!(contraste(MARCA_ESCURO, MARCA_LARANJA) >= 4.5);
+    }
+
+    #[test]
+    fn visuais_arredondados_e_selecao_neutra() {
         for escuro in [false, true] {
             let v = visuais(escuro);
             assert_eq!(v.dark_mode, escuro);
-            assert_eq!(v.widgets.inactive.corner_radius, CornerRadius::ZERO);
-            assert_eq!(v.selection.bg_fill, Paleta::de(escuro).primaria);
+            assert_eq!(v.widgets.inactive.corner_radius, CornerRadius::same(raio::CONTROLO));
+            assert_eq!(v.selection.bg_fill, Paleta::de(escuro).selecao);
         }
     }
 
     #[test]
     fn fontes_registadas() {
         let f = fontes();
-        for nome in ["Atkinson", "Atkinson-Bold", "Archivo-600", "Archivo-800", "JetBrainsMono-500"] {
+        for nome in ["Poppins-Regular", "Poppins-Medium", "Poppins-SemiBold", "Lora-600", "JetBrainsMono-500"] {
             assert!(f.font_data.contains_key(nome), "{nome}");
         }
-        assert_eq!(f.families[&FontFamily::Proportional][0], "Atkinson");
+        assert_eq!(f.families[&FontFamily::Proportional][0], "Poppins-Regular");
         assert_eq!(f.families[&FontFamily::Monospace][0], "JetBrainsMono-500");
     }
 }

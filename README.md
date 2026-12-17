@@ -9,7 +9,7 @@ Fase 1 (interface mínima):
 - barra lateral esquerda com os **mapas** abertos (nome, dimensões, fechar) e os **processos** da conversão (calibração, classificação por cor, vetorização, atribuição de símbolos, exportação OCAD), por enquanto apenas marcadores sem lógica;
 - **visualizador** com zoom em torno do cursor (roda do rato ou gesto de pinça), deslocamento por arrasto, «Ajustar» (também com duplo clique) e «100 %»; imagens maiores do que o limite de textura da placa gráfica são divididas em ladrilhos;
 - barra de estado com o zoom, o pixel sob o cursor e a sua cor (RGB e hexadecimal);
-- tema claro e escuro, com a identidade «Baliza» (ver abaixo).
+- tema claro e escuro, no estilo da Claude (ver abaixo).
 
 ## Organização
 
@@ -22,7 +22,7 @@ O `PanZoom` (zoom e deslocamento) vem do crate `pp-ui` do [purplepen-rust](https
 
 ## Tema
 
-O aspeto segue a direção de marca «Baliza» (Direção B, fase 2), e não o tema do Purple Pen: cores dos temas claro e escuro dos tokens de design (primária `#C2410C` / `#FF7A3D`, acento `#FF6A13`), cantos retos, sombra rígida no botão primário, títulos em Archivo, texto em Atkinson Hyperlegible e números em JetBrains Mono. Os valores estão em `crates/mc-app/src/tema.rs`; os testes verificam os contrastes WCAG indicados na página de tokens.
+O aspeto segue o estilo da Claude (Anthropic), e não o tema do Purple Pen. As cores e os tipos de letra vêm da skill oficial de marca da Anthropic ([`brand-guidelines`](https://github.com/anthropics/skills/blob/main/skills/brand-guidelines/SKILL.md)): escuro `#141413`, claro `#faf9f5`, cinzentos `#b0aea5` e `#e8e6dc`, laranja `#d97757`, títulos em Lora e interface em Poppins. Os cinzentos neutros do tema escuro foram amostrados de capturas da aplicação Claude; alguns tons intermédios foram derivados para cumprir o contraste WCAG AA (ver `crates/mc-app/src/tema.rs`). O laranja tem só 3,1:1 com branco, por isso o botão primário usa texto escuro (5,9:1). Os números usam JetBrains Mono.
 
 Os tipos de letra estão em `assets/fonts`, com as respetivas licenças (SIL Open Font License 1.1), obtidos do repositório oficial do Google Fonts.
 

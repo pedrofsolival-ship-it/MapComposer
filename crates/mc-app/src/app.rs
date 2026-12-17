@@ -140,19 +140,26 @@ impl MapComposerApp {
         egui::ScrollArea::vertical().id_salt("processos").show(ui, |ui| {
             for (i, p) in self.projeto.processos.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{}.", i + 1)).weak());
-                    let sel = self.projeto.processo_selecionado == Some(i);
-                    if item(ui, sel, &p.nome).on_hover_text(&p.descricao).clicked() {
-                        selecionar = Some(i);
-                    }
+                    // O estado à direita, num ponto colorido (o texto do estado fica na dica); o nome ocupa o resto.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(p.estado.texto()).small().color(cor_estado(ui, p.estado)));
+                        let (r, resposta) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, cor_estado(ui, p.estado));
+                        resposta.on_hover_text(p.estado.texto());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{}.", i + 1)).weak());
+                            let sel = self.projeto.processo_selecionado == Some(i);
+                            let dica = format!("{} ({})", p.descricao, p.estado.texto().to_lowercase());
+                            if item(ui, sel, &p.nome).on_hover_text(dica).clicked() {
+                                selecionar = Some(i);
+                            }
+                        });
                     });
                 });
             }
             if let Some(p) = self.projeto.processo_selecionado.and_then(|i| self.projeto.processos.get(i)) {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&p.descricao).weak());
+                ui.label(RichText::new(format!("Estado: {}", p.estado.texto())).color(cor_estado(ui, p.estado)));
                 ui.label(RichText::new("Ainda sem implementação.").weak().italics());
             }
         });
@@ -205,19 +212,18 @@ fn cor_estado(ui: &Ui, estado: EstadoProcesso) -> egui::Color32 {
     }
 }
 
-/// O nome do programa na barra superior: um quadrado na cor de acento e o nome em Archivo.
+/// O nome do programa na barra superior: um ponto laranja e o nome com serifa.
 fn marca(ui: &mut Ui) {
     let p = Paleta::do_ui(ui);
     let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, p.acento);
+    ui.painter().circle_filled(r.center(), 6.0, p.acento);
     ui.label(RichText::new("MapComposer").font(tema::fonte_titulo(tema::tamanho::LG)).color(p.texto));
 }
 
-/// Um item selecionável: selecionado, fundo `color.primary` e texto `color.onPrimary`.
+/// Um item selecionável: selecionado, fundo neutro (`selecao`) e o texto normal.
 fn item(ui: &mut Ui, selecionado: bool, texto: &str) -> egui::Response {
     let p = Paleta::do_ui(ui);
-    let cor = if selecionado { p.sobre_primaria } else { p.texto };
-    ui.selectable_label(selecionado, RichText::new(texto).color(cor))
+    ui.selectable_label(selecionado, RichText::new(texto).color(p.texto))
 }
 
 /// O título de uma secção da barra lateral.
@@ -226,21 +232,14 @@ fn titulo_seccao(ui: &mut Ui, texto: &str) {
     ui.add_space(4.0);
 }
 
-/// O botão primário da marca: fundo `color.primary`, texto `color.onPrimary` e a sombra rígida (`shadow.hard`).
+/// O botão primário: fundo laranja da marca, texto escuro, cantos arredondados.
 fn botao_primario(ui: &mut Ui, texto: &str) -> egui::Response {
     let p = Paleta::do_ui(ui);
-    let sombra = if ui.visuals().dark_mode { p.acento } else { p.texto };
-    let lugar = ui.painter().add(egui::Shape::Noop);
     let botao = egui::Button::new(RichText::new(texto).color(p.sobre_primaria))
         .fill(p.primaria)
         .stroke(egui::Stroke::NONE)
-        .corner_radius(0.0);
-    let r = ui.add(botao);
-    // Premido, o botão desce sobre a sombra (pressão física).
-    let deslocamento = if r.is_pointer_button_down_on() { 1.0 } else { 3.0 };
-    ui.painter()
-        .set(lugar, egui::Shape::rect_filled(r.rect.translate(egui::vec2(deslocamento, deslocamento)), 0.0, sombra));
-    r
+        .corner_radius(tema::raio::CONTROLO);
+    ui.add(botao)
 }
 
 impl eframe::App for MapComposerApp {
