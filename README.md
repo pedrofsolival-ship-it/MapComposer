@@ -26,6 +26,10 @@ O aspeto segue o estilo da Claude (Anthropic), e não o tema do Purple Pen. As c
 
 Os tipos de letra estão em `assets/fonts`, com as respetivas licenças (SIL Open Font License 1.1), obtidos do repositório oficial do Google Fonts.
 
+## Transferir
+
+Os executáveis para Windows e Linux estão nas [releases](https://github.com/pedrofsolival-ship-it/MapComposer/releases), geradas pelo fluxo `.github/workflows/release.yml` ao enviar uma etiqueta `v*`.
+
 ## Utilização
 
 ```bash
