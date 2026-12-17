@@ -1,5 +1,5 @@
 # Compila o MapComposer em Windows e Linux e publica uma release no GitHub com os executáveis.
-# Corre ao enviar uma etiqueta v* (por exemplo v0.0.1), ou à mão (Actions, «Release», «Run workflow»): à mão só gera
+# Corre ao enviar uma etiqueta v* (por exemplo v0.0.1, também criada no GitHub em «Releases», «Draft a new release»), ou à mão (Actions, «Release», «Run workflow»): à mão só gera
 # os artefactos, sem publicar a release.
 name: Release
 
@@ -127,11 +127,17 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTAS: |
+            Versão de ensaio: interface mínima (mapas e processos na barra lateral, visualizador com zoom e deslocamento, pixel e cor sob o cursor) e tema no estilo da Claude. Os processos de conversão ainda não estão implementados.
+
+            Windows: descompactar o .zip e abrir mapcomposer.exe.
+            Linux (x86_64, compilado em Ubuntu 24.04): descompactar o .tar.gz e executar ./mapcomposer; precisa de OpenGL e de libxkbcommon-x11.
         run: |
           ls -la artefactos
-          gh release create "$GITHUB_REF_NAME" artefactos/* --repo "$GITHUB_REPOSITORY" \
-            --title "MapComposer $GITHUB_REF_NAME" --prerelease \
-            --notes "Primeira versão de ensaio: interface mínima (mapas e processos na barra lateral, visualizador com zoom e deslocamento, pixel e cor sob o cursor) e tema no estilo da Claude. Os processos de conversão ainda não estão implementados.
-
-          Windows: descompactar o .zip e abrir mapcomposer.exe.
-          Linux (x86_64, compilado em Ubuntu 24.04): descompactar o .tar.gz e executar ./mapcomposer; precisa de OpenGL e de libxkbcommon-x11."
+          # A release pode já existir, criada à mão no GitHub com a etiqueta: então só se anexam os ficheiros.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artefactos/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artefactos/* --repo "$GITHUB_REPOSITORY" \
+              --title "MapComposer $GITHUB_REF_NAME" --prerelease --notes "$NOTAS"
+          fi
