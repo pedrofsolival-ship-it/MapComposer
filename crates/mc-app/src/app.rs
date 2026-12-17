@@ -1,6 +1,7 @@
 //! A janela principal: barra superior, barra lateral esquerda (mapas e processos), visualizador e barra de estado.
 
 use crate::imagem::ImagemRaster;
+use crate::tema::{self, Paleta};
 use crate::visualizador::{MapaVisivel, Visualizador};
 use egui::{RichText, Ui};
 use mc_core::{EstadoProcesso, MapaEntrada, Projeto};
@@ -64,10 +65,12 @@ impl MapComposerApp {
 
     fn barra_superior(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Abrir imagem…").clicked() {
+            marca(ui);
+            ui.add_space(16.0);
+            if botao_primario(ui, "Abrir imagem…").clicked() {
                 self.dialogo_abrir(ui.ctx());
             }
-            ui.separator();
+            ui.add_space(4.0);
             let com_mapa = self.projeto.mapa().is_some();
             if ui.add_enabled(com_mapa, egui::Button::new("Ajustar")).on_hover_text("Ajustar à janela").clicked() {
                 self.visualizador.ajustar();
@@ -86,8 +89,8 @@ impl MapComposerApp {
     }
 
     fn barra_lateral(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        ui.heading("Mapas");
+        ui.add_space(8.0);
+        titulo_seccao(ui, "Mapas");
         let mut ativar = None;
         let mut remover = None;
         if self.projeto.mapas.is_empty() {
@@ -97,17 +100,24 @@ impl MapComposerApp {
             for (i, m) in self.projeto.mapas.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let ativo = self.projeto.mapa_ativo == Some(i);
-                    let r = ui.selectable_label(ativo, &m.nome).on_hover_text(m.caminho.display().to_string());
-                    if r.clicked() {
-                        ativar = Some(i);
-                    }
-                    ui.label(RichText::new(m.dimensoes()).weak().small());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // O botão de fechar à direita; o nome ocupa o resto e as dimensões ficam por baixo.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if ui.small_button("×").on_hover_text("Fechar este mapa").clicked() {
                             remover = Some(i);
                         }
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            let r = item(ui, ativo, &m.nome).on_hover_text(m.caminho.display().to_string());
+                            if r.clicked() {
+                                ativar = Some(i);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_space(ui.spacing().button_padding.x);
+                                ui.label(RichText::new(m.dimensoes()).weak().small());
+                            });
+                        });
                     });
                 });
+                ui.add_space(4.0);
             }
         });
         if let Some(i) = ativar
@@ -122,16 +132,17 @@ impl MapComposerApp {
             self.mostrar_ativo();
         }
 
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         ui.separator();
-        ui.heading("Processos");
+        ui.add_space(4.0);
+        titulo_seccao(ui, "Processos");
         let mut selecionar = None;
         egui::ScrollArea::vertical().id_salt("processos").show(ui, |ui| {
             for (i, p) in self.projeto.processos.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{}.", i + 1)).weak());
                     let sel = self.projeto.processo_selecionado == Some(i);
-                    if ui.selectable_label(sel, &p.nome).on_hover_text(&p.descricao).clicked() {
+                    if item(ui, sel, &p.nome).on_hover_text(&p.descricao).clicked() {
                         selecionar = Some(i);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -185,12 +196,51 @@ impl MapComposerApp {
 
 /// A cor do texto de um estado.
 fn cor_estado(ui: &Ui, estado: EstadoProcesso) -> egui::Color32 {
+    let p = Paleta::do_ui(ui);
     match estado {
-        EstadoProcesso::Pendente => ui.visuals().weak_text_color(),
-        EstadoProcesso::EmCurso => ui.visuals().warn_fg_color,
-        EstadoProcesso::Concluido => egui::Color32::from_rgb(40, 150, 70),
-        EstadoProcesso::Falhou => ui.visuals().error_fg_color,
+        EstadoProcesso::Pendente => p.texto_secundario,
+        EstadoProcesso::EmCurso => p.aviso,
+        EstadoProcesso::Concluido => p.sucesso,
+        EstadoProcesso::Falhou => p.perigo,
     }
+}
+
+/// O nome do programa na barra superior: um quadrado na cor de acento e o nome em Archivo.
+fn marca(ui: &mut Ui) {
+    let p = Paleta::do_ui(ui);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, p.acento);
+    ui.label(RichText::new("MapComposer").font(tema::fonte_titulo(tema::tamanho::LG)).color(p.texto));
+}
+
+/// Um item selecionável: selecionado, fundo `color.primary` e texto `color.onPrimary`.
+fn item(ui: &mut Ui, selecionado: bool, texto: &str) -> egui::Response {
+    let p = Paleta::do_ui(ui);
+    let cor = if selecionado { p.sobre_primaria } else { p.texto };
+    ui.selectable_label(selecionado, RichText::new(texto).color(cor))
+}
+
+/// O título de uma secção da barra lateral.
+fn titulo_seccao(ui: &mut Ui, texto: &str) {
+    ui.label(RichText::new(texto).font(tema::fonte_titulo(tema::tamanho::LG)));
+    ui.add_space(4.0);
+}
+
+/// O botão primário da marca: fundo `color.primary`, texto `color.onPrimary` e a sombra rígida (`shadow.hard`).
+fn botao_primario(ui: &mut Ui, texto: &str) -> egui::Response {
+    let p = Paleta::do_ui(ui);
+    let sombra = if ui.visuals().dark_mode { p.acento } else { p.texto };
+    let lugar = ui.painter().add(egui::Shape::Noop);
+    let botao = egui::Button::new(RichText::new(texto).color(p.sobre_primaria))
+        .fill(p.primaria)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(0.0);
+    let r = ui.add(botao);
+    // Premido, o botão desce sobre a sombra (pressão física).
+    let deslocamento = if r.is_pointer_button_down_on() { 1.0 } else { 3.0 };
+    ui.painter()
+        .set(lugar, egui::Shape::rect_filled(r.rect.translate(egui::vec2(deslocamento, deslocamento)), 0.0, sombra));
+    r
 }
 
 impl eframe::App for MapComposerApp {

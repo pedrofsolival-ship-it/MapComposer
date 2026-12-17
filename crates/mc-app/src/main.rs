@@ -23,7 +23,7 @@ fn main() -> eframe::Result {
         "MapComposer",
         options,
         Box::new(move |cc| {
-            pp_ui::aplicar(&cc.egui_ctx, if escuro { pp_ui::Modo::Escuro } else { pp_ui::Modo::Claro });
+            mc_app::tema::aplicar(&cc.egui_ctx, escuro);
             Ok(Box::new(MapComposerApp::novo(ficheiros, escuro)))
         }),
     )
