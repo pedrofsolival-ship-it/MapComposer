@@ -1,0 +1,143 @@
+# Compila o MapComposer em Windows e Linux e publica uma release no GitHub com os executáveis.
+# Corre ao enviar uma etiqueta v* (por exemplo v0.0.1, também criada no GitHub em «Releases», «Draft a new release»), ou à mão (Actions, «Release», «Run workflow»): à mão só gera
+# os artefactos, sem publicar a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pacotes do sistema
+        run: |
+          sudo apt-get update || echo "apt-get update falhou em algum repositório; continua"
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libegl1 libegl-mesa0 libgl1-mesa-dri xvfb xdotool
+
+      - name: Rust estável
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: linux-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-release-
+
+      - name: Testes
+        run: cargo test --workspace --locked
+
+      - name: Compilar
+        run: cargo build --release --locked -p mc-app
+
+      # O programa tem de arrancar e manter-se aberto 10 s num ecrã virtual.
+      - name: Arrancar o programa
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" timeout 10 target/release/mapcomposer || codigo=$?
+          echo "código de saída: ${codigo:-0}"
+          test "${codigo:-0}" = 124
+
+      - name: Pacote
+        run: |
+          nome="mapcomposer-${GITHUB_REF_NAME}-linux-x86_64"
+          mkdir -p "saida/$nome/licencas"
+          cp target/release/mapcomposer README.md "saida/$nome/"
+          cp assets/fonts/OFL-*.txt "saida/$nome/licencas/"
+          tar -C saida -czf "saida/$nome.tar.gz" "$nome"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mapcomposer-linux
+          path: saida/*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust estável
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-release-
+
+      - name: Testes
+        run: cargo test --workspace --locked
+
+      - name: Compilar
+        run: cargo build --release --locked -p mc-app
+
+      - name: Pacote
+        shell: pwsh
+        run: |
+          $nome = "mapcomposer-$env:GITHUB_REF_NAME-windows-x86_64"
+          New-Item -ItemType Directory -Force "saida/$nome/licencas" | Out-Null
+          Copy-Item target/release/mapcomposer.exe, README.md "saida/$nome/"
+          Copy-Item assets/fonts/OFL-*.txt "saida/$nome/licencas/"
+          Compress-Archive -Path "saida/$nome" -DestinationPath "saida/$nome.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mapcomposer-windows
+          path: saida/*.zip
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefactos
+          merge-multiple: true
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTAS: |
+            Versão de ensaio: interface mínima (mapas e processos na barra lateral, visualizador com zoom e deslocamento, pixel e cor sob o cursor) e tema no estilo da Claude. Os processos de conversão ainda não estão implementados.
+
+            Windows: descompactar o .zip e abrir mapcomposer.exe.
+            Linux (x86_64, compilado em Ubuntu 24.04): descompactar o .tar.gz e executar ./mapcomposer; precisa de OpenGL e de libxkbcommon-x11.
+        run: |
+          ls -la artefactos
+          # A release pode já existir, criada à mão no GitHub com a etiqueta: então só se anexam os ficheiros.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artefactos/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artefactos/* --repo "$GITHUB_REPOSITORY" \
+              --title "MapComposer $GITHUB_REF_NAME" --prerelease --notes "$NOTAS"
+          fi

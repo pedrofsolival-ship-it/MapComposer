@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! `mapcomposer`: abre a janela principal. Os argumentos são imagens a abrir no arranque; `--escuro` usa o tema escuro.
 
 use mc_app::app::MapComposerApp;
