@@ -5,6 +5,7 @@
 //! imagem ocupa x em [0, largura] e y em [-altura, 0], por isso a linha `r` da imagem está em y = -r.
 
 use crate::imagem::{ImagemRaster, Ladrilho, ladrilhos};
+use crate::tema::Paleta;
 use egui::{Color32, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 use pp_ui::map_viewer::geom::{PointD, RectD};
 use pp_ui::map_viewer::pan_zoom::{ConstrainedScrolling, PanZoom, ScrollBarVisibility};
@@ -111,8 +112,8 @@ impl Visualizador {
         let area = resposta.rect;
         let pintor = pintor.with_clip_rect(area);
         self.pz.arrange(f64::from(area.width()), f64::from(area.height()), 0.0, f64::from(ui.pixels_per_point()));
-        let fundo = if ui.visuals().dark_mode { Color32::from_gray(40) } else { Color32::from_gray(200) };
-        pintor.rect_filled(area, 0.0, fundo);
+        let paleta = Paleta::do_ui(ui);
+        pintor.rect_filled(area, 0.0, paleta.superficie);
 
         let Some(mapa) = mapa else {
             pintor.text(
@@ -120,7 +121,7 @@ impl Visualizador {
                 egui::Align2::CENTER_CENTER,
                 "Abra uma imagem (botão «Abrir imagem…» ou arraste um ficheiro para a janela)",
                 egui::FontId::proportional(14.0),
-                ui.visuals().weak_text_color(),
+                paleta.texto_secundario,
             );
             self.pixel_cursor = None;
             return;
@@ -175,6 +176,12 @@ impl Visualizador {
                 pintor.image(textura.id(), ecra, uv, Color32::WHITE);
             }
         }
+
+        // Contorno da imagem, para a distinguir do fundo quando as margens são da mesma cor.
+        let r = self.pz.world_to_pixel_rect(mapa.limites());
+        let ecra =
+            Rect::from_min_size(area.min + vec2(r.x as f32, r.y as f32), Vec2::new(r.width as f32, r.height as f32));
+        pintor.rect_stroke(ecra, 0.0, egui::Stroke::new(1.0, paleta.contorno), egui::StrokeKind::Outside);
 
         self.pixel_cursor = resposta
             .hover_pos()

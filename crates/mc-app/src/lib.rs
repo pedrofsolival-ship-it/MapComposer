@@ -3,4 +3,5 @@
 
 pub mod app;
 pub mod imagem;
+pub mod tema;
 pub mod visualizador;
