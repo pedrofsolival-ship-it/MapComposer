@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+# Os mapas têm autor: nunca publicar imagens nem ficheiros de mapas
+*.ocd
+*.omap
+*.png
+saida/

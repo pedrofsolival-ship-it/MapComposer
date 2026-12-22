@@ -1,0 +1,51 @@
+"""Reconhecimento de áreas delimitadas por cor."""
+
+import cv2
+import numpy as np
+from scipy.ndimage import binary_fill_holes, distance_transform_edt
+from skimage.measure import find_contours, label, regionprops
+
+from .cores import INDICE
+
+
+def extrair_areas(classes, nome, mm, tolerancia_mm=0.06, minimo_mm2=0.12,
+                  contorno_mm=0.08, tapar_mm2=0.0):
+    """Devolve polígonos (listas de anéis em píxeis, o exterior primeiro).
+
+    mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
+    tapar_mm2: buracos até esta dimensão são símbolos sobrepostos e são tapados.
+    """
+    mascara = classes == INDICE[nome]
+    nucleo = cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    etiquetas = label(nucleo, connectivity=1)
+    if not etiquetas.any():
+        return []
+
+    # A área termina a meio do contorno preto, e não onde a cor acaba.
+    distancia, (lin, col) = distance_transform_edt(etiquetas == 0, return_indices=True)
+    alargar = (distancia <= contorno_mm * mm) & (
+        (classes == INDICE["preto"]) | (mascara & (nucleo == 0)))
+    etiquetas = np.where(alargar, etiquetas[lin, col], etiquetas)
+
+    poligonos = []
+    for regiao in regionprops(etiquetas):
+        if regiao.area < minimo_mm2 * mm * mm:
+            continue
+        forma = np.pad(regiao.image, 1)
+        if tapar_mm2:
+            buracos = label(binary_fill_holes(forma) & ~forma, connectivity=1)
+            for buraco in regionprops(buracos):
+                if buraco.area <= tapar_mm2 * mm * mm:
+                    forma[buracos == buraco.label] = True
+        y0, x0 = regiao.bbox[:2]
+        aneis = []
+        for contorno in find_contours(forma.astype(float), 0.5):
+            pontos = contorno[:-1, ::-1] + (x0 - 1, y0 - 1)
+            anel = cv2.approxPolyDP(pontos.astype(np.float32).reshape(-1, 1, 2),
+                                    tolerancia_mm * mm, True).reshape(-1, 2)
+            if len(anel) >= 3 and cv2.contourArea(anel) > 0.03 * mm * mm:
+                aneis.append(anel)
+        if aneis:
+            aneis.sort(key=cv2.contourArea, reverse=True)
+            poligonos.append(aneis)
+    return poligonos

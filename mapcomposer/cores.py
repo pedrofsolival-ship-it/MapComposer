@@ -1,0 +1,112 @@
+"""Separação das cores de uma imagem digital limpa."""
+
+import cv2
+import numpy as np
+from scipy.ndimage import distance_transform_edt
+from skimage.measure import label, regionprops
+
+# Cores (RGB) medidas numa exportação do OCAD com símbolos ISSprOM.
+PALETA = {
+    "branco": (255, 255, 255),
+    "preto": (0, 0, 0),
+    "edificio": (147, 149, 152),
+    "terreno_aberto": (254, 191, 80),
+    "terreno_aberto_irregular": (255, 219, 163),
+    "area_interdita": (171, 166, 55),
+    "pavimento": (242, 205, 171),
+    "pavimento_transito": (231, 176, 125),
+    "cobertura": (209, 211, 212),
+    "cinzento_35": (178, 180, 182),
+    "castanho": (207, 116, 24),
+    "azul": (0, 174, 239),
+    "azul_agua": (0, 192, 243),
+    "verde": (32, 180, 87),
+    "verde_60": (142, 205, 147),
+    "verde_30": (194, 228, 200),
+    "roxo": (203, 156, 199),
+}
+NOMES = list(PALETA)
+INDICE = {nome: i for i, nome in enumerate(NOMES)}
+INDEFINIDO = 255
+TOLERANCIA = 8
+
+# Linhas desenhadas por cima das áreas, que as interrompem na imagem.
+SOBREPOSTOS = ("castanho", "azul")
+
+
+def classificar(rgb):
+    """Atribui a cada píxel uma cor da paleta.
+
+    Os píxeis de transição ficam com a cor conhecida mais próxima no espaço.
+    """
+    classes = np.full(rgb.shape[:2], INDEFINIDO, np.uint8)
+    for i, cor in enumerate(PALETA.values()):
+        baixo = [max(0, c - TOLERANCIA) for c in cor]
+        alto = [min(255, c + TOLERANCIA) for c in cor]
+        classes[cv2.inRange(rgb, np.array(baixo), np.array(alto)) > 0] = i
+    if (classes == INDEFINIDO).all():
+        raise ValueError("Nenhuma cor da imagem corresponde à paleta conhecida.")
+    return preencher(classes, classes == INDEFINIDO)
+
+
+def preencher(classes, mascara):
+    """Substitui os píxeis da máscara pela classe do píxel exterior mais próximo."""
+    if not mascara.any() or mascara.all():
+        return classes.copy()
+    linhas, colunas = distance_transform_edt(
+        mascara, return_distances=False, return_indices=True
+    )
+    return classes[linhas, colunas]
+
+
+def _simbolos_de_arvore(classes, verde, maximo):
+    """Junta ao anel verde de cada árvore o centro, a orla branca e a transição."""
+    vizinhanca = np.ones((3, 3), np.uint8)
+    junto_ao_verde = cv2.dilate(verde.astype(np.uint8), vizinhanca) > 0
+    arvores = verde.copy()
+    for candidatos in (classes == INDICE["branco"], classes != INDICE["verde"]):
+        etiquetas = label(candidatos, connectivity=1)
+        tamanhos = np.bincount(etiquetas.ravel())
+        pequenos = np.zeros(len(tamanhos), bool)
+        pequenos[np.unique(etiquetas[junto_ao_verde])] = True
+        pequenos[0] = False
+        arvores |= (pequenos & (tamanhos <= maximo))[etiquetas]
+    return cv2.dilate(arvores.astype(np.uint8), vizinhanca) > 0
+
+
+def retirar_sobrepostos(classes, mm):
+    """Reconstitui o que está por baixo de curvas de nível, linhas azuis e árvores.
+
+    mm: píxeis por milímetro.
+    """
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.75 * mm) | 1,) * 2)
+
+    def finos(nomes):
+        # Manchas largas da mesma cor são áreas do mapa e não se retiram.
+        mascara = np.isin(classes, [INDICE[n] for n in nomes])
+        return mascara & ~(cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, disco) > 0)
+
+    # Sob as árvores não se prolonga o preto: um contorno alastraria a todo o símbolo.
+    arvores = _simbolos_de_arvore(classes, finos(("verde",)), 1.5 * mm * mm)
+    preto = classes == INDICE["preto"]
+    base = np.where(arvores, preencher(classes, arvores | preto), classes)
+    _refazer_canteiros(base, arvores)
+    return preencher(base, finos(SOBREPOSTOS) & ~arvores)
+
+
+def _refazer_canteiros(base, arvores):
+    """Uma árvore em cima da margem de um canteiro não o corta.
+
+    Sob cada árvore, o canteiro ocupa o que fica entre os seus lados visíveis.
+    """
+    aberto = INDICE["terreno_aberto"]
+    for regiao in regionprops(label(arvores, connectivity=1)):
+        y0, x0, y1, x1 = regiao.bbox
+        janela = (slice(max(y0 - 2, 0), y1 + 2), slice(max(x0 - 2, 0), x1 + 2))
+        sob = arvores[janela]
+        yy, xx = np.nonzero((base[janela] == aberto) & ~sob)
+        if len(xx) < 3:
+            continue
+        casco = np.zeros(sob.shape, np.uint8)
+        cv2.fillConvexPoly(casco, cv2.convexHull(np.column_stack([xx, yy]).astype(np.int32)), 1)
+        base[janela][(casco > 0) & sob] = aberto
