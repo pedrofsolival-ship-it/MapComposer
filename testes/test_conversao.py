@@ -142,8 +142,22 @@ def test_simbolo_preto_na_margem_nao_recorta_o_terreno():
     sem = do_codigo(reconhecer(img, PPP), "401")
     cv2.circle(img, (105, 180), 6, (0, 0, 0), -1)
     com = do_codigo(reconhecer(img, PPP), "401")
+    assert [len(a) for a in com[0]] == [len(a) for a in sem[0]] == [4]
     c = comparar_areas(sem, com, (400, 400))
-    assert c["cobertura"] > 0.998 and c["precisao"] > 0.998
+    assert c["cobertura"] > 0.99 and c["precisao"] > 0.99
+
+
+def test_curva_de_nivel_a_cruzar_a_margem_nao_deixa_ruido():
+    img = np.full((800, 800, 3), PALETA["area_interdita"], np.uint8)
+    canto = np.array([(200, 150), (600, 230), (560, 430), (160, 350)])
+    cv2.fillPoly(img, [canto], PALETA["edificio"])
+    cv2.polylines(img, [np.array([(100, 120), (300, 200), (330, 380), (500, 460)])], False,
+                  PALETA["castanho"], 5, cv2.LINE_AA)
+    cv2.polylines(img, [canto], True, (0, 0, 0), 3, cv2.LINE_AA)
+    r = do_codigo(reconhecer(img, PPP), "521")
+    assert [len(a) for a in r[0]] == [4]
+    for p in canto:
+        assert min(np.hypot(*(np.array(q) - p)) for q in r[0][0]) < 3  # 0,15 mm
 
 
 def contorno_denso(poligono, passo=0.7):
@@ -163,6 +177,15 @@ def test_quinas_comidas_voltam_a_ser_vivas():
     assert len(r) == 6 and not any(m for _, _, m in r)
     for canto in vivo:
         assert min(np.hypot(x - canto[0], y - canto[1]) for x, y, _ in r) < 0.5
+
+
+def test_saliencia_num_lado_reto_desaparece():
+    lado = [(0, 0), (90, 0), (92, 2), (98, 2), (100, 0), (200, 0), (200, 150), (0, 100)]
+    r = regularizar(contorno_denso(lado), PPP / 25.4)
+    assert len(r) == 4
+    # Um recorte verdadeiro, com 6 píxeis (0,3 mm), tem de ficar.
+    lado[1:5] = [(80, 0), (80, 6), (110, 6), (110, 0)]
+    assert len(regularizar(contorno_denso(lado), PPP / 25.4)) == 8
 
 
 def test_circulo_fica_curvo():

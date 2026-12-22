@@ -28,14 +28,15 @@ def regularizar(pontos, mm, fechado=True, esquadria=False, tolerancia_mm=0.055):
     indices = _vertices(pontos, tolerancia, fechado)
     if len(indices) < (3 if fechado else 2):
         return [(x, y, 0) for x, y in pontos[indices]]
-    lados = _lados(pontos, indices, fechado)
+    lados = _retirar_ruido(_lados(pontos, indices, fechado), mm, fechado)
     retas = [_ajustar(lado, mm) for lado in lados]
-    lados, retas = _repor_quinas(lados, retas, mm, fechado)
+    # O eixo de um traço grosso corta mais as quinas do que o limite de uma área.
+    lados, retas = _repor_quinas(lados, retas, mm, fechado, 0.13 if fechado else 0.2)
     curvos = _lados_curvos(lados, tolerancia, fechado)
     retas = [None if c else r for c, r in zip(curvos, retas)]
     if esquadria:
         _por_em_esquadria(retas, lados, mm)
-    return _montar(lados, curvos, retas, mm, fechado)
+    return _sem_colineares(_montar(lados, curvos, retas, mm, fechado), mm, fechado)
 
 
 def achatar(anel, passos=8):
@@ -148,8 +149,56 @@ def _retangulo(pontos, mm):
     return np.array([_intersecao(retas[i - 1], retas[i]) for i in range(4)])
 
 
-def _repor_quinas(lados, retas, mm, fechado):
-    """Retira os troços curtos que cortam uma quina entre dois lados retos.
+def _retirar_ruido(lados, mm, fechado):
+    """Funde lados seguidos que são um só lado reto com uma saliência ou um degrau mínimos.
+
+    Numa curva as viragens têm todas o mesmo sentido; no ruído, o contorno sai da reta
+    e volta a ela, com viragens nos dois sentidos.
+    """
+    lados = list(lados)
+    for extensao in (6, 5, 4, 3, 2):
+        i = 0
+        while i < len(lados):
+            n = len(lados)
+            if n - extensao < (2 if fechado else 0) or not fechado and i + extensao > n:
+                break
+            grupo = [lados[(i + k) % n] for k in range(extensao)]
+            if not _e_reta(grupo, mm):
+                i += 1
+                continue
+            unido = np.vstack([grupo[0]] + [g[1:] for g in grupo[1:]])
+            indices = {(i + k) % n for k in range(extensao)}
+            resto = [l for k, l in enumerate(lados) if k not in indices]
+            posicao = i - max(0, i + extensao - n)
+            lados = resto[:posicao] + [unido] + resto[posicao:]
+            i = posicao
+    return lados
+
+
+def _e_reta(grupo, mm):
+    viragens = [_viragem(a, b) for a, b in zip(grupo, grupo[1:])]
+    if len(grupo) > 2 and not (min(viragens) < 0 < max(viragens)):
+        return False
+    if len(grupo) == 2 and abs(viragens[0]) > 4:
+        return False
+    pontos = np.vstack(grupo)
+    corda = pontos[-1] - pontos[0]
+    comprido = np.linalg.norm(corda)
+    # O ruído é pequeno face ao lado: não se apagam reentrâncias em lados curtos.
+    if comprido < 1.0 * mm:
+        return False
+    ao_longo = (pontos - pontos[0]) @ corda / comprido
+    if ao_longo.min() < -0.1 * mm or ao_longo.max() > comprido + 0.1 * mm:
+        return False
+    d = (pontos - pontos[0]) @ np.array([-corda[1], corda[0]]) / comprido
+    # Reta robusta: a saliência não deve inclinar a referência.
+    perto = np.abs(d - np.median(d)) <= 0.13 * mm
+    d = d - np.polyval(np.polyfit(ao_longo[perto], d[perto], 1), ao_longo)
+    return np.abs(d).max() < 0.13 * mm and np.mean(np.abs(d) > 0.06 * mm) < 0.25
+
+
+def _repor_quinas(lados, retas, mm, fechado, folga_mm):
+    """Retira os trocos curtos que cortam uma quina entre dois lados retos.
 
     O troço desaparece se o ponto onde os lados se encontram ficar junto ao contorno;
     numa curva verdadeira esse ponto fica longe.
@@ -164,7 +213,7 @@ def _repor_quinas(lados, retas, mm, fechado):
         if (curto and retas[a] is not None and retas[b] is not None
                 and (fechado or 0 < i < n - 1)):
             p = _intersecao(retas[a], retas[b])
-            if p is not None and np.linalg.norm(lados[i] - p, axis=1).min() < 0.13 * mm:
+            if p is not None and np.linalg.norm(lados[i] - p, axis=1).min() < folga_mm * mm:
                 lados[a] = np.vstack([lados[a], p])
                 lados[b] = np.vstack([p, lados[b]])
                 del lados[i], retas[i]
@@ -300,6 +349,30 @@ def _montar(lados, curvos, retas, mm, fechado):
     if not fechado:
         saida.append((vertices[-1][0], vertices[-1][1], 0))
     return saida
+
+
+def _sem_colineares(anel, mm, fechado):
+    """Retira vértices a meio de um lado reto, que não lhe alteram a forma."""
+    trocos = []  # um por vértice: (vértice, pontos de controlo da curva que dele parte)
+    i = 0
+    while i < len(anel):
+        passo = 3 if anel[i][2] & CURVA else 1
+        trocos.append(anel[i:i + passo])
+        i += passo
+    i = 0
+    while i < len(trocos) and len(trocos) > 3:
+        n = len(trocos)
+        antes, este, depois = trocos[i - 1], trocos[i], trocos[(i + 1) % n]
+        if (fechado or 0 < i < n - 1) and len(antes) == len(este) == 1:
+            a, p, b = (np.array(t[0][:2]) for t in (antes, este, depois))
+            corda = b - a
+            comprido = max(np.linalg.norm(corda), 1e-9)
+            desvio = abs(corda[0] * (p - a)[1] - corda[1] * (p - a)[0]) / comprido
+            if desvio < 0.03 * mm and 0 < (p - a) @ corda < comprido ** 2:
+                del trocos[i]
+                continue
+        i += 1
+    return [p for t in trocos for p in t]
 
 
 def _projetar(p, reta):

@@ -95,7 +95,40 @@ def retirar_sobrepostos(classes, mm):
     soltos = cv2.dilate(uniforme.astype(np.uint8), quadrado) == 0
     base = np.where(arvores, preencher(classes, arvores | preto | soltos), classes)
     _refazer_canteiros(base, arvores, mm)
-    return preencher(base, finos(SOBREPOSTOS) & ~arvores)
+    return _preencher_sem_atravessar(base, finos(SOBREPOSTOS) & ~arvores, preto | (soltos & ~arvores))
+
+
+def _preencher_sem_atravessar(classes, mascara, barreira):
+    """Alastra as cores vizinhas por baixo de uma linha fina.
+
+    A cor avança só dentro da máscara, pelo que não passa para o outro lado de um
+    contorno preto nem lhe altera a espessura.
+    """
+    saida = np.pad(classes, 1, constant_values=INDEFINIDO)
+    falta = np.pad(mascara, 1)
+    fonte = np.pad(~mascara & ~barreira, 1)
+    largura = saida.shape[1]
+    saida, falta, fonte = saida.ravel(), falta.ravel(), fonte.ravel()
+    por_fazer = np.nonzero(falta)[0]
+    passos = (-1, 1, -largura, largura, -largura - 1, -largura + 1, largura - 1, largura + 1)
+    while len(por_fazer):
+        feito = np.zeros(len(por_fazer), bool)
+        cor = np.zeros(len(por_fazer), np.uint8)
+        for passo in passos:
+            novo = ~feito & fonte[por_fazer + passo]
+            cor[novo] = saida[por_fazer[novo] + passo]
+            feito |= novo
+        if not feito.any():
+            break
+        saida[por_fazer[feito]] = cor[feito]
+        fonte[por_fazer[feito]] = True
+        por_fazer = por_fazer[~feito]
+    resultado = saida.reshape(-1, largura)[1:-1, 1:-1]
+    if len(por_fazer):  # bocados cercados só por preto
+        resto = np.zeros(saida.size, bool)
+        resto[por_fazer] = True
+        resultado = preencher(resultado, resto.reshape(-1, largura)[1:-1, 1:-1])
+    return resultado
 
 
 def _refazer_canteiros(base, arvores, mm):
