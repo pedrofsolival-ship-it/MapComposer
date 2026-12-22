@@ -90,23 +90,40 @@ def retirar_sobrepostos(classes, mm):
     arvores = _simbolos_de_arvore(classes, finos(("verde",)), 1.5 * mm * mm)
     preto = classes == INDICE["preto"]
     base = np.where(arvores, preencher(classes, arvores | preto), classes)
-    _refazer_canteiros(base, arvores)
+    _refazer_canteiros(base, arvores, mm)
     return preencher(base, finos(SOBREPOSTOS) & ~arvores)
 
 
-def _refazer_canteiros(base, arvores):
+def _refazer_canteiros(base, arvores, mm):
     """Uma árvore em cima da margem de um canteiro não o corta.
 
-    Sob cada árvore, o canteiro ocupa o que fica entre os seus lados visíveis.
+    Sob cada árvore, o canteiro ocupa o que fica entre os seus lados visíveis. O
+    contorno preto que sai de baixo da árvore mostra até onde ele vai, cantos incluídos.
     """
-    aberto = INDICE["terreno_aberto"]
+    aberto = base == INDICE["terreno_aberto"]
+    preto = (base == INDICE["preto"]).astype(np.uint8)
+    lado = int(0.3 * mm)
+    grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, np.ones((lado, lado), np.uint8))
+    contorno = (preto > 0) & (cv2.dilate(grosso, np.ones((5, 5), np.uint8)) == 0)
+    margem = 4
     for regiao in regionprops(label(arvores, connectivity=1)):
         y0, x0, y1, x1 = regiao.bbox
-        janela = (slice(max(y0 - 2, 0), y1 + 2), slice(max(x0 - 2, 0), x1 + 2))
-        sob = arvores[janela]
-        yy, xx = np.nonzero((base[janela] == aberto) & ~sob)
-        if len(xx) < 3:
+        janela = (slice(max(y0 - margem, 0), y1 + margem), slice(max(x0 - margem, 0), x1 + margem))
+        sob = np.zeros(arvores[janela].shape, np.uint8)
+        dy, dx = y0 - janela[0].start, x0 - janela[1].start
+        sob[dy:dy + y1 - y0, dx:dx + x1 - x0] = regiao.image
+        orla = (cv2.dilate(sob, np.ones((3, 3), np.uint8), iterations=margem) > 0) & ~arvores[janela]
+        visivel = aberto[janela] & orla
+        if visivel.sum() < 3:
             continue
-        casco = np.zeros(sob.shape, np.uint8)
-        cv2.fillConvexPoly(casco, cv2.convexHull(np.column_stack([xx, yy]).astype(np.int32)), 1)
-        base[janela][(casco > 0) & sob] = aberto
+        casco = _casco(visivel)
+        # O casco do contorno chega à orla exterior da linha; recua-se um píxel.
+        com_contorno = cv2.erode(_casco(visivel | (contorno[janela] & orla)), np.ones((3, 3), np.uint8))
+        base[janela][((casco | com_contorno) > 0) & (sob > 0)] = INDICE["terreno_aberto"]
+
+
+def _casco(mascara):
+    yy, xx = np.nonzero(mascara)
+    tela = np.zeros(mascara.shape, np.uint8)
+    cv2.fillConvexPoly(tela, cv2.convexHull(np.column_stack([xx, yy]).astype(np.int32)), 1)
+    return tela

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from mapcomposer import ocd, omap
-from mapcomposer.avaliar import comparar_areas, comparar_linhas
+from mapcomposer.avaliar import comparar_areas, comparar_linhas, desenhar
 from mapcomposer.converter import abrir_imagem, reconhecer
 from mapcomposer.cores import PALETA
 
@@ -115,11 +115,31 @@ def test_ocd_recusa_outros_ficheiros(tmp_path):
         ocd.ler(f)
 
 
-def test_arvore_na_margem_nao_corta_o_canteiro():
+@pytest.mark.parametrize("centros", [(150, 220), (108, 293)])  # a meio e a tapar as pontas
+def test_arvores_nao_recortam_o_canteiro(centros):
     img = np.full((400, 400, 3), PALETA["pavimento"], np.uint8)
-    cv2.rectangle(img, (100, 100), (300, 114), PALETA["terreno_aberto"], -1)
-    cv2.rectangle(img, (100, 100), (300, 114), (0, 0, 0), 2)
-    for x in (150, 220):
+    canteiro = [(100, 100), (300, 100), (300, 114), (100, 114)]
+    cv2.fillPoly(img, [np.array(canteiro)], PALETA["terreno_aberto"])
+    cv2.polylines(img, [np.array(canteiro)], True, (0, 0, 0), 2)
+    for x in centros:
         cv2.circle(img, (x, 107), 9, PALETA["verde"], -1)
         cv2.circle(img, (x, 107), 2, (255, 255, 255), -1)
-    assert len(do_codigo(reconhecer(img, PPP), "401")) == 1
+    r = do_codigo(reconhecer(img, PPP), "401")
+    assert len(r) == 1
+    # A margem obtida nunca se afasta mais de 2,3 píxeis (0,12 mm) da verdadeira.
+    contorno = np.array(canteiro, np.float32)
+    tela_r = next(desenhar(r, (400, 400))).astype(np.uint8)
+    margem = cv2.findContours(tela_r, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0][0]
+    desvios = [abs(cv2.pointPolygonTest(contorno, tuple(map(float, p[0])), True)) for p in margem]
+    assert max(desvios) <= 2.3
+
+
+def test_simbolo_preto_na_margem_nao_recorta_o_terreno():
+    img = tela()
+    cv2.rectangle(img, (100, 100), (250, 250), PALETA["terreno_aberto"], -1)
+    cv2.line(img, (100, 90), (100, 260), (0, 0, 0), 9)
+    sem = do_codigo(reconhecer(img, PPP), "401")
+    cv2.circle(img, (105, 180), 6, (0, 0, 0), -1)
+    com = do_codigo(reconhecer(img, PPP), "401")
+    c = comparar_areas(sem, com, (400, 400))
+    assert c["cobertura"] > 0.998 and c["precisao"] > 0.998

@@ -9,13 +9,20 @@ from .cores import INDICE
 
 
 def extrair_areas(classes, nome, mm, tolerancia_mm=0.06, minimo_mm2=0.12,
-                  contorno_mm=0.08, tapar_mm2=0.0):
+                  contorno_mm=0.08, tapar_mm2=0.0, alisar_mm=0.0):
     """Devolve polígonos (listas de anéis em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
     tapar_mm2: buracos até esta dimensão são símbolos sobrepostos e são tapados.
+    alisar_mm: raio dos símbolos pretos encostados à margem que não a devem recortar.
     """
     mascara = classes == INDICE[nome]
+    if alisar_mm:
+        raio = int(round(alisar_mm * mm))
+        disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * raio + 1,) * 2)
+        fechada = cv2.morphologyEx(np.pad(mascara.astype(np.uint8), raio), cv2.MORPH_CLOSE, disco)
+        fechada = fechada[raio:-raio, raio:-raio] > 0
+        mascara |= fechada & (classes == INDICE["preto"])
     nucleo = cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     etiquetas = label(nucleo, connectivity=1)
     if not etiquetas.any():
