@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
+from mapcomposer.linhas import _traco_em_bico
 from mapcomposer import ocd, omap
 from mapcomposer.avaliar import comparar_areas, comparar_linhas, desenhar
 from mapcomposer.converter import abrir_imagem, reconhecer
@@ -255,3 +256,46 @@ def test_pilares_gravados(tmp_path):
                                     ("522.2", "linha", [[(0, 0), (30, 0)]])], 25400, 4000)
     assert omap.ler(destino) == [("522.1", [[(10, 20, 0)]]), ("522.2", [[(0, 0, 0), (30, 0, 0)]])]
     assert 'symbols count="5"' in destino.read_text(encoding="utf-8")
+
+
+def test_canto_cortado_sob_uma_curva_de_nivel_fica_vivo():
+    """Uma curva de nível junto à quina deixa um troço curto que a corta."""
+    canto = np.array([(100, 180), (330, 60), (400, 200), (230, 300), (190, 300)])
+    img = np.full((400, 500, 3), PALETA["area_interdita"], np.uint8)
+    cv2.fillPoly(img, [canto], PALETA["edificio"])
+    cv2.line(img, (104, 100), (170, 300), PALETA["castanho"], 5, cv2.LINE_AA)
+    cv2.polylines(img, [canto], True, (0, 0, 0), 3, cv2.LINE_AA)
+    (r,) = do_codigo(reconhecer(img, PPP), "521")
+    for p in canto[:3]:
+        assert min(np.hypot(q[0] - p[0], q[1] - p[1]) for q in r[0]) < 3
+
+
+def muro(img, pontos):
+    pontos = np.array(pontos, float)
+    for a, b in zip(pontos, pontos[1:]):
+        for poligono in _traco_em_bico(a, b, 2 * b - a, 7.8)[:1]:
+            cv2.fillPoly(img, [np.round(poligono * 16).astype(np.int32)], (0, 0, 0), cv2.LINE_AA, 4)
+    for a, p, b in zip(pontos, pontos[1:], pontos[2:]):
+        for poligono in _traco_em_bico(a, p, b, 7.8):
+            cv2.fillPoly(img, [np.round(poligono * 16).astype(np.int32)], (0, 0, 0), cv2.LINE_AA, 4)
+
+
+def test_cantos_e_degraus_de_um_muro_ficam_retos():
+    pontos = [(60, 40), (90, 200), (200, 160), (192, 142), (300, 100), (330, 180)]
+    img = tela()
+    muro(img, pontos)
+    (r,) = [aneis for c, _, aneis in reconhecer(img, PPP) if c == "515"]
+    assert not any(q[2] for q in r[0])
+    assert len(r[0]) == len(pontos)
+    for p in pontos[1:-1]:
+        assert min(np.hypot(q[0] - p[0], q[1] - p[1]) for q in r[0]) < 1.5
+
+
+def test_muro_arredondado_na_imagem_continua_curvo():
+    img = tela()
+    cv2.ellipse(img, (200, 200), (40, 40), 0, 0, 90, (0, 0, 0), 8, cv2.LINE_AA)
+    cv2.line(img, (240, 200), (240, 80), (0, 0, 0), 8, cv2.LINE_AA)
+    cv2.line(img, (200, 240), (80, 240), (0, 0, 0), 8, cv2.LINE_AA)
+    (r,) = [aneis for c, _, aneis in reconhecer(img, PPP) if c == "515"]
+    assert any(q[2] for q in r[0])
+    assert max(abs(np.hypot(x - 200, y - 200) - 40) for x, y in achatar(r[0]) if x > 202 and y > 202) < 2

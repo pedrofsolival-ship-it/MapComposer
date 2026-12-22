@@ -10,7 +10,7 @@ from .formas import area, regularizar
 
 
 def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
-                  tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055):
+                  tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055, tinta=None):
     """Devolve polígonos (listas de anéis de `formas`, em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
@@ -50,7 +50,7 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
         for contorno in find_contours(forma.astype(float), 0.5):
             pontos = contorno[:-1, ::-1] + (x0 - 1, y0 - 1)
             anel = regularizar(pontos, mm, esquadria=esquadria,
-                                tolerancia_mm=tolerancia_mm)
+                                tolerancia_mm=tolerancia_mm, tinta=tinta)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
         if aneis:

@@ -164,3 +164,16 @@ def _casco(mascara):
     tela = np.zeros(mascara.shape, np.uint8)
     cv2.fillConvexPoly(tela, cv2.convexHull(np.column_stack([xx, yy]).astype(np.int32)), 1)
     return tela
+
+
+def procurar_tinta(classes):
+    """Função (x, y) que diz se há traço preto num ponto.
+
+    Uma linha ou uma árvore por cima esconde o traço: conta como se ele lá estivesse.
+    """
+    mapa = np.isin(classes, [INDICE[n] for n in ("preto", "verde") + SOBREPOSTOS])
+
+    def tinta(x, y):
+        lin, col = int(round(y)), int(round(x))
+        return 0 <= lin < mapa.shape[0] and 0 <= col < mapa.shape[1] and mapa[lin, col]
+    return tinta

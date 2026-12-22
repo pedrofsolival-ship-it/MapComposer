@@ -6,12 +6,12 @@ from scipy.ndimage import distance_transform_edt
 from skimage.morphology import skeletonize
 
 from .cores import INDICE
-from .formas import regularizar
+from .formas import CURVA, regularizar
 
 VIZINHOS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
 
-def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8):
+def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta=None):
     """Devolve linhas (pontos em píxeis) no eixo dos traços pretos grossos."""
     preto = (classes == INDICE["preto"]).astype(np.uint8)
     lado = max(3, int(round(largura_min_mm * mm)))
@@ -21,6 +21,10 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8):
     caminhos = tracar(skeletonize(grosso > 0))
     caminhos = juntar(podar(caminhos, raio), raio)
 
+    # A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
+    traco = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
+    # O que está escondido por outra cor sobreposta não conta.
+    fundo = ~np.isin(classes, [INDICE[n] for n in ("preto", "verde", "castanho", "azul")])
     linhas = []
     for caminho in caminhos:
         pontos = np.array(caminho, np.float32)[:, ::-1]
@@ -30,7 +34,8 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8):
         comprimento = np.linalg.norm(np.diff(pontos, axis=0), axis=1).sum()
         if comprimento < comprimento_min_mm * mm:
             continue
-        linhas.append(regularizar(pontos, mm, fechado=False))
+        linha = regularizar(pontos, mm, fechado=False, tinta=tinta)
+        linhas.append(encostar_quinas(linha, traco, fundo, mm))
     return linhas
 
 
@@ -160,3 +165,84 @@ def prolongar(pontos, raio, alcance=8):
         x, y = p[0].astype(int)
         return p[0] + d / max(np.linalg.norm(d), 1e-9) * raio[y, x]
     return np.vstack([ponta(pontos), pontos[1:-1], ponta(pontos[::-1])]).astype(np.float32)
+
+
+def encostar_quinas(linha, traco, fundo, mm, largura_mm=0.4, alcance_mm=0.35):
+    """Desloca cada quina para onde o muro desenhado melhor cobre o traço da imagem.
+
+    O esqueleto corta as quinas, sobretudo nos degraus curtos, em que os lados não
+    chegam para ajustar retas. Só se mexe em quinas entre dois lados retos.
+    """
+    linha = [tuple(p) for p in linha]
+    vertices, i = [], 0
+    while i < len(linha):
+        vertices.append(i)
+        i += 3 if linha[i][2] & CURVA else 1
+    livres = [v for a, v, b in zip(vertices, vertices[1:], vertices[2:])
+              if v == a + 1 and b == v + 1]
+    partida = {v: np.array(linha[v][:2]) for v in livres}
+    for passo in (2.0, 1.0, 0.5):
+        for _ in range(3):
+            mexeu = False
+            for v in livres:
+                antes, depois = (np.array(linha[k][:2]) for k in (v - 1, v + 1))
+                aqui = np.array(linha[v][:2])
+                custo = _custo_da_quina(antes, depois, partida[v], traco, fundo, largura_mm * mm, mm)
+                melhor, menor = aqui, custo(aqui) - 0.5  # só se mexe se compensar
+                for dx in (-passo, 0, passo):
+                    for dy in (-passo, 0, passo):
+                        p = aqui + (dx, dy)
+                        if (dx or dy) and np.linalg.norm(p - partida[v]) <= alcance_mm * mm:
+                            c = custo(p)
+                            if c < menor:
+                                melhor, menor = p, c
+                if melhor is not aqui:
+                    linha[v] = (melhor[0], melhor[1], linha[v][2])
+                    mexeu = True
+            if not mexeu:
+                break
+    return linha
+
+
+def _custo_da_quina(antes, depois, centro, traco, fundo, largura, mm, fino=2):
+    """Função que conta, à volta da quina, os píxeis mal cobertos pelo muro desenhado."""
+    meio = int(np.ceil(1.0 * mm))
+    x0, y0 = (np.round(centro).astype(int) - meio)
+    alto, largo = traco.shape
+    xa, ya, xb, yb = max(x0, 0), max(y0, 0), min(x0 + 2 * meio, largo), min(y0 + 2 * meio, alto)
+    janela = (slice(ya, yb), slice(xa, xb))
+    falta, sobra = traco[janela] > 0, fundo[janela]
+    # Outros muros ao lado não devem atrair a quina.
+    yy, xx = np.mgrid[ya:yb, xa:xb]
+    perto = np.minimum(_distancia(xx, yy, antes, centro), _distancia(xx, yy, centro, depois))
+    falta = falta & (perto < largura / 2 + 0.25 * mm)
+
+    def custo(p):
+        tela = np.zeros(((yb - ya) * fino, (xb - xa) * fino), np.uint8)
+        for poligono in _traco_em_bico(antes, p, depois, largura):
+            q = (poligono - (xa, ya) + 0.5) * fino - 0.5
+            cv2.fillPoly(tela, [np.round(q * 16).astype(np.int32)], 255, shift=4)
+        cheio = cv2.resize(tela, (xb - xa, yb - ya), interpolation=cv2.INTER_AREA) / 255
+        return float((1 - cheio)[falta].sum() + cheio[sobra].sum())
+    return custo
+
+
+def _distancia(xx, yy, a, b):
+    d = b - a
+    t = np.clip(((xx - a[0]) * d[0] + (yy - a[1]) * d[1]) / max(d @ d, 1e-9), 0, 1)
+    return np.hypot(xx - a[0] - t * d[0], yy - a[1] - t * d[1])
+
+
+def _traco_em_bico(a, p, b, largura):
+    """Polígonos dos dois lados do traço e do bico que os une em p."""
+    def lado(m, n):
+        u = (n - m) / max(np.linalg.norm(n - m), 1e-9)
+        return u, np.array([-u[1], u[0]]) * largura / 2
+    (u, nu), (v, nv) = lado(a, p), lado(p, b)
+    poligonos = [np.array([a + nu, p + nu, p - nu, a - nu]), np.array([p + nv, b + nv, b - nv, p - nv])]
+    fora = -1 if u[0] * v[1] - u[1] * v[0] > 0 else 1
+    soma = nu + nv
+    if u @ v > -0.7:  # nos ângulos muito agudos, o bico é cortado
+        ponta = soma * (largura ** 2 / 4) * 2 / max(soma @ soma, 1e-9)
+        poligonos.append(np.array([p, p + fora * nu, p + fora * ponta, p + fora * nv]))
+    return poligonos

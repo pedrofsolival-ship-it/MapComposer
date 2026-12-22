@@ -7,7 +7,7 @@ import numpy as np
 
 from . import omap
 from .areas import extrair_areas
-from .cores import INDICE, classificar, retirar_sobrepostos
+from .cores import INDICE, classificar, procurar_tinta, retirar_sobrepostos
 from .linhas import extrair_muros
 from .pilares import extrair_pilares
 
@@ -34,15 +34,17 @@ def reconhecer(rgb, ppp):
     mm = ppp / 25.4
     classes = classificar(rgb)
     base = retirar_sobrepostos(classes, mm)
+    tinta = procurar_tinta(classes)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
-                            tolerancia_mm=0.1, esquadria=True)
+                            tolerancia_mm=0.1, esquadria=True, tinta=tinta)
     objetos = [("401", "area", p) for p in abertos]
-    objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True)]
+    objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True,
+                                                            tinta=tinta)]
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
-    objetos += [("515", "linha", [l]) for l in extrair_muros(sem_pilares, mm)]
+    objetos += [("515", "linha", [l]) for l in extrair_muros(sem_pilares, mm, tinta=tinta)]
     return objetos
 
 

@@ -14,10 +14,12 @@ import numpy as np
 CURVA = 1
 
 
-def regularizar(pontos, mm, fechado=True, esquadria=False, tolerancia_mm=0.055):
+def regularizar(pontos, mm, fechado=True, esquadria=False, tolerancia_mm=0.055,
+                tinta=None):
     """pontos: contorno denso, em píxeis. mm: píxeis por milímetro.
 
     esquadria: alinha os lados quase perpendiculares, como nos edifícios.
+    tinta: função (x, y) que diz se há traço nesse ponto; confirma as quinas vivas.
     """
     pontos = np.asarray(pontos, np.float64)
     if fechado and esquadria:
@@ -31,7 +33,7 @@ def regularizar(pontos, mm, fechado=True, esquadria=False, tolerancia_mm=0.055):
     lados = _retirar_ruido(_lados(pontos, indices, fechado), mm, fechado)
     retas = [_ajustar(lado, mm) for lado in lados]
     # O eixo de um traço grosso corta mais as quinas do que o limite de uma área.
-    lados, retas = _repor_quinas(lados, retas, mm, fechado, 0.13 if fechado else 0.2)
+    lados, retas = _repor_quinas(lados, retas, mm, fechado, 0.13 if fechado else 0.2, tinta)
     curvos = _lados_curvos(lados, tolerancia, fechado)
     retas = [None if c else r for c, r in zip(curvos, retas)]
     if esquadria:
@@ -197,29 +199,82 @@ def _e_reta(grupo, mm):
     return np.abs(d).max() < 0.13 * mm and np.mean(np.abs(d) > 0.06 * mm) < 0.25
 
 
-def _repor_quinas(lados, retas, mm, fechado, folga_mm):
-    """Retira os trocos curtos que cortam uma quina entre dois lados retos.
+def _repor_quinas(lados, retas, mm, fechado, folga_mm, tinta=None):
+    """Retira os troços curtos que cortam uma quina entre dois lados retos.
 
-    O troço desaparece se o ponto onde os lados se encontram ficar junto ao contorno;
-    numa curva verdadeira esse ponto fica longe.
+    Uma quina cortada e um canto arredondado dão contornos parecidos. Distingue-os o
+    ponto onde os lados se encontram: se o traço desenhado lá chega, a quina é viva.
+    Sem essa prova, só se repõe a quina se o ponto ficar junto ao contorno.
     """
     lados, retas = list(lados), list(retas)
-    i = 0
-    while i < len(lados) and len(lados) > 3:
+    # Num traço grosso, o eixo começa a cortar a quina mais longe dela.
+    curto_mm, vao_mm = (0.5, 0.6) if fechado else (0.6, 1.0)
+
+    def quina(i, quantos, sem_prova):
+        """Ponto onde se encontram os lados antes e depois do grupo, se for quina."""
         n = len(lados)
-        a, b = (i - 1) % n, (i + 1) % n
-        c = _comprimento(lados[i])
-        curto = retas[i] is None or c < 0.4 * mm and c < min(_comprimento(lados[a]), _comprimento(lados[b]))
-        if (curto and retas[a] is not None and retas[b] is not None
-                and (fechado or 0 < i < n - 1)):
-            p = _intersecao(retas[a], retas[b])
-            if p is not None and np.linalg.norm(lados[i] - p, axis=1).min() < folga_mm * mm:
+        a, b = (i - 1) % n, (i + quantos) % n
+        grupo = [(i + k) % n for k in range(quantos)]
+        if not fechado and (i == 0 or i + quantos >= n) or retas[a] is None or retas[b] is None:
+            return None
+        limite = min(curto_mm * mm, _comprimento(lados[a]), _comprimento(lados[b]))
+        if any(_comprimento(lados[k]) >= limite and retas[k] is not None for k in grupo):
+            return None
+        if np.linalg.norm(lados[grupo[-1]][-1] - lados[grupo[0]][0]) > vao_mm * mm:
+            return None
+        cadeia = [lados[k] for k in [a] + grupo + [b]]
+        viragens = [_viragem(x, y) for x, y in zip(cadeia, cadeia[1:])]
+        if min(viragens) < 0 < max(viragens):
+            return None  # um degrau, e não uma quina cortada
+        p = _intersecao(retas[a], retas[b])
+        if p is None:
+            return None
+        distancia = min(np.linalg.norm(lados[k] - p, axis=1).min() for k in grupo)
+        if (sem_prova and quantos == 1 and distancia < folga_mm * mm
+                and (retas[i] is None or _comprimento(lados[i]) < 0.4 * mm)):
+            return p
+        provada = (tinta is not None and distancia < 0.4 * mm
+                   and _chega_a_quina(p, retas[a][1], retas[b][1], tinta, 0 if fechado else 0.2 * mm))
+        return p if provada else None
+
+    # Primeiro os grupos maiores: um troço curto não serve de apoio a uma quina.
+    # Sem prova na imagem, só na primeira volta: repetir acabaria por desfazer arcos.
+    mudou = primeira = True
+    while mudou:
+        mudou = False
+        for quantos in (3, 2, 1):
+            i = 0
+            while i < len(lados) and len(lados) > quantos + 2:
+                p = quina(i, quantos, primeira)
+                if p is None:
+                    i += 1
+                    continue
+                n = len(lados)
+                a, b = (i - 1) % n, (i + quantos) % n
                 lados[a] = np.vstack([lados[a], p])
                 lados[b] = np.vstack([p, lados[b]])
-                del lados[i], retas[i]
-                continue
-        i += 1
+                for k in sorted(((i + k) % n for k in range(quantos)), reverse=True):
+                    del lados[k], retas[k]
+                mudou = True
+        primeira = False
     return lados, retas
+
+
+def _chega_a_quina(p, u, v, tinta, meia_largura):
+    """Há traço na quina? Num traço grosso, vê-se no bico exterior, que um arco não tem."""
+    if meia_largura:
+        fora = u - v
+        fora = fora / max(np.linalg.norm(fora), 1e-9)
+        # Com viragem t, o bico fica a meia_largura / cos(t / 2) do eixo.
+        meio = np.sqrt(max((1 + u @ v) / 2, 0.05))
+        bico = meia_largura / meio
+        if bico < 1.15 * meia_largura:
+            return False  # viragem pequena: o bico não se distingue de um arco
+        # Um píxel de folga para o erro das retas; num arco continua a não haver traço.
+        p = p + fora * (meia_largura + 0.5 * (bico - meia_largura) - 1)
+        return bool(tinta(p[0], p[1]))
+    # Contorno fino: a posição estimada pode falhá-lo por um píxel.
+    return any(tinta(p[0] + dx, p[1] + dy) for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)))
 
 
 def _previsto(lados, viragem, i):
@@ -270,8 +325,15 @@ def _ajustar(lado, mm):
     miolo = lado[corte:-corte]
     if len(miolo) < 4:
         miolo = lado
-    centro = miolo.mean(0)
-    direcao = np.linalg.svd(miolo - centro, full_matrices=False)[2][0]
+    for _ in range(3):
+        centro = miolo.mean(0)
+        direcao = np.linalg.svd(miolo - centro, full_matrices=False)[2][0]
+        # Os píxeis mais desviados vêm de símbolos vizinhos e inclinariam a reta.
+        d = np.abs((miolo - centro) @ np.array([-direcao[1], direcao[0]]))
+        bons = d <= 2 * np.median(d) + 0.3
+        if bons.all() or bons.sum() < 4:
+            break
+        miolo = miolo[bons]
     if direcao @ (lado[-1] - lado[0]) < 0:
         direcao = -direcao
     return centro, direcao
