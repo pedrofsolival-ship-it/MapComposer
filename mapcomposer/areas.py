@@ -6,11 +6,12 @@ from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from skimage.measure import find_contours, label, regionprops
 
 from .cores import INDICE
+from .formas import area, regularizar
 
 
-def extrair_areas(classes, nome, mm, tolerancia_mm=0.06, minimo_mm2=0.12,
-                  contorno_mm=0.08, tapar_mm2=0.0, alisar_mm=0.0):
-    """Devolve polígonos (listas de anéis em píxeis, o exterior primeiro).
+def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
+                  tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055):
+    """Devolve polígonos (listas de anéis de `formas`, em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
     tapar_mm2: buracos até esta dimensão são símbolos sobrepostos e são tapados.
@@ -48,11 +49,11 @@ def extrair_areas(classes, nome, mm, tolerancia_mm=0.06, minimo_mm2=0.12,
         aneis = []
         for contorno in find_contours(forma.astype(float), 0.5):
             pontos = contorno[:-1, ::-1] + (x0 - 1, y0 - 1)
-            anel = cv2.approxPolyDP(pontos.astype(np.float32).reshape(-1, 1, 2),
-                                    tolerancia_mm * mm, True).reshape(-1, 2)
-            if len(anel) >= 3 and cv2.contourArea(anel) > 0.03 * mm * mm:
+            anel = regularizar(pontos, mm, esquadria=esquadria,
+                                tolerancia_mm=tolerancia_mm)
+            if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
         if aneis:
-            aneis.sort(key=cv2.contourArea, reverse=True)
+            aneis.sort(key=area, reverse=True)
             poligonos.append(aneis)
     return poligonos

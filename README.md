@@ -38,7 +38,7 @@ python -m mapcomposer.avaliar mapa.omap original.ocd --ppp 500 --desvio X Y --re
 - As cores estão definidas para uma exportação do OCAD; outras paletas ainda não são reconhecidas.
 - Traços pretos grossos de outros símbolos, como pilares alongados, podem ser tomados por muros.
 - O que está tapado por outros símbolos só é reconstituído sob linhas finas e árvores.
-- Curvas são representadas por segmentos retos.
+- Reentrâncias e quinas com menos de cerca de 0,2 mm na imagem podem perder-se.
 
 ## Testes
 

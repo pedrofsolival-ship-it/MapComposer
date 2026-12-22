@@ -89,7 +89,11 @@ def retirar_sobrepostos(classes, mm):
     # Sob as árvores não se prolonga o preto: um contorno alastraria a todo o símbolo.
     arvores = _simbolos_de_arvore(classes, finos(("verde",)), 1.5 * mm * mm)
     preto = classes == INDICE["preto"]
-    base = np.where(arvores, preencher(classes, arvores | preto), classes)
+    # Nem os píxeis soltos de transição, que não são cor de área nenhuma.
+    quadrado = np.ones((3, 3), np.uint8)
+    uniforme = cv2.erode(classes, quadrado) == cv2.dilate(classes, quadrado)
+    soltos = cv2.dilate(uniforme.astype(np.uint8), quadrado) == 0
+    base = np.where(arvores, preencher(classes, arvores | preto | soltos), classes)
     _refazer_canteiros(base, arvores, mm)
     return preencher(base, finos(SOBREPOSTOS) & ~arvores)
 

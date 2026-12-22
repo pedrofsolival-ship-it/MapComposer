@@ -6,12 +6,12 @@ from scipy.ndimage import distance_transform_edt
 from skimage.morphology import skeletonize
 
 from .cores import INDICE
+from .formas import regularizar
 
 VIZINHOS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
 
-def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8,
-                  tolerancia_mm=0.08):
+def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8):
     """Devolve linhas (pontos em píxeis) no eixo dos traços pretos grossos."""
     preto = (classes == INDICE["preto"]).astype(np.uint8)
     lado = max(3, int(round(largura_min_mm * mm)))
@@ -30,8 +30,7 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8,
         comprimento = np.linalg.norm(np.diff(pontos, axis=0), axis=1).sum()
         if comprimento < comprimento_min_mm * mm:
             continue
-        linhas.append(cv2.approxPolyDP(pontos.reshape(-1, 1, 2), tolerancia_mm * mm,
-                                       False).reshape(-1, 2))
+        linhas.append(regularizar(pontos, mm, fechado=False))
     return linhas
 
 

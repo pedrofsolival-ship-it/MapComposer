@@ -33,9 +33,9 @@ def reconhecer(rgb, ppp):
     classes = classificar(rgb)
     base = retirar_sobrepostos(classes, mm)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
-                            tolerancia_mm=0.1)
+                            tolerancia_mm=0.1, esquadria=True)
     objetos = [("401", "area", p) for p in abertos]
-    objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm)]
+    objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True)]
     objetos += [("515", "linha", [l]) for l in extrair_muros(classes, mm)]
     return objetos
 

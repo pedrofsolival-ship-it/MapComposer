@@ -8,6 +8,7 @@ from mapcomposer import ocd, omap
 from mapcomposer.avaliar import comparar_areas, comparar_linhas, desenhar
 from mapcomposer.converter import abrir_imagem, reconhecer
 from mapcomposer.cores import PALETA
+from mapcomposer.formas import achatar, regularizar
 
 PPP = 495.3
 
@@ -31,7 +32,7 @@ def edificio(img, p, q):
 
 
 def do_codigo(objetos, codigo):
-    return [aneis for c, _, aneis in objetos if c == codigo]
+    return [[achatar(a) for a in aneis] for c, _, aneis in objetos if c == codigo]
 
 
 def test_edificio_atravessado_por_curva_de_nivel():
@@ -99,9 +100,9 @@ def test_omap_ida_e_volta(tmp_path):
                                     ("515", "linha", [[(0, 0), (127, 0)]])], 254, 4000)
     lidos = omap.ler(destino)
     assert [c for c, _ in lidos] == ["521", "515"]
-    assert lidos[0][1][0] == [(0, 0), (25400, 0), (25400, 25400), (0, 0)]
+    assert lidos[0][1][0] == [(0, 0, 0), (25400, 0, 0), (25400, 25400, 0), (0, 0, 0)]
     assert len(lidos[0][1]) == 2
-    assert lidos[1][1] == [[(0, 0), (12700, 0)]]
+    assert lidos[1][1] == [[(0, 0, 0), (12700, 0, 0)]]
     with pytest.raises(ValueError, match="999"):
         omap.escrever(modelo, destino, [("999", "area", [fora])], 254, 4000)
     with pytest.raises(ValueError, match="escala"):
@@ -143,3 +144,48 @@ def test_simbolo_preto_na_margem_nao_recorta_o_terreno():
     com = do_codigo(reconhecer(img, PPP), "401")
     c = comparar_areas(sem, com, (400, 400))
     assert c["cobertura"] > 0.998 and c["precisao"] > 0.998
+
+
+def contorno_denso(poligono, passo=0.7):
+    p = np.array(poligono, float)
+    return np.vstack([a + (b - a) * np.arange(0, 1, passo / np.linalg.norm(b - a))[:, None]
+                      for a, b in zip(p, np.roll(p, -1, axis=0))])
+
+
+def test_quinas_comidas_voltam_a_ser_vivas():
+    # Um L com todas as quinas cortadas em 2 píxeis.
+    vivo = np.array([(0, 0), (120, 0), (120, 50), (60, 50), (60, 110), (0, 110)], float)
+    cortado = []
+    for antes, p, depois in zip(np.roll(vivo, 1, axis=0), vivo, np.roll(vivo, -1, axis=0)):
+        for q in (antes, depois):
+            cortado.append(p + 2 * (q - p) / np.linalg.norm(q - p))
+    r = regularizar(contorno_denso(cortado), PPP / 25.4, esquadria=True)
+    assert len(r) == 6 and not any(m for _, _, m in r)
+    for canto in vivo:
+        assert min(np.hypot(x - canto[0], y - canto[1]) for x, y, _ in r) < 0.5
+
+
+def test_circulo_fica_curvo():
+    t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    r = regularizar(np.column_stack([30 * np.cos(t), 30 * np.sin(t)]), PPP / 25.4, esquadria=True)
+    assert sum(m for _, _, m in r) >= 4
+    raios = [np.hypot(x, y) for x, y in achatar(r)]
+    assert min(raios) > 29 and max(raios) < 31
+
+
+def test_canto_arredondado_de_um_muro_fica_curvo():
+    t = np.linspace(-np.pi / 2, 0, 60)
+    arco = np.column_stack([100 + 30 * np.cos(t), 30 + 30 * np.sin(t)])
+    linha = np.vstack([np.column_stack([np.arange(0, 100), np.zeros(100)]), arco,
+                       np.column_stack([np.full(100, 130), np.arange(30, 130)])])
+    r = regularizar(linha, PPP / 25.4, fechado=False)
+    assert any(m for _, _, m in r)
+    assert max(np.linalg.norm(linha - p, axis=1).min() for p in achatar(r)) < 1.5
+
+
+def test_curva_gravada_e_lida(tmp_path):
+    modelo, destino = tmp_path / "m.omap", tmp_path / "d.omap"
+    modelo.write_text(MODELO, encoding="utf-8")
+    gota = [(0, 0, 0), (100, 0, 1), (150, 50, 0), (50, 100, 0)]  # a curva fecha o anel
+    omap.escrever(modelo, destino, [("521", "area", [gota])], 25400, 4000)
+    assert omap.ler(destino) == [("521", [gota + [(0, 0, 0)]])]

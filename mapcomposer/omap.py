@@ -36,12 +36,13 @@ def escrever(modelo, destino, objetos, ppp, escala):
     for codigo, tipo, aneis in objetos:
         coords = []
         for anel in aneis:
-            pontos = [tuple(int(round(v * 25400 / ppp)) for v in p) for p in anel]
-            if tipo == "area" and pontos[0] != pontos[-1]:
-                pontos.append(pontos[0])
-            coords += [f"{x} {y}" for x, y in pontos[:-1]]
-            fim = f"{pontos[-1][0]} {pontos[-1][1]}"
-            coords.append(f"{fim} {FECHO}" if tipo == "area" else fim)
+            pontos = [(int(round(p[0] * 25400 / ppp)), int(round(p[1] * 25400 / ppp)),
+                       int(p[2]) if len(p) > 2 else 0) for p in anel]
+            if tipo == "area" and (pontos[0][:2] != pontos[-1][:2] or pontos[-3][2]):
+                pontos.append(pontos[0][:2] + (0,))
+            if tipo == "area":
+                pontos[-1] = pontos[-1][:2] + (FECHO,)
+            coords += [f"{x} {y} {m}" if m else f"{x} {y}" for x, y, m in pontos]
         objeto = ET.SubElement(parte, _n("object"), type="1", symbol=ids[codigo])
         ET.SubElement(objeto, _n("coords"), count=str(len(coords))).text = ";".join(coords) + ";"
         padrao = ET.SubElement(objeto, _n("pattern"), rotation="0")
@@ -50,7 +51,9 @@ def escrever(modelo, destino, objetos, ppp, escala):
 
 
 def ler(ficheiro):
-    """Lê os objetos lineares e de área: lista de (código, anéis em milésimos de mm)."""
+    """Lê os objetos lineares e de área: lista de (código, anéis em milésimos de mm).
+
+    Cada ponto é (x, y, marca), com as marcas de curva de `formas`.."""
     raiz = ET.parse(ficheiro).getroot()
     codigos = {s.get("id"): s.get("code") for s in raiz.iter(_n("symbol")) if s.get("id")}
     objetos = []
@@ -60,7 +63,7 @@ def ler(ficheiro):
         aneis, atual = [], []
         for item in re.findall(r"[^;]+", o.find(_n("coords")).text or ""):
             v = [int(n) for n in item.split()]
-            atual.append((v[0], v[1]))
+            atual.append((v[0], v[1], v[2] & 1 if len(v) > 2 else 0))
             if len(v) > 2 and v[2] & 16:
                 aneis.append(atual)
                 atual = []
