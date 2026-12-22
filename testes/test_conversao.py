@@ -212,3 +212,46 @@ def test_curva_gravada_e_lida(tmp_path):
     gota = [(0, 0, 0), (100, 0, 1), (150, 50, 0), (50, 100, 0)]  # a curva fecha o anel
     omap.escrever(modelo, destino, [("521", "area", [gota])], 25400, 4000)
     assert omap.ler(destino) == [("521", [gota + [(0, 0, 0)]])]
+
+
+def bloco(img, centro, medidas, angulo):
+    cv2.fillPoly(img, [cv2.boxPoints((centro, medidas, angulo)).round().astype(np.int32)], (0, 0, 0))
+
+
+def test_blocos_pretos_dentro_da_cobertura_sao_pilares():
+    img = tela()
+    cv2.rectangle(img, (50, 50), (350, 250), PALETA["cobertura"], -1)
+    cv2.rectangle(img, (50, 50), (350, 250), (0, 0, 0), 1)  # contorno real: 0,07 mm
+    bloco(img, (120, 120), (10, 10), 30)
+    cv2.circle(img, (160, 180), 5, (0, 0, 0), -1)  # redondo: não é um pilar
+    bloco(img, (200, 250), (10, 10), 0)  # assente no contorno
+    bloco(img, (250, 120), (24, 7), 40)
+    bloco(img, (200, 320), (24, 7), 40)  # fora da cobertura: continua a ser muro
+    r = reconhecer(img, PPP)
+    quadrados = sorted(aneis[0][0] for c, _, aneis in r if c == "522.1")
+    assert len(quadrados) == 2
+    assert np.hypot(quadrados[0][0] - 120, quadrados[0][1] - 120) < 1
+    assert abs(np.degrees(quadrados[0][2]) - 30) < 8
+    (alongado,) = do_codigo(r, "522.2")
+    assert 21 < np.linalg.norm(np.subtract(*alongado[0])) < 28
+    (muro,) = do_codigo(r, "515")
+    assert all(y > 300 for _, y in muro[0])
+
+
+def test_muro_encostado_a_um_edificio_sob_cobertura_continua_muro():
+    img = tela()
+    cv2.rectangle(img, (50, 50), (350, 350), PALETA["cobertura"], -1)
+    edificio(img, (100, 100), (200, 200))
+    cv2.line(img, (200, 150), (228, 150), (0, 0, 0), 8)
+    r = reconhecer(img, PPP)
+    assert not do_codigo(r, "522.2") and len(do_codigo(r, "515")) == 1
+
+
+def test_pilares_gravados(tmp_path):
+    modelo, destino = tmp_path / "m.omap", tmp_path / "d.omap"
+    modelo.write_text(MODELO.replace('count="3"', 'count="4"').replace(
+        "</symbols>", '<symbol type="1" id="10" code="522.1"/></symbols>'), encoding="utf-8")
+    omap.escrever(modelo, destino, [("522.1", "ponto", [[(10, 20, 0.5)]]),
+                                    ("522.2", "linha", [[(0, 0), (30, 0)]])], 25400, 4000)
+    assert omap.ler(destino) == [("522.1", [[(10, 20, 0)]]), ("522.2", [[(0, 0, 0), (30, 0, 0)]])]
+    assert 'symbols count="5"' in destino.read_text(encoding="utf-8")

@@ -4,13 +4,15 @@ Converte a imagem de um mapa de orientação num mapa vetorial editável, com os
 
 ## Estado
 
-Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece três símbolos:
+Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece estes símbolos:
 
 | Código | Símbolo |
 | --- | --- |
 | 401 | Terreno aberto |
 | 515 | Muro intransponível |
 | 521 | Edifício |
+| 522.1 | Pilar (quadrado preto dentro de uma cobertura cinzenta) |
+| 522.2 | Pilar alongado (símbolo auxiliar, fora da norma, com o aspeto do muro) |
 
 ## Utilização
 
@@ -36,7 +38,7 @@ python -m mapcomposer.avaliar mapa.omap original.ocd --ppp 500 --desvio X Y --re
 ## Limitações conhecidas
 
 - As cores estão definidas para uma exportação do OCAD; outras paletas ainda não são reconhecidas.
-- Traços pretos grossos de outros símbolos, como pilares alongados, podem ser tomados por muros.
+- Traços pretos grossos de outros símbolos podem ser tomados por muros.
 - O que está tapado por outros símbolos só é reconstituído sob linhas finas e árvores.
 - Reentrâncias e quinas com menos de cerca de 0,2 mm na imagem podem perder-se.
 

@@ -96,6 +96,10 @@ def main():
                                            (altura, largura)),
               "quinas", comparar_quinas(originais.get(codigo, []), obtidos.get(codigo, []),
                                         (altura, largura), 0.12 * o.ppp / 25.4))
+    v = [o[0][0] for o in originais.get(522.1, [])]
+    r = [o[0][0] for o in obtidos.get(522.1, [])]
+    certos = sum(any(np.hypot(a[0] - b[0], a[1] - b[1]) < 0.25 * o.ppp / 25.4 for b in r) for a in v)
+    print(522.1, "pilares", {"originais": len(v), "obtidos": len(r), "encontrados": certos})
     print(515, "muros", comparar_linhas(originais.get(515, []), obtidos.get(515, []),
                                         (altura, largura), 0.25 * o.ppp / 25.4))
 

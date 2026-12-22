@@ -3,11 +3,13 @@
 import argparse
 
 import cv2
+import numpy as np
 
 from . import omap
 from .areas import extrair_areas
-from .cores import classificar, retirar_sobrepostos
+from .cores import INDICE, classificar, retirar_sobrepostos
 from .linhas import extrair_muros
+from .pilares import extrair_pilares
 
 
 def abrir_imagem(caminho, recorte=None):
@@ -36,7 +38,11 @@ def reconhecer(rgb, ppp):
                             tolerancia_mm=0.1, esquadria=True)
     objetos = [("401", "area", p) for p in abertos]
     objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True)]
-    objetos += [("515", "linha", [l]) for l in extrair_muros(classes, mm)]
+    quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
+    objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
+    objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
+    sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
+    objetos += [("515", "linha", [l]) for l in extrair_muros(sem_pilares, mm)]
     return objetos
 
 
@@ -51,7 +57,8 @@ def main():
     o = a.parse_args()
     objetos = reconhecer(abrir_imagem(o.imagem, o.recorte), o.ppp)
     omap.escrever(o.simbolos, o.destino, objetos, o.ppp, o.escala)
-    for codigo, nome in (("521", "edifícios"), ("401", "terreno aberto"), ("515", "muros")):
+    for codigo, nome in (("521", "edifícios"), ("401", "terreno aberto"), ("515", "muros"),
+                         ("522.1", "pilares"), (omap.PILAR_ALONGADO, "pilares alongados")):
         print(f"{codigo} {nome}: {sum(c == codigo for c, _, _ in objetos)}")
 
 
