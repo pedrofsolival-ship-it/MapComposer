@@ -60,8 +60,30 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
                                   sugeridos=quinas_vivas(linha, False))
             comparador = Comparador(pontos, escuridao, alheio, mm, largura, False)
             linha = comparador.arredondar(comparador.preferir([linha, outra]), centrados)
+            if not fechado:
+                for _ in range(2):  # as duas pontas
+                    linha = _endireitar_ponta(linha, comparador, mm)[::-1] if not any(p[2] for p in linha) else linha
         linhas.append(linha)
     return linhas
+
+
+def _endireitar_ponta(linha, comparador, mm, curta_mm=1.0, viragem_max=50, folga=2.0):
+    """Um traço fino que sai da ponta de um muro desvia-lhe o eixo: a ponta segue o lado reto de onde vem."""
+    p = np.array([q[:2] for q in linha], float)
+    tamanhos = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    resto = np.cumsum(tamanhos[::-1])[::-1]  # do início de cada lado até à ponta
+    curtos = np.nonzero(resto < curta_mm * mm)[0]
+    if not len(curtos) or curtos[0] == 0 or tamanhos[curtos[0] - 1] < mm:
+        return linha
+    k = curtos[0]
+    u, v = (p[k] - p[k - 1]) / tamanhos[k - 1], p[-1] - p[k]
+    if u @ v < np.cos(np.radians(viragem_max)) * np.linalg.norm(v):
+        return linha
+    ate = (p[-1] - p[k - 1]) @ u
+    retas = [[*linha[:k], (*(p[k - 1] + u * (ate + d)), 0)] for d in np.arange(-0.2 * mm, 0.3 * mm, 0.5)]
+    erros = [float(comparador.diferencas(r).sum()) for r in retas]
+    melhor = int(np.argmin(erros))
+    return retas[melhor] if erros[melhor] < float(comparador.diferencas(linha).sum()) + folga else linha
 
 
 def _comecar_num_lado(pontos, alcance):

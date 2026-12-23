@@ -63,6 +63,7 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
     tinta = tinta_no_ponto(rgb, PALETA["preto"])
     escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
     sem_certeza = desenhado | _parecido(rgb, "verde") | _parecido(rgb, "azul") | _parecido(rgb, "castanho")
+    claridade = rgb.max(axis=2)
     linhas, medias = [], []
     for c in caminhos:
         pontos = np.array(c, float)[:, ::-1]
@@ -97,7 +98,7 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
             corte = slice(a, min(b + 1, len(centrados)))
             troco, inteiro = centrados[corte], len(trocos) == 1
             if not (inteiro and fechado):
-                troco = _ate_ao_traco(prolongar(troco, raio) if inteiro else troco, desenhado, mm)
+                troco = _ate_ao_traco(prolongar(troco, raio) if inteiro else troco, desenhado, mm, claridade)
             if _comprimento(troco) < minimo_mm * mm:
                 continue
             linha = ajustar_linha(troco, mm, validos[corte], fechado=inteiro and fechado, tinta=tinta)
@@ -306,16 +307,21 @@ def _trocos(classe):
     return list(zip(cortes, cortes[1:]))
 
 
-def _ate_ao_traco(pontos, ocupado, mm, alcance_mm=0.2):
-    """Leva as pontas até ao traço já desenhado que está logo a seguir."""
+def _ate_ao_traco(pontos, ocupado, mm, claridade, alcance_mm=(0.2, 0.36)):
+    """Leva as pontas até ao traço já desenhado que está logo a seguir; mais longe, só por píxeis escurecidos."""
+    minima = cv2.erode(claridade, np.ones((3, 3), np.uint8))
     pontos = [np.array(p, float) for p in pontos]
     for ponta, dentro in ((0, min(6, len(pontos) - 1)), (-1, max(-7, -len(pontos)))):
         u = pontos[ponta] - pontos[dentro]
         u = u / max(np.linalg.norm(u), 1e-9)
-        for d in range(1, int(alcance_mm * mm) + 1):
+        for d in range(1, int(alcance_mm[1] * mm) + 1):
             x, y = np.round(pontos[ponta] + u * d).astype(int)
-            if 0 <= y < ocupado.shape[0] and 0 <= x < ocupado.shape[1] and ocupado[y, x]:
-                pontos[ponta] = pontos[ponta] + u * d
+            if not (0 <= y < ocupado.shape[0] and 0 <= x < ocupado.shape[1]):
+                break
+            if ocupado[y, x]:
+                pontos[ponta] = pontos[ponta] + u * (d + 0.06 * mm)
+                break
+            if d >= alcance_mm[0] * mm and minima[y, x] > 170:
                 break
     return np.array(pontos, np.float32)
 

@@ -20,11 +20,31 @@ def extrair_escadas(rgb, mm, ignorar=None):
     Os pontos são os eixos do primeiro e do último degrau; a largura mede-se entre os eixos dos bordos.
     ignorar: píxeis de outros símbolos já reconhecidos.
     """
-    escuro = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
+    claridade = rgb.max(axis=2).astype(np.float32)
+    escuro = np.clip(1 - claridade / 145, 0, 1)
+    # Em baixa resolução, um degrau fino tem falhas a meio-tom, por onde os vãos comunicam:
+    # numa segunda passagem basta que o píxel seja mais escuro do que os vizinhos.
+    marcado = claridade < 0.75 * cv2.dilate(claridade, np.ones((5, 5), np.uint8))
     if ignorar is not None:
         escuro[ignorar] = 1
-    celulas = _celulas(escuro, mm)
-    return [e for e in (_ajustar(escuro, s, mm) for s in _sequencias(celulas, escuro, mm)) if e]
+    saida = []
+    for traco, erro_max in ((escuro, 0.24), (np.where(marcado, 1, escuro).astype(np.float32), 0.17)):
+        for s in _sequencias(_celulas(traco, mm), traco, mm):
+            e = _ajustar(escuro, s, mm, erro_max)
+            if e and all(_afastadas(e, outra, mm) for outra in saida):
+                saida.append(e)
+    return saida
+
+
+def _afastadas(e, outra, mm):
+    """Falso se o meio de uma das escadas cair dentro da outra."""
+    for a, b in ((e, outra), (outra, e)):
+        p, q = np.array(a[0]), np.array(a[1])
+        d = (np.array(b[0]) + np.array(b[1])) / 2 - (p + q) / 2
+        u = (q - p) / np.linalg.norm(q - p)
+        if abs(d @ u) < np.linalg.norm(q - p) / 2 and abs(d @ np.array([-u[1], u[0]])) < a[2] * mm / 2:
+            return False
+    return True
 
 
 def _celulas(escuro, mm):
@@ -94,7 +114,7 @@ def _sequencias(celulas, escuro, mm):
     return saida
 
 
-def _ajustar(escuro, celulas, mm):
+def _ajustar(escuro, celulas, mm, erro_max=0.24):
     """Posição, direção e medidas com que a escada desenhada mais se parece com a imagem."""
     n = len(celulas)
     centros = np.array([c for c, _ in celulas])
@@ -130,7 +150,7 @@ def _ajustar(escuro, celulas, mm):
                         x, melhor, mudou = y, e, True
         passos /= 2
     comprido, largo = x[3] / mm, x[4] / mm
-    if melhor > 0.24 * zona.sum() or not 0.3 < largo < 1.4:
+    if melhor > erro_max * zona.sum() or not 0.3 < largo < 1.4:
         return None
     meio = np.array([np.cos(x[2]), np.sin(x[2])]) * x[3] / 2
     return tuple(x[:2] - meio), tuple(x[:2] + meio), largo, n

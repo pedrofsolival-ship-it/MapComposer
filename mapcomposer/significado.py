@@ -9,7 +9,9 @@ imagem estão noutro sítio, a linha recebe pontos de traço (`TRACO`), que divi
 
 from itertools import combinations
 
+import cv2
 import numpy as np
+from scipy.ndimage import median_filter
 
 from .cores import PALETA
 from .formas import CURVA, achatar
@@ -20,6 +22,8 @@ TRACO = 32  # marca de ponto de traço no formato OMAP
 ESPACOS = {"513.1": (1.875, 3.75, False), "513.2": (0.85, 1.9, True),
            "516": (1.875, 3.75, True), "518": (2.325, 3.75, False),
            "201": (0.18, 0.75, False), "202.1": (0.18, 0.75, False)}
+CURTO = 1.9  # muros mais curtos do que isto só levam um ponto, em mm
+RAIO_DO_PONTO = 0.3  # dos meios pontos do 513.2, em mm
 PAR = 0.9  # distância entre os dois riscos de um par do 518, em mm
 
 
@@ -216,9 +220,20 @@ def _muros_transponiveis(objetos, escuro, mm):
             medias.append(g)
         else:
             ficam.append(g)
+    inteiras, ficam, pequenos = ficam, [], []
+    outros = [a[0] for s, t, a in resto if s in ("201", "202.1", "518")]
+    for g in inteiras:
+        for _ in range(2):  # as duas pontas
+            g, fino = _ponta_fina(g, inteiras + outros, escuro, mm)
+            pequenos += fino
+            g = inverter(g)
+        ficam.append(g)
+    pontos = [p for p in pontos if all(abs(_Linha(c).pe(p)[1]) > 0.35 * mm for c in pequenos)]
     for c in cotos:
         medias.append(c)
-        pontos += _pontos_no_coto(_Linha(c), escuro, mm, pontos)
+        # Junto à ponta de um muro grosso, é ele que alarga o traço.
+        pontos += [p for p in _pontos_no_coto(_Linha(c), escuro, mm, pontos)
+                   if all(np.hypot(p[0] - q[0], p[1] - q[1]) > 0.45 * mm for g in ficam + outros for q in (g[0], g[-1]))]
     saida = [("515", "linha", [g]) for g in ficam]
 
     cadeias = [_Linha(c) for c in _emendar(medias, mm)]
@@ -236,8 +251,90 @@ def _muros_transponiveis(objetos, escuro, mm):
             cadeias.append(linha)
             dos_pontos.append([linha.pe(p)[0]])
     for linha, vistos in zip(cadeias, dos_pontos):
-        saida.append(_muro(linha, sorted(vistos), escuro, mm))
+        muro = _muro(linha, sorted(vistos), escuro, mm)
+        if 0.7 * mm < linha.total < CURTO * mm and muro[0] != "513.2":
+            curto = _muro_curto(linha.pontos[0], linha.pontos[-1], ficam, escuro, mm)
+            muro = ("513.2", "linha", [curto[1]]) if curto else muro
+        saida.append(muro)
+    saida += [("513.2", "linha", [c]) for c in pequenos]
     return resto + saida
+
+
+def _ponta_fina(linha, grossas, escuro, mm):
+    """Separa do fim de um muro grosso o último lado, se for um muro de suporte com um só ponto."""
+    outras = [g for g in grossas if g is not linha and inverter(g) != linha]
+    melhor = None
+    for lados in (1, 2):  # a quina também pode ter ficado cortada
+        if len(linha) < lados + 2 or any(p[2] & CURVA for p in linha[-lados - 3:]):
+            break
+        a, b = np.array(linha[-lados - 1][:2], float), np.array(linha[-1][:2], float)
+        if 0.4 * mm < np.linalg.norm(b - a) < 1.3 * mm:
+            curto = _muro_curto(a, b, outras + [linha[:-lados]], escuro, mm, linha[-lados - 1:])
+            if curto and (melhor is None or curto[0] < melhor[0]):
+                melhor = *curto, linha[:-lados]
+    return (melhor[2], [melhor[1]]) if melhor else (linha, [])
+
+
+def _muro_curto(a, b, grossas, escuro, mm, grosso=None):
+    """Muro de suporte reto com um ponto ao meio, se for o que mais se parece com a imagem: (erro, linha).
+
+    grosso: vértices do muro de 0,40 mm com que se compara; sem ele, compara-se com um traço sem ponto.
+    """
+    k, folga = 4, int(1.1 * mm)
+    canto = np.maximum(np.floor(np.minimum(a, b)).astype(int) - folga, 0)
+    fim = np.minimum(np.ceil(np.maximum(a, b)).astype(int) + folga, escuro.shape[::-1])
+    largura, altura = fim - canto
+    imagem = escuro[canto[1]:fim[1], canto[0]:fim[0]]
+
+    def em(p):
+        return np.round(((np.asarray(p, float) - canto + 0.5) * k - 0.5) * 16).astype(np.int32)
+
+    def desenhar(p, q, espessura, lado=0):
+        tela = np.zeros((altura * k, largura * k), np.uint8)
+        u = (q - p) / max(np.linalg.norm(q - p), 1e-9)
+        n = np.array([-u[1], u[0]])
+        formas = [[p + n * espessura / 2, q + n * espessura / 2, q - n * espessura / 2, p - n * espessura / 2]]
+        if lado:
+            t = np.linspace(0, np.pi, 13)[:, None]
+            formas.append((p + q) / 2 + RAIO_DO_PONTO * mm * (np.cos(t) * u + np.sin(t) * n * lado))
+        for f in formas:
+            cv2.fillPoly(tela, [em(f)], 255, shift=4)
+        return cv2.resize(tela, (int(largura), int(altura)), interpolation=cv2.INTER_AREA) / 255
+
+    conta = np.zeros((altura, largura), np.uint8)
+    cv2.line(conta, *(tuple(int(v) for v in np.round(p - canto)) for p in (a, b)), 1, int(1.1 * mm))
+    tudo = conta.sum()
+    for g in grossas:  # o que os outros muros já tapam não conta
+        cv2.polylines(conta, [np.round(np.array(achatar(g))[:, :2] - canto).astype(np.int32)], False, 0, int(0.45 * mm))
+    if (conta > 0).sum() < 0.6 * tudo:
+        return None
+    conta = conta > 0
+
+    def erro(*args):
+        return float((np.abs(desenhar(*args) - imagem) * conta).sum())
+    if grosso:
+        v = np.array([p[:2] for p in grosso], float)
+        inteiro = np.max([desenhar(p, q, 0.4 * mm) for p, q in zip(v, v[1:])], axis=0)
+        referencia = float((np.abs(inteiro - imagem) * conta).sum())
+    else:
+        referencia = erro(a, b, 0.21 * mm)
+    melhor = None
+    for passo, alcance in ((2, 6), (0.75, 1.5)):
+        centro = b if melhor is None else melhor[1]
+        for dx in np.arange(-alcance, alcance + 0.1, passo):
+            for dy in np.arange(-alcance, alcance + 0.1, passo):
+                for lado in (1, -1):
+                    q = centro + (dx, dy)
+                    if np.linalg.norm(q - a) < 0.6 * mm:
+                        continue
+                    e = erro(a, q, 0.21 * mm, lado)
+                    if melhor is None or e < melhor[0]:
+                        melhor = e, q, lado
+    if melhor is None or melhor[0] > 0.7 * referencia:
+        return None
+    e, q, lado = melhor
+    linha = [(*a, 0), (*q, 0)]
+    return e, linha if lado > 0 else linha[::-1]  # os meios pontos ficam à direita do sentido da linha
 
 
 def _tinta(escuro, p):
@@ -264,6 +361,8 @@ def _pontos_no_coto(linha, escuro, mm, conhecidos):
         return []
     lugares = np.arange(0, linha.total + 0.1, 0.5)
     larguras = np.array([sum(_larguras(linha, s, escuro, mm)) for s in lugares])
+    if len(larguras) > 6:  # um ponto não alarga o traço só num píxel
+        larguras = median_filter(larguras, 7, mode="constant")
     k = np.nonzero(larguras > 0.9 * larguras.max())[0]
     return [linha.em(lugares[k].mean())[0]] if larguras.max() > 0.34 else []
 

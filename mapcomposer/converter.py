@@ -12,6 +12,7 @@ from .areas import extrair_areas
 from .cores import INDICE, absorver_orlas, classificar, preencher, procurar_tinta, retirar_sobrepostos
 from .encaixe import procurar_vegetacao
 from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
+from .escarpas import extrair_escarpas
 from .formas import achatar
 from .linhas import MURO_ESPESSO_MM, extrair_muros, muros_espessos
 from .pantanos import extrair_pantanos
@@ -57,6 +58,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     pontilhados, rgb = extrair_pontilhados(rgb, mm)
     passagens, rgb = extrair_passagens(rgb, mm)
     tanques, rgb = extrair_tanques(rgb, mm)
+    escarpas, rgb = extrair_escarpas(rgb, mm)
     sebes, rgb = extrair_sebes(rgb, mm)
     classes = absorver_orlas(classificar(rgb))
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
@@ -108,7 +110,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     _, faixa = extrair_faixas(classes, discos, mm, "area_interdita", mapa == INDICE["area_interdita"],
                               compridas=False)
     mapa = np.where(faixa, INDICE["area_interdita"], mapa).astype(np.uint8)
-    superficies = extrair_superficies(mapa, mm, tinta=tinta)
+    superficies = extrair_superficies(mapa, mm, tinta=tinta, classes=classes)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [(s, "area", p) for s, p in tramas + pantanos + passagens]
     objetos += [(s, "linha", [l]) for s, l in sebes + pontilhados]
@@ -155,12 +157,14 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     objetos += [("109", "ponto", [[(x, y, 0)]]) for x, y in extrair_elevacoes(rgb, mm)]
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos, discos)
     objetos += [("601.5", "linha", [l]) for l in norte]
-    objetos += [(_curso_de_agua(l, rgb, mm), "linha", [l]) for l in _fora_da_agua(agua, classes)]
+    agua = _ate_aos_tanques(_fora_da_agua(agua, classes, mm), tanques, classes.shape, mm)
+    objetos += [(_curso_de_agua(l, rgb, mm), "linha", [l]) for l in agua]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
     # Os restos de uma árvore não são vegetação intransponível.
     objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
+    objetos += [("202.1", "linha", [l]) for l in escarpas]
     objetos += [("501.1", "linha", [l]) for l in vaos]  # só agora, para não passarem por riscos de um muro
     grossas = [o[2][0] for o in objetos if o[0] == "515"]
     muralhas = {id(l) for l, e in zip(grossas, muros_espessos(grossas, sem_pilares, mm)) if e}
@@ -192,9 +196,32 @@ def _curso_de_agua(linha, rgb, mm):
     return "306" if vazio.mean() > 0.04 else "305"
 
 
-def _fora_da_agua(linhas, classes):
+def _ate_aos_tanques(linhas, tanques, forma, mm, alcance_mm=0.45):
+    """Uma linha de água entre dois tanques acaba na margem deles."""
+    if not tanques:
+        return linhas
+    margem = mascara_de_linhas([(t, False) for t in tanques], forma, 0.18 * mm)
+    saida = []
+    for linha in linhas:
+        linha = list(linha)
+        for ponta, antes in ((0, 1), (-1, -2)):
+            p, q = (np.array(linha[k][:2], float) for k in (ponta, antes))
+            u = (p - q) / max(np.linalg.norm(p - q), 1e-9)
+            for d in range(1, int(alcance_mm * mm) + 1):
+                x, y = np.clip(np.round(p + u * d).astype(int), 0, np.array(forma[::-1]) - 1)
+                if margem[y, x]:
+                    linha[ponta] = (*(p + u * (d + 0.06 * mm)), linha[ponta][2])
+                    break
+        saida.append(linha)
+    return saida
+
+
+def _fora_da_agua(linhas, classes, mm):
     """A transição entre o azul de uma área de água e um traço preto não é uma linha de água."""
-    perto = cv2.dilate((classes == INDICE["azul_agua"]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    agua = (classes == INDICE["azul_agua"]).astype(np.uint8)
+    # Em baixa resolução, uma linha azul estreita também pode ter essa cor.
+    agua = cv2.morphologyEx(agua, cv2.MORPH_OPEN, np.ones((int(0.4 * mm) | 1,) * 2, np.uint8))
+    perto = cv2.dilate(agua, np.ones((9, 9), np.uint8)) > 0
     if not perto.any():
         return linhas
     ficam = []
