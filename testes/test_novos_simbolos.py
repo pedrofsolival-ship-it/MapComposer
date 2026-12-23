@@ -121,3 +121,11 @@ def test_espelho_de_agua_estreito_e_uma_area():
     traco(img, [(60, 200), (340, 260)], "preto", 22)
     traco(img, [(64, 200.8), (336, 259.2)], "azul", 15)
     assert codigos(reconhecer(reduzir(img), PPP)).count("301.1") == 1
+
+
+def test_fila_de_pontos_redondos_nao_sao_blocos():
+    img = tela()
+    for k in range(8):
+        disco(img, 100 + 0.37 * k, 60 + 18.3 * k, 0.24, "preto")
+    r = codigos(reconhecer(reduzir(img), PPP))
+    assert r.count("204.9") == 8 and "208.1" not in r and "208.2" not in r

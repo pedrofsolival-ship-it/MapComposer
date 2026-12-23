@@ -124,6 +124,10 @@ def _bloco(forma, mm):
     area, cantos = cv2.minEnclosingTriangle(np.argwhere(forma)[:, ::-1].astype(np.float32))
     if cantos is None or cheia < 0.7 * area:
         return None
+    # Um disco com poucos píxeis também cabe num triângulo, mas enche mais o retângulo que o cerca.
+    retangulo = cv2.minAreaRect(np.argwhere(forma).astype(np.float32))[1]
+    if cheia > 0.68 * (retangulo[0] + 1) * (retangulo[1] + 1):
+        return None
     cantos = cantos.reshape(3, 2).astype(float)
     lados = np.array([np.linalg.norm(cantos[(i + 1) % 3] - cantos[(i + 2) % 3]) for i in range(3)])
     i = int(lados.argmax())
