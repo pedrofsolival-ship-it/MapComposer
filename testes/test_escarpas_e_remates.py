@@ -91,3 +91,15 @@ def test_escada_com_falhas_nos_degraus_entre_dois_muros():
         img[60:62, x:x + 2] = 120
     escadas = extrair_escadas(img, MM)
     assert len(escadas) == 1
+
+
+def test_ponto_de_muro_na_quina_fica_na_quina():
+    img = tela("terreno_aberto")
+    passo = 3.75 * MM
+    traco(img, [(200, 200 + 2.5 * passo), (200, 200), (200 + 2.5 * passo, 200)], "preto", 0.21 * MM)
+    for k in (0, 1, 2):
+        for p in ((200 + k * passo, 200), (200, 200 + k * passo)):
+            cv2.circle(img, tuple(int(v * FINO) for v in p), int(0.3 * MM * FINO), (0, 0, 0), -1)
+    r = reconhecer(reduzir(img), PPP)
+    muros = [a[0] for c, _, a in r if c == "513.1"]
+    assert len(muros) == 1 and min(np.hypot(p[0] - 200, p[1] - 200) for p in muros[0]) < 1.5

@@ -103,7 +103,9 @@ def _alisar(pontos, desvio):
 
 def _parte_a_vista(vista, dimensao):
     """Contorno da parte de uma mancha que nada tapa, se for a maior parte dela; senão None."""
-    etiquetas = label(np.pad(vista, 1), connectivity=1)
+    # Os meios-tons à volta das linhas deixam restos finos, que não são da mancha.
+    vista = cv2.morphologyEx(np.pad(vista, 1).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    etiquetas = label(vista, connectivity=1)
     tamanhos = np.bincount(etiquetas.ravel())
     tamanhos[0] = 0
     if tamanhos.max() < 0.35 * dimensao:
@@ -112,7 +114,7 @@ def _parte_a_vista(vista, dimensao):
     return max(contornos, key=len)[:-1, ::-1] - 1
 
 
-def _quadrado(pontos, mm, comum_min=0.84):
+def _quadrado(pontos, mm, comum_min=0.82):
     """O retângulo com a mesma dimensão, se a mancha for quase retangular; senão None.
 
     Uma linha que lhe passe por cima come-lhe um canto, que o contorno mostraria cortado.

@@ -236,7 +236,7 @@ def _muros_transponiveis(objetos, escuro, mm):
                    if all(np.hypot(p[0] - q[0], p[1] - q[1]) > 0.45 * mm for g in ficam + outros for q in (g[0], g[-1]))]
     saida = [("515", "linha", [g]) for g in ficam]
 
-    cadeias = [_Linha(c) for c in _emendar(medias, mm)]
+    cadeias = [_Linha(c) for c in _emendar(medias, mm, pontos)]
     dos_pontos = [[] for _ in cadeias]
     for p in pontos:
         medidas = [c.pe(p) for c in cadeias]
@@ -251,6 +251,8 @@ def _muros_transponiveis(objetos, escuro, mm):
             cadeias.append(linha)
             dos_pontos.append([linha.pe(p)[0]])
     for linha, vistos in zip(cadeias, dos_pontos):
+        vistos.sort()  # o mesmo ponto pode ter sido visto nos dois lados de uma quina
+        vistos = [s for i, s in enumerate(vistos) if not i or s - vistos[i - 1] > 0.6 * mm]
         muro = _muro(linha, sorted(vistos), escuro, mm)
         if 0.7 * mm < linha.total < CURTO * mm and muro[0] != "513.2":
             curto = _muro_curto(linha.pontos[0], linha.pontos[-1], ficam, escuro, mm)
@@ -367,8 +369,11 @@ def _pontos_no_coto(linha, escuro, mm, conhecidos):
     return [linha.em(lugares[k].mean())[0]] if larguras.max() > 0.34 else []
 
 
-def _emendar(linhas, mm):
-    """Une as pontas que se tocam, com a quina onde os dois lados se cruzam."""
+def _emendar(linhas, mm, pontos=()):
+    """Une as pontas que se tocam, com a quina onde os dois lados se cruzam.
+
+    pontos: pontos de muro; um que fique na quina tapa-a, e as pontas param mais longe uma da outra.
+    """
     linhas = [[(*p[:2], p[2] if len(p) > 2 else 0) for p in l] for l in linhas]
 
     def pontas():
@@ -380,7 +385,12 @@ def _emendar(linhas, mm):
                     for y in (False, True):
                         if i < j or (x, y) == (False, False):
                             p, q = a[0] if x else a[-1], b[-1] if y else b[0]
-                            yield np.hypot(p[0] - q[0], p[1] - q[1]), i, j, x, y
+                            d = np.hypot(p[0] - q[0], p[1] - q[1])
+                            if 0.35 * mm < d < 0.8 * mm and any(
+                                    max(np.hypot(p[0] - c[0], p[1] - c[1]), np.hypot(q[0] - c[0], q[1] - c[1])) < 0.45 * mm
+                                    for c in pontos):
+                                d = 0.34 * mm
+                            yield d, i, j, x, y
     while True:
         melhor = min(pontas(), default=None)
         if melhor is None or melhor[0] > 0.35 * mm:
