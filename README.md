@@ -10,7 +10,7 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | --- | --- |
 | Áreas | 214, 301.1, 301.3, 302.1, 401, 403, 405, 406, 408, 410, 501.5, 501.11, 520, 521, 522, 714 |
 | Áreas com trama | 213, 402, 404, 407, 409, 412.1, 501.3, 709 |
-| Linhas | 101, 102, 103, 201, 202.1, 301.6, 306, 501.1, 506, 513.1, 513.2, 515, 516, 518, 601.5 |
+| Linhas | 101, 102, 103, 201, 202.1, 301.6, 306, 408.3, 410.1, 501.1, 506, 513.1, 513.2, 515, 516, 518, 601.5 |
 | Pontos | 101.1, 109, 208.1, 208.2, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
 | Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 501.30 (pavimento com pontos cinzentos), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
