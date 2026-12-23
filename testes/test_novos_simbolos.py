@@ -198,3 +198,15 @@ def test_area_roxa_clara_com_contorno_escuro_nao_e_uma_trama():
     objetos = reconhecer(reduzir(img), PPP)
     assert "709" not in codigos(objetos)
     assert "714" in codigos(objetos)
+
+
+def test_sebe_estreita_e_uma_linha_e_a_arvore_ao_lado_mantem_se():
+    img = tela("terreno_aberto")
+    traco(img, [(80, 300), (80, 120), (260, 120)], "verde", 5.2)
+    for raio, cor in ((8.8, "verde"), (2.5, "branco")):
+        cv2.circle(img, (300 * FINO, 260 * FINO), int(raio * FINO), PALETA[cor], -1)
+    objetos = reconhecer(reduzir(img), PPP)
+    sebes = [a[0] for c, _, a in objetos if c == "410.1"]
+    assert sum(np.linalg.norm(np.diff([p[:2] for p in s], axis=0), axis=1).sum() for s in sebes) > 330
+    assert codigos(objetos).count("418") == 1
+    assert len(do_codigo(objetos, "401")) == 1

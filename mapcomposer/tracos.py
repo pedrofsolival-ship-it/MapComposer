@@ -8,7 +8,7 @@ from skimage.measure import find_contours, label, regionprops
 from skimage.morphology import skeletonize
 
 from .ajuste import Comparador
-from .cores import INDICE, PALETA
+from .cores import INDICE, PALETA, classificar, preencher
 from .curvas import ajustar_linha, centrar, tinta_no_ponto
 from .formas import CURVA, achatar, area, regularizar
 from .linhas import juntar, prolongar, tracar
@@ -16,6 +16,7 @@ from .omap import MURO_LISO, PONTO_DE_MURO
 
 SIMBOLO_POR_LARGURA = ("501.1", MURO_LISO, "515")
 CURVAS_DE_NIVEL = ((0.18, "103"), (0.255, "101"), (9, "102"))  # largura máxima em mm
+SEBES = (("verde", "410.1", 0.17), ("verde_60", "408.3", 0.10))  # com a largura mínima em mm
 
 
 def _sem_pequenos(mascara, minimo):
@@ -412,6 +413,56 @@ def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None, sob_arvore
         validos &= np.array([not tapado[int(round(y)), int(round(x))] for y, x in c])
         linhas.append((pontos, validos, float(np.median(larguras[validos] if validos.any() else larguras)) / mm))
     return linhas
+
+
+def extrair_sebes(rgb, mm):
+    """Sebes estreitas: ([(símbolo, linha)], imagem sem elas)."""
+    linhas, limpa = [], rgb
+    for nome, simbolo, minima in SEBES:
+        cor = _parecido(rgb, nome, 60).astype(np.uint8)
+        # O anel de uma árvore não tem troços direitos com este comprimento.
+        lado = int(1.25 * mm) | 1
+        retas = np.zeros_like(cor)
+        for angulo in np.radians(np.arange(0, 180, 7.5)):
+            d = np.array([np.cos(angulo), np.sin(angulo)]) * (lado // 2)
+            elemento = np.zeros((lado, lado), np.uint8)
+            cv2.line(elemento, *(tuple(int(round(v)) for v in lado // 2 + s * d) for s in (-1, 1)), 1)
+            retas |= cv2.morphologyEx(cor, cv2.MORPH_OPEN, elemento)
+        if not retas.any():
+            continue
+        # Nos cantos, cada lado acaba antes de chegar ao outro.
+        inteiras, retas = retas, cv2.dilate(retas, np.ones((int(0.3 * mm) | 1,) * 2, np.uint8)) & cor
+        achadas, curtas, pontas = [], [], []
+        for pontos, validos, largura in extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=retas == 0):
+            yx = np.clip(np.round(pontos[:, ::-1]).astype(int), 0, np.array(cor.shape) - 1)
+            if not minima < largura < 0.36 or inteiras[yx[:, 0], yx[:, 1]].mean() < 0.6:
+                continue
+            comprido = _comprimento(pontos)
+            if comprido < 3 * mm and np.linalg.norm(pontos[0] - pontos[-1]) < 0.6 * comprido:
+                continue  # a volta de uma árvore
+            if comprido > 1.1 * mm:
+                achadas.append(ajustar_linha(pontos, mm, validos))
+                pontas += [pontos[0], pontos[-1]]
+            else:
+                curtas.append((pontos, validos))
+        # Um troço curto só é uma sebe quando continua outra.
+        for pontos, validos in curtas:
+            if pontas and min(np.linalg.norm(np.array(pontas) - p, axis=1).min() for p in (pontos[0], pontos[-1])) < 0.4 * mm:
+                achadas.append(ajustar_linha(pontos, mm, validos))
+        if not achadas:
+            continue
+        linhas += [(simbolo, linha) for linha in achadas]
+        # Por baixo fica a cor de cada lado; as árvores encostadas mantêm-se.
+        sob = mascara_de_linhas([(linha, False) for linha in achadas], rgb.shape[:2], 0.38 * mm)
+        sob &= cv2.dilate(retas, np.ones((3, 3), np.uint8)) > 0
+        classes = classificar(limpa)
+        riscos = np.isin(classes, [INDICE[n] for n in ("preto", "castanho", "azul")])
+        orla = cv2.dilate(sob.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        fundo = preencher(classes, orla | riscos)
+        certo = sob & ~riscos & (fundo < len(PALETA))
+        limpa = limpa.copy()
+        limpa[certo] = np.array(list(PALETA.values()), np.uint8)[fundo[certo]]
+    return linhas, limpa
 
 
 def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):

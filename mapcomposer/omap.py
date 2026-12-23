@@ -101,6 +101,9 @@ def _acertar_cores(raiz):
             raio, largura = aneis[simbolo.get("code")]
             simbolo.find(_n("point_symbol")).set("inner_radius", str(raio))
             simbolo.find(_n("point_symbol")).set("outer_width", str(largura))
+        # As sebes estreitas têm 0,26 mm nas exportações medidas; o modelo tem 0,40 mm.
+        if simbolo.get("code") in ("410.1", "408.3"):
+            simbolo.find(_n("line_symbol")).set("line_width", "260")
         # Riscas da zona proibida: 0,20 mm a cada 1,25 mm, medidas em duas exportações.
         if simbolo.get("code") == "709":
             for padrao in simbolo.iter(_n("pattern")):

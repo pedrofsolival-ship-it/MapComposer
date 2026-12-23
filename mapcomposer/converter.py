@@ -21,7 +21,7 @@ from .significado import dar_significado
 from .superficies import dividir, extrair_faixas, extrair_superficies
 from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_elevacoes, extrair_linhas_norte,
-                     extrair_pontos_de_muro, extrair_roxas,
+                     extrair_pontos_de_muro, extrair_roxas, extrair_sebes,
                      mascara_de_linhas)
 
 
@@ -49,6 +49,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     """
     mm = ppp / 25.4
     tramas, rgb = extrair_tramas(rgb, mm)
+    sebes, rgb = extrair_sebes(rgb, mm)
     classes = absorver_orlas(classificar(rgb))
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
     discos = _discos(arvores, classes.shape, mm)
@@ -100,6 +101,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [(s, "area", p) for s, p in tramas]
+    objetos += [(s, "linha", [l]) for s, l in sebes]
     objetos += [("410", "area", p) for p in extrair_faixas(classes, discos, mm, compridas=False)[0]]
     objetos += remendos
     objetos += [("401", "area", p) for p in abertos + amarelas]
