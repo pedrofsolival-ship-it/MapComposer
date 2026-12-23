@@ -28,12 +28,71 @@ def extrair_tramas(rgb, mm):
     """Devolve ([(símbolo, polígono)], imagem sem as tramas)."""
     if min(rgb.shape[:2]) < 3 * mm:
         return [], rgb
+    objetos, rgb = _xadrez(rgb, mm)
     classes = classificar(rgb)
-    limpa, objetos = rgb.copy(), []
+    limpa = rgb.copy()
     for cor, raio, passo, angulo, fundos in MALHAS:
         objetos += _malha(rgb, classes, limpa, mm, cor, raio * mm, passo * mm, np.radians(angulo), fundos)
     objetos += _riscas(rgb, classes, limpa, mm)
     return objetos, limpa
+
+
+def _xadrez(rgb, mm):
+    """Zonas proibidas (709): riscas roxas cruzadas. Devolve ([("709", polígono)], imagem sem elas)."""
+    cor = rgb.astype(np.int16)
+    quanto = np.minimum(cor[:, :, 0], cor[:, :, 2]) - cor[:, :, 1]  # o roxo é a cor com menos verde
+    riscas = ((quanto > 35) & (cor[:, :, 1] < 135)).astype(np.uint8)
+    if riscas.sum() < 4 * mm * mm:
+        return [], rgb
+    # Os vãos têm até 1,05 mm: fecham-se, e só ficam as zonas mais largas do que uma risca.
+    margem = int(1.5 * mm)
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(1.3 * mm) | 1,) * 2)
+    zona = cv2.morphologyEx(np.pad(riscas, margem), cv2.MORPH_CLOSE, disco)
+    zona = cv2.morphologyEx(zona, cv2.MORPH_OPEN, disco)[margem:-margem, margem:-margem]
+    etiquetas = label(zona, connectivity=1)
+    claro = (quanto > 25) & (riscas == 0)
+    for r in regionprops(etiquetas, intensity_image=np.dstack([riscas, claro])):
+        # Uma área roxa cheia não é uma trama, mesmo com contorno escuro.
+        cheio, palido = r.intensity_mean
+        if r.area < 1.5 * mm * mm or not 0.15 < cheio < 0.7 or palido > 0.3:
+            zona[etiquetas == r.label] = 0
+    if not zona.any():
+        return [], rgb
+    # As pontas das riscas saem um pouco do contorno.
+    perto = cv2.dilate(zona, np.ones((int(1.4 * mm) | 1,) * 2, np.uint8)) > 0
+    dentro = cv2.dilate(zona, np.ones((int(0.25 * mm) | 1,) * 2, np.uint8)) > 0
+    tinta = cv2.dilate(riscas, np.ones((3, 3), np.uint8)) > 0
+    tinta = (tinta & perto | (quanto > 6) & dentro) & (rgb.max(axis=2) > 90)
+    classes = classificar(rgb)
+    linhas = np.isin(classes, [INDICE[n] for n in ("preto", "castanho", "azul")])
+    orla = cv2.dilate(tinta.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    fundo = preencher(classes, orla | linhas)
+    limpa = rgb.copy()
+    certo = tinta & (fundo < len(PALETA))
+    limpa[certo] = np.array(list(PALETA.values()), np.uint8)[fundo[certo]]
+    # As linhas que passam por baixo do roxo continuam de um lado ao outro de cada risca.
+    for nome, vao in (("azul", 0.75), ("castanho", 0.75), ("verde", 0.4)):
+        limpa[_ligar((classes == INDICE[nome]) & ~tinta, tinta, int(vao * mm) | 1)] = PALETA[nome]
+    return [("709", p) for p in _aneis(zona, mm, 0, 0, 1.5 * mm * mm, 0.3)], limpa
+
+
+def _ligar(linhas, tapado, vao):
+    """Píxeis tapados que ligam dois troços de uma linha, até ao comprimento do vão."""
+    trocos = label(linhas, connectivity=2)
+    linhas = linhas.astype(np.uint8)
+    ligadas = np.zeros(linhas.shape, np.uint8)
+    meio = vao // 2
+    for angulo in np.radians(np.arange(0, 180, 15)):
+        dx, dy = np.cos(angulo) * meio, np.sin(angulo) * meio
+        elemento = np.zeros((vao, vao), np.uint8)
+        cv2.line(elemento, (round(meio - dx), round(meio - dy)), (round(meio + dx), round(meio + dy)), 1)
+        ligadas |= cv2.morphologyEx(linhas, cv2.MORPH_CLOSE, elemento)
+    pontes = label((ligadas > 0) & tapado & ~linhas.astype(bool), connectivity=2)
+    # Só interessam as que tocam em dois troços; as outras engrossavam a linha.
+    toque = cv2.dilate(pontes.astype(np.float32), np.ones((3, 3), np.uint8)).astype(int)
+    pares = np.unique(np.stack([toque, trocos], -1)[(toque > 0) & (trocos > 0)], axis=0)
+    quantos = np.bincount(pares[:, 0], minlength=pontes.max() + 1)
+    return (pontes > 0) & (quantos[pontes] >= 2)
 
 
 def _malha(rgb, classes, limpa, mm, cor, raio, passo, angulo, fundos):
@@ -177,7 +236,7 @@ def _zona(rgb, classes, limpa, mm, tinta, raio, passo, base, nos, fundos):
     return objetos
 
 
-def _aneis(zona, mm, x0, y0, minimo):
+def _aneis(zona, mm, x0, y0, minimo, tolerancia_mm=0.15):
     etiquetas = label(zona, connectivity=1)
     poligonos = []
     for r in regionprops(etiquetas):
@@ -186,7 +245,7 @@ def _aneis(zona, mm, x0, y0, minimo):
         forma = np.pad(etiquetas == r.label, 1).astype(float)
         aneis = []
         for c in find_contours(forma, 0.5):
-            anel = regularizar(c[:-1, ::-1] + (x0 - 1, y0 - 1), mm, tolerancia_mm=0.15)
+            anel = regularizar(c[:-1, ::-1] + (x0 - 1, y0 - 1), mm, tolerancia_mm=tolerancia_mm)
             if len(anel) >= 3 and area(anel) > 0.3 * mm * mm:
                 aneis.append(anel)
         if aneis:

@@ -101,6 +101,11 @@ def _acertar_cores(raiz):
             raio, largura = aneis[simbolo.get("code")]
             simbolo.find(_n("point_symbol")).set("inner_radius", str(raio))
             simbolo.find(_n("point_symbol")).set("outer_width", str(largura))
+        # Riscas da zona proibida: 0,20 mm a cada 1,25 mm, medidas em duas exportações.
+        if simbolo.get("code") == "709":
+            for padrao in simbolo.iter(_n("pattern")):
+                padrao.set("line_spacing", "1250")
+                padrao.set("line_width", "200")
         # O branco das árvores tapa o pavimento e as áreas, e não só o verde.
         if simbolo.get("code") in ("417", "418") and "White for railway" in cores:
             for ponto in simbolo.iter(_n("point_symbol")):

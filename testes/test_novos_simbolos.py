@@ -168,3 +168,33 @@ def test_fachada_com_pequenos_degraus_nao_sai_inclinada():
     vertices = np.array([q[:2] for q in edificio[0][0]])
     # Cada quina do perfil tem um vértice por perto.
     assert max(np.linalg.norm(vertices - q, axis=1).min() for q in r) < 1.5
+
+
+def test_riscas_roxas_cruzadas_sao_uma_zona_proibida():
+    img = tela("terreno_aberto_irregular")
+    traco(img, [(20, 240), (380, 190)], "castanho", 3.5)
+    y, x = np.mgrid[:400 * FINO, :400 * FINO] / FINO
+    passo = 1.25 * PPP / 25.4
+    zona = (x > 60) & (x < 340) & (y > 80) & (y < 320)
+    for giro in (1, -1):
+        risca = np.abs(((x + giro * y) / 2 ** 0.5) % passo - passo / 2) < 0.1 * PPP / 25.4
+        img[risca & zona] = PALETA["roxo_escuro"]
+    objetos = reconhecer(reduzir(img), PPP)
+    zonas = [aneis for c, _, aneis in objetos if c == "709"]
+    assert len(zonas) == 1
+    contorno = np.array([p[:2] for p in zonas[0][0]], np.float32)
+    assert 0.85 < cv2.contourArea(contorno) / (280 * 240) < 1.05
+    # O terreno e a curva de nível por baixo ficam inteiros, sem restos roxos.
+    assert "714" not in codigos(objetos)
+    assert len(do_codigo(objetos, "403")) == 1
+    assert sum(c in ("101", "102", "103") for c in codigos(objetos)) == 1
+
+
+def test_area_roxa_clara_com_contorno_escuro_nao_e_uma_trama():
+    img = tela()
+    cantos = [(100, 100), (300, 120), (290, 170), (95, 150), (100, 100)]
+    cv2.fillPoly(img, [np.array(cantos) * FINO], PALETA["roxo"])
+    traco(img, cantos, "roxo_escuro", 2.0)
+    objetos = reconhecer(reduzir(img), PPP)
+    assert "709" not in codigos(objetos)
+    assert "714" in codigos(objetos)
