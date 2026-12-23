@@ -11,6 +11,7 @@ from mapcomposer.converter import reconhecer
 from mapcomposer.cores import PALETA
 from mapcomposer.escadas import extrair_escadas
 from mapcomposer.formas import achatar
+from mapcomposer.linhas import _fechar_quina
 
 MM = PPP / 25.4
 MUROS = {"515", "513.1", "513.2", omap.MURO_LISO, omap.PONTO_DE_MURO, omap.MEIO_PONTO_DE_MURO}
@@ -148,3 +149,10 @@ def test_muro_de_linha_media_em_ziguezague_nao_se_parte_nas_quinas(largura):
     assert len(r) == 1 and r[0][0] in (omap.MURO_LISO, "515")  # nem partido nem com pontos nas quinas
     q = np.array(achatar(r[0][1]))
     assert all(np.linalg.norm(q - v, axis=1).min() < 0.2 * MM for v in p[1:-1])
+
+
+def test_troco_curvo_e_troco_reto_de_espessuras_diferentes_tocam_se():
+    curva = [(100.0, 100.0, 1), (110.0, 130.0, 0), (112.0, 140.0, 0), (112.0, 150.0, 0)]
+    reta = [(113.0, 164.0, 0), (130.0, 200.0, 0)]
+    a, b = _fechar_quina(curva, reta, (0.7, 0.4), MM)
+    assert a[-1][:2] == b[0][:2] and a[:4] == curva and b[1:] == reta

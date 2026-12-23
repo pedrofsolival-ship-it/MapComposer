@@ -127,19 +127,29 @@ def _acertar_reta(linha, eixo, comparador, mm, curta_mm=4.0, desvio_mm=0.15, fol
 
 def _fechar_quina(antes, depois, larguras, mm, viragem_min=20, alcance_mm=1.0):
     """Dois troços de espessuras diferentes que se encontram numa quina: cada um vai até ao lado de fora do outro."""
+    juntos = _ligar(antes, depois)
     if any(p[2] & CURVA for p in (*antes[-4:-1], *depois[:1])):
-        return antes, depois
+        return juntos
     a, b = (np.array([p[:2] for p in q], float) for q in (antes[-2:], depois[1::-1]))
     u, v = ((q[1] - q[0]) / max(np.linalg.norm(q[1] - q[0]), 1e-9) for q in (a, b))
     seno = u[0] * v[1] - u[1] * v[0]
     if abs(seno) < np.sin(np.radians(viragem_min)):
-        return antes, depois
+        return juntos
     d = b[1] - a[1]
     quina = a[1] + u * (d[0] * v[1] - d[1] * v[0]) / seno
     if max(np.linalg.norm(quina - q[1]) for q in (a, b)) > alcance_mm * mm:
-        return antes, depois
+        return juntos
     pontas = [quina + w * min(outra / 2 / abs(seno), 0.4) * mm for w, outra in zip((u, v), larguras[::-1])]
     return [*antes[:-1], (*map(float, pontas[0]), antes[-1][2])], [(*map(float, pontas[1]), depois[0][2]), *depois[1:]]
+
+
+def _ligar(antes, depois, folga=1.0):
+    """Leva as pontas de dois troços seguidos a um mesmo ponto, se tiver ficado um espaço entre elas."""
+    p, q = (np.array(x[:2], float) for x in (antes[-1], depois[0]))
+    if np.linalg.norm(q - p) <= folga:
+        return antes, depois
+    meio = (*map(float, (p + q) / 2), 0)
+    return [*antes, meio], [meio, *depois]
 
 
 def _comecar_num_lado(pontos, alcance):
