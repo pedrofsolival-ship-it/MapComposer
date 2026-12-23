@@ -9,6 +9,13 @@ import xml.etree.ElementTree as ET
 
 NS = "http://openorienteering.org/apps/mapper/xml/v2"
 PILAR_ALONGADO = "522.2"  # não existe na norma: criado a partir do muro (515)
+MURO_LISO, PONTO_DE_MURO, MEIO_PONTO_DE_MURO = "513.7", "513.8", "513.9"  # idem, a partir de 513.1 e 513.2
+AUXILIARES = {
+    PILAR_ALONGADO: ("515", "Pillar, elongated", "Pilar alongado sob uma cobertura."),
+    MURO_LISO: ("513.1", "Passable wall, without dots", "Muro transponível sem os pontos."),
+    PONTO_DE_MURO: ("513.1", "Passable wall, dot", "Ponto de um muro transponível."),
+    MEIO_PONTO_DE_MURO: ("513.2", "Passable retained wall, dot", "Meio ponto de um muro de suporte."),
+}
 FECHO = 2 | 16  # ponto de fecho e fim de anel
 
 
@@ -27,8 +34,11 @@ def escrever(modelo, destino, objetos, ppp, escala):
     geo = raiz.find(_n("georeferencing"))
     if geo is None or geo.get("scale") != str(escala):
         raise ValueError(f"O conjunto de símbolos não está na escala 1:{escala}.")
-    if any(codigo == PILAR_ALONGADO for codigo, _, _ in objetos):
-        _criar_pilar_alongado(raiz)
+    _acertar_cores(raiz)
+    usados = {codigo for codigo, _, _ in objetos}
+    for codigo in AUXILIARES:
+        if codigo in usados:
+            _criar_auxiliar(raiz, codigo)
     ids = {s.get("code"): s.get("id") for s in raiz.iter(_n("symbol")) if s.get("id") is not None}
     em_falta = sorted({codigo for codigo, _, _ in objetos} - ids.keys())
     if em_falta:
@@ -65,22 +75,57 @@ def escrever(modelo, destino, objetos, ppp, escala):
     arvore.write(destino, encoding="UTF-8", xml_declaration=True)
 
 
-def _criar_pilar_alongado(raiz):
-    """Acrescenta ao mapa um símbolo linear igual ao muro, mas identificado como pilar."""
+def _acertar_cores(raiz):
+    """Ajusta cores e medidas do modelo do Mapper às que o OCAD usa por omissão."""
+    cores = {c.get("name"): c.get("priority") for c in raiz.iter(_n("color"))}
+    # Raio interior e espessura dos anéis, em milésimos de mm, medidos numa exportação do OCAD.
+    aneis = {"417": (350, 250), "530": (280, 220)}
+    for simbolo in raiz.iter(_n("symbol")):
+        area = simbolo.find(_n("area_symbol"))
+        if simbolo.get("code") == "521.3" and area is not None and "Black 50%" in cores:
+            area.set("inner_color", cores["Black 50%"])  # o modelo tem 60%
+        if simbolo.get("code") in aneis and simbolo.find(_n("point_symbol")) is not None:
+            raio, largura = aneis[simbolo.get("code")]
+            simbolo.find(_n("point_symbol")).set("inner_radius", str(raio))
+            simbolo.find(_n("point_symbol")).set("outer_width", str(largura))
+        # O branco das árvores tapa o pavimento e as áreas, e não só o verde.
+        if simbolo.get("code") in ("417", "418") and "White for railway" in cores:
+            for ponto in simbolo.iter(_n("point_symbol")):
+                if ponto.get("inner_radius") == "600":
+                    ponto.set("inner_radius", "700")
+                if ponto.get("inner_color", "-1") == cores.get("White over green"):
+                    ponto.set("inner_color", cores["White for railway"])
+
+
+def _criar_auxiliar(raiz, codigo):
+    """Acrescenta ao mapa um símbolo fora da norma, tirado de um símbolo da norma."""
+    base, nome, texto = AUXILIARES[codigo]
     simbolos = next(raiz.iter(_n("symbols")))
     lista = simbolos.findall(_n("symbol"))
-    if any(s.get("code") == PILAR_ALONGADO for s in lista):
+    if any(s.get("code") == codigo for s in lista):
         return
-    muro = next((s for s in lista if s.get("code") == "515"), None)
-    if muro is None:
-        raise ValueError("Símbolos inexistentes no modelo: 515")
-    novo = copy.deepcopy(muro)
+    origem = next((s for s in lista if s.get("code") == base), None)
+    if origem is None:
+        raise ValueError(f"Símbolos inexistentes no modelo: {base}")
+    novo = copy.deepcopy(origem)
+    linha = novo.find(_n("line_symbol"))
+    meio = linha.find(_n("mid_symbol"))
+    if codigo == MURO_LISO and meio is not None:
+        linha.remove(meio)
+    elif codigo in (PONTO_DE_MURO, MEIO_PONTO_DE_MURO):
+        novo.set("type", "1")
+        posicao = list(novo).index(linha)
+        novo.remove(linha)
+        novo.insert(posicao, meio.find(_n("symbol")).find(_n("point_symbol")))
+        novo.find(_n("point_symbol")).set("rotatable", "true")
+    for icone in novo.findall(_n("icon")):
+        novo.remove(icone)
     novo.set("id", str(max(int(s.get("id")) for s in lista) + 1))
-    novo.set("code", PILAR_ALONGADO)
-    novo.set("name", "Pillar, elongated")
+    novo.set("code", codigo)
+    novo.set("name", nome)
     descricao = novo.find(_n("description"))
     if descricao is not None:
-        descricao.text = "Pilar alongado sob uma cobertura. Símbolo auxiliar, fora da norma."
+        descricao.text = texto + " Símbolo auxiliar, fora da norma."
     simbolos.append(novo)
     simbolos.set("count", str(len(lista) + 1))
 
@@ -88,21 +133,28 @@ def _criar_pilar_alongado(raiz):
 def ler(ficheiro):
     """Lê os objetos: lista de (código, anéis em milésimos de mm).
 
-    Cada ponto é (x, y, marca), com as marcas de curva de `formas`.."""
+    Cada ponto é (x, y, marca), com as marcas de curva de `formas`.
+    """
     raiz = ET.parse(ficheiro).getroot()
     codigos = {s.get("id"): s.get("code") for s in raiz.iter(_n("symbol")) if s.get("id")}
     objetos = []
     for o in raiz.iter(_n("object")):
         if o.get("type") not in ("0", "1") or o.get("symbol") not in codigos:
             continue
-        aneis, atual = [], []
-        for item in re.findall(r"[^;]+", o.find(_n("coords")).text or ""):
-            v = [int(n) for n in item.split()]
-            atual.append((v[0], v[1], v[2] & 1 if len(v) > 2 else 0))
-            if len(v) > 2 and v[2] & 16:
-                aneis.append(atual)
-                atual = []
-        if atual:
-            aneis.append(atual)
+        aneis = ler_coordenadas(o.find(_n("coords")).text)
         objetos.append((codigos[o.get("symbol")], aneis))
     return objetos
+
+
+def ler_coordenadas(texto):
+    """Divide o texto das coordenadas de um objeto em anéis de (x, y, marca)."""
+    aneis, atual = [], []
+    for item in re.findall(r"[^;]+", texto or ""):
+        v = [int(n) for n in item.split()]
+        atual.append((v[0], v[1], v[2] & 1 if len(v) > 2 else 0))
+        if len(v) > 2 and v[2] & 16:
+            aneis.append(atual)
+            atual = []
+    if atual:
+        aneis.append(atual)
+    return aneis

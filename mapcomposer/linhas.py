@@ -162,6 +162,6 @@ def prolongar(pontos, raio, alcance=8):
     """O esqueleto encolhe nas pontas; repõe o comprimento até ao fim do traço."""
     def ponta(p):
         d = p[0] - p[min(alcance, len(p) - 1)]
-        x, y = p[0].astype(int)
+        x, y = np.clip(p[0], 0, (raio.shape[1] - 1, raio.shape[0] - 1)).astype(int)
         return p[0] + d / max(np.linalg.norm(d), 1e-9) * raio[y, x]
     return np.vstack([ponta(pontos), pontos[1:-1], ponta(pontos[::-1])]).astype(np.float32)

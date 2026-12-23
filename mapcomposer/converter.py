@@ -1,6 +1,7 @@
 """Conversão de uma imagem num mapa OMAP."""
 
 import argparse
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -10,6 +11,10 @@ from .areas import extrair_areas
 from .cores import INDICE, classificar, procurar_tinta, retirar_sobrepostos
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
+from .pontos import extrair_pontos
+from .superficies import dividir, extrair_superficies
+from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
+                     mascara_de_linhas)
 
 
 def abrir_imagem(caminho, recorte=None):
@@ -35,21 +40,43 @@ def reconhecer(rgb, ppp):
     classes = classificar(rgb)
     base = retirar_sobrepostos(classes, mm)
     tinta = procurar_tinta(classes)
+    quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
+    com_coberturas = completar_coberturas(base, ocupado, mm)
+    coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.25, esquadria=True,
+                               tinta=tinta, largura_mm=0.1, classes_visiveis=classes)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
                             tolerancia_mm=0.1, esquadria=True, tinta=tinta,
                             classes_visiveis=classes)
-    objetos = [("401", "area", p) for p in abertos]
-    objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True,
-                                                            tinta=tinta, classes_visiveis=classes)]
-    quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
-    # A cobertura fica na lista antes dos edifícios.
-    objetos = [("522", "area", p) for p in extrair_areas(
-        completar_coberturas(base, ocupado, mm), "cobertura", mm, minimo_mm2=0.25, esquadria=True,
-        tinta=tinta, largura_mm=0.1, classes_visiveis=classes)] + objetos
+    edificios = extrair_areas(base, "edificio", mm, esquadria=True,
+                              tinta=tinta, classes_visiveis=classes)
+    sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
+    muros = extrair_muros(sem_pilares, mm, tinta=tinta)
+
+    superficies = extrair_superficies(dividir(com_coberturas, mm), mm, tinta=tinta)
+    objetos = [(s, "area", p) for s, p in superficies if s != "401"]
+    objetos += [("401", "area", p) for p in abertos]
+    objetos += [("522", "area", p) for p in coberturas]
+    objetos += [("521", "area", p) for p in edificios]
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
-    sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
-    objetos += [("515", "linha", [l]) for l in extrair_muros(sem_pilares, mm, tinta=tinta)]
+    objetos += [("515", "linha", [l]) for l in muros]
+
+    # Linhas finas: só as que nenhum dos símbolos anteriores já desenha.
+    desenhado = ocupado > 0
+    for linhas, largura in (([(a, True) for p in edificios for a in p], 0.14),
+                            ([(a, True) for p in coberturas for a in p], 0.10),
+                            ([(l, False) for l in muros], 0.40)):
+        desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
+    pontos, sob_pontos = extrair_pontos(rgb, mm)
+    objetos += [(s, tipo, [l]) for s, tipo, l in extrair_bordos(rgb, desenhado | sob_pontos, mm)]
+    curvas, declives = extrair_curvas_de_nivel(rgb, mm)
+    objetos += [(s, "linha", [l]) for s, l in curvas]
+    objetos += [("101.1", "ponto", [[p]]) for p in declives]
+    norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos)
+    objetos += [("601.5", "linha", [l]) for l in norte]
+    objetos += [("306", "linha", [l]) for l in agua]
+    objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm)]
+    objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     return objetos
 
 
@@ -64,9 +91,8 @@ def main():
     o = a.parse_args()
     objetos = reconhecer(abrir_imagem(o.imagem, o.recorte), o.ppp)
     omap.escrever(o.simbolos, o.destino, objetos, o.ppp, o.escala)
-    for codigo, nome in (("521", "edifícios"), ("401", "terreno aberto"), ("522", "coberturas"), ("515", "muros"),
-                         ("522.1", "pilares"), (omap.PILAR_ALONGADO, "pilares alongados")):
-        print(f"{codigo} {nome}: {sum(c == codigo for c, _, _ in objetos)}")
+    for codigo, n in sorted(Counter(c for c, _, _ in objetos).items()):
+        print(f"{codigo}: {n}")
 
 
 if __name__ == "__main__":

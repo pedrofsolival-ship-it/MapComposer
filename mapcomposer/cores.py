@@ -24,6 +24,7 @@ PALETA = {
     "verde_60": (142, 205, 147),
     "verde_30": (194, 228, 200),
     "roxo": (203, 156, 199),
+    "roxo_escuro": (171, 74, 156),
 }
 NOMES = list(PALETA)
 INDICE = {nome: i for i, nome in enumerate(NOMES)}
@@ -84,7 +85,9 @@ def retirar_sobrepostos(classes, mm):
     def finos(nomes):
         # Manchas largas da mesma cor são áreas do mapa e não se retiram.
         mascara = np.isin(classes, [INDICE[n] for n in nomes])
-        return mascara & ~(cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, disco) > 0)
+        largas = cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, disco)
+        # A abertura corta os cantos das manchas: devolvem-se os píxeis encostados.
+        return mascara & ~(cv2.dilate(largas, np.ones((5, 5), np.uint8)) > 0)
 
     # Sob as árvores não se prolonga o preto: um contorno alastraria a todo o símbolo.
     arvores = _simbolos_de_arvore(classes, finos(("verde",)), 1.5 * mm * mm)
