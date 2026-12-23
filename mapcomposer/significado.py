@@ -366,7 +366,22 @@ def _pontos_no_coto(linha, escuro, mm, conhecidos):
     if len(larguras) > 6:  # um ponto não alarga o traço só num píxel
         larguras = median_filter(larguras, 7, mode="constant")
     k = np.nonzero(larguras > 0.9 * larguras.max())[0]
-    return [linha.em(lugares[k].mean())[0]] if larguras.max() > 0.34 else []
+    if larguras.max() <= 0.34:
+        return []
+    p = linha.em(lugares[k].mean())[0]
+    return [] if _bifurcacao(p, escuro, mm) else [p]
+
+
+def _bifurcacao(p, escuro, mm, raio_mm=0.4):
+    """Onde dois traços se separam o preto também alarga: à volta saem três traços, e um deles largo."""
+    angulos = np.radians(np.arange(0, 360, 5))
+    preto = np.array([_tinta(escuro, p + raio_mm * mm * np.array([np.cos(a), np.sin(a)])) > 0.5 for a in angulos])
+    if preto.all() or not preto.any():
+        return False
+    preto = np.roll(preto, -int(np.argmin(preto)))  # começa num espaço claro
+    inicios = np.nonzero(preto & ~np.roll(preto, 1))[0]
+    larguras = [5 * int(np.argmin(np.append(preto[i:], False))) for i in inicios]
+    return sum(w >= 15 for w in larguras) >= 3 and max(larguras) >= 45
 
 
 def _emendar(linhas, mm, pontos=()):
@@ -667,7 +682,8 @@ def _vedacoes(objetos, mm):
         for lado in (1, -1):
             deste = [(s, r) for s, l, r in achados if l == lado]
             if codigo == MURO_LISO:  # riscos isolados numa linha média
-                if deste:
+                # Um só risco numa das pontas é um traço vizinho, não o risco de uma vedação.
+                if len(deste) > 1 or deste and 0.2 < deste[0][0] / linha.total < 0.8:
                     partes.append((*_troco_da_vedacao("516", linha, [s for s, _ in deste], mm), lado, "516",
                                    [r for _, r in deste], [s for s, _ in deste]))
                 continue

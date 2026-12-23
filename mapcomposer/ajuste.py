@@ -98,7 +98,10 @@ class Comparador:
         altura, largura, canto = y1 - y0, x1 - x0, self.canto + (x0, y0)
         tela = np.zeros((altura * 4, largura * 4), np.uint8)
         p = np.array(achatar(linha), float)
-        p = np.vstack([p[-1:], p, p[:2]]) if self.fechado else np.vstack([p[:1], p, p[-1:]])
+        if self.fechado:
+            p = np.vstack([p[-1:], p, p[:2]])
+        else:  # as pontas prolongam-se um nada na sua direção, para não ganharem um bico
+            p = np.vstack([p[:1] - 1e-3 * (p[1] - p[0]), p, p[-1:] + 1e-3 * (p[-1] - p[-2])])
         vistos = range(len(p) - 2)
         if zona:
             folga = 1.5 * self.largura + 2

@@ -6,6 +6,7 @@ import pytest
 from test_simbolos import FINO, PPP, codigos, reduzir, tela, traco
 
 from mapcomposer import omap
+from mapcomposer.ajuste import Comparador
 from mapcomposer.converter import reconhecer
 from mapcomposer.cores import PALETA
 from mapcomposer.escadas import extrair_escadas
@@ -103,3 +104,46 @@ def test_ponto_de_muro_na_quina_fica_na_quina():
     r = reconhecer(reduzir(img), PPP)
     muros = [a[0] for c, _, a in r if c == "513.1"]
     assert len(muros) == 1 and min(np.hypot(p[0] - 200, p[1] - 200) for p in muros[0]) < 1.5
+
+
+@pytest.mark.parametrize("volta", [-10, 25])
+def test_muralha_e_muro_fecham_a_quina_como_no_mapa(volta):
+    img = tela("terreno_aberto")
+    centro = np.array([200.0, 200.0])
+    # Os lados de fora da muralha (0,70 mm, a descer) e do muro (0,40 mm, para a direita) cruzam-se no centro.
+    for x0, y0, x1, y1 in ((0, 0, 0.70 * MM, 100), (0, 0, 100, 0.40 * MM)):
+        cantos = [rodado(centro + p, volta) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        cv2.fillPoly(img, [np.round(np.array(cantos) * FINO).astype(np.int32)], (0, 0, 0))
+    pequena = reduzir(img)
+    r = {c: a[0] for c, _, a in reconhecer(pequena, PPP) if c in ("515", "515.9")}
+    assert set(r) == {"515", "515.9"}
+    tinta = np.zeros(img.shape[:2], np.uint8)
+    for c, largura in (("515", 0.40), ("515.9", 0.70)):
+        for p, q in zip(r[c], r[c][1:]):
+            p, q = np.array(p[:2]), np.array(q[:2])
+            n = np.array([p[1] - q[1], q[0] - p[0]]) / np.linalg.norm(q - p) * largura * MM / 2
+            cv2.fillPoly(tinta, [np.round(np.array([p + n, q + n, q - n, p - n]) * FINO).astype(np.int32)], 255)
+    x, y = (int(v * FINO) for v in centro)
+    janela = np.s_[y - 12 * FINO:y + 12 * FINO, x - 12 * FINO:x + 12 * FINO]
+    diferentes = (tinta[janela] > 0) != (img[janela].max(axis=2) < 100)
+    assert diferentes.sum() < 22 * FINO ** 2
+
+
+@pytest.mark.parametrize("graus", [0, 45, 100, 190, 300])
+def test_a_ponta_de_uma_linha_desenha_se_cortada_a_direito(graus):
+    a, b = np.array(rodado((180, 200), graus)), np.array(rodado((230, 200), graus))
+    vazio = np.zeros((400, 400), np.float32)
+    c = Comparador(np.linspace(a, b, 50), vazio, vazio > 0, MM, 0.4, False)
+    y, x = np.nonzero(c.diferencas([(*a, 0), (*b, 0)]) > 0.5)
+    ao_longo = (np.stack([x, y], axis=1) + c.canto - a) @ (b - a) / 50
+    assert -1.5 < ao_longo.min() and ao_longo.max() < 51.5
+
+
+def test_muro_de_linha_media_em_ziguezague_nao_se_parte_nas_quinas():
+    img = tela("terreno_aberto")
+    p = [(290, 90), (245, 145), (235, 137), (195, 182), (204, 192), (110, 310)]
+    traco(img, p, "preto", 0.25 * MM)
+    r = [a[0] for c, _, a in reconhecer(reduzir(img), PPP) if c in MUROS or c == omap.MURALHA]
+    assert len(r) == 1
+    q = np.array(achatar(r[0]))
+    assert all(np.linalg.norm(q - v, axis=1).min() < 2.5 for v in p[1:-1])

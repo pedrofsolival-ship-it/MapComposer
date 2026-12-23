@@ -2,7 +2,7 @@
 
 import cv2
 import numpy as np
-from scipy.ndimage import binary_erosion, binary_fill_holes, distance_transform_edt
+from scipy.ndimage import binary_erosion, binary_fill_holes, distance_transform_edt, map_coordinates
 from skimage.measure import label, regionprops
 from skimage.morphology import skeletonize
 
@@ -27,7 +27,8 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
     grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, disco)
     raio = distance_transform_edt(np.pad(grosso, 1))[1:-1, 1:-1]
     caminhos = tracar(skeletonize(grosso > 0))
-    caminhos = [t for c in juntar(podar(caminhos, raio), raio) for t in _dividir_por_espessura(c, raio, mm)]
+    caminhos = [(*t, k) for k, c in enumerate(juntar(podar(caminhos, raio), raio))
+                for t in _dividir_por_espessura(c, raio, mm)]
 
     # A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
     traco = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
@@ -37,7 +38,8 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
         no_bico = tinta_no_ponto(rgb, (0, 0, 0), 0.2 * mm)
         alheio = ~fundo & (preto == 0)
     linhas = aneis
-    for caminho, soltas in caminhos:
+    anterior = None  # o troço de outra espessura que acaba onde este começa
+    for caminho, soltas, origem in caminhos:
         pontos = np.array(caminho, np.float32)[:, ::-1]
         fechado = len(pontos) > 3 and np.abs(pontos[0] - pontos[-1]).max() <= 1
         if fechado:
@@ -51,6 +53,9 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
         # Um ponto de muro é mais largo do que um muro e quase tão comprido como largo.
         if all(soltas) and comprimento < 1.3 * mm and max(raio[int(y), int(x)] for y, x in caminho) > 0.26 * mm:
             continue
+        # Um muro de linha média só resiste à abertura aos bocados, sobretudo nas quinas: fica para os traços finos.
+        if rgb is not None and _largura_medida(pontos, escuridao, mm) < (0.33 if comprimento < 1.5 * mm else 0.31):
+            continue
         linha = regularizar(pontos, mm, fechado=False, tinta=tinta)
         largura = MURO_ESPESSO_MM if _espesso([raio[p] for p in caminho], mm) else 0.4
         linha = encostar_quinas(linha, traco, fundo, mm, largura)
@@ -63,7 +68,11 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
             if not fechado:
                 for _ in range(2):  # as duas pontas
                     linha = _endireitar_ponta(linha, comparador, mm)[::-1] if not any(p[2] for p in linha) else linha
+                linha = _acertar_reta(linha, centrados, comparador, mm)
+        if not soltas[0] and anterior and anterior[0] == origem:
+            linhas[-1], linha = _fechar_quina(linhas[-1], linha, (anterior[1], largura), mm)
         linhas.append(linha)
+        anterior = origem, largura
     return linhas
 
 
@@ -86,6 +95,53 @@ def _endireitar_ponta(linha, comparador, mm, curta_mm=1.0, viragem_max=50, folga
     return retas[melhor] if erros[melhor] < float(comparador.diferencas(linha).sum()) + folga else linha
 
 
+def _acertar_reta(linha, eixo, comparador, mm, curta_mm=4.0, desvio_mm=0.15, folga=2.0):
+    """Num muro curto e reto, o esqueleto desvia-se nas pontas e inclina-o: a reta segue só o meio do traço.
+
+    eixo: pontos no meio do traço.
+    """
+    p = np.array([q[:2] for q in linha], float)
+    corda = p[-1] - p[0]
+    comprimento = np.linalg.norm(corda)
+    if len(p) > 3 or any(q[2] for q in linha) or not mm < comprimento < curta_mm * mm:
+        return linha
+    if np.abs((p - p[0]) @ np.array([-corda[1], corda[0]]) / comprimento).max() > desvio_mm * mm:
+        return linha
+    t = (eixo - p[0]) @ corda / comprimento
+    meio = eixo[(t > 0.35 * mm) & (t < comprimento - 0.35 * mm)]
+    if len(meio) < 6:
+        return linha
+    centro = meio.mean(0)
+    u = np.linalg.svd(meio - centro)[2][0]
+    u = u if u @ corda > 0 else -u
+    ate = [(p[0] - centro) @ u, (p[-1] - centro) @ u]
+    for k in (0, 1):
+        def reta(d, k=k):
+            return [(*(centro + u * (a + (d if i == k else 0))), 0) for i, a in enumerate(ate)]
+        passos = np.arange(-0.3 * mm, 0.3 * mm, 0.5)
+        ate[k] += passos[int(np.argmin([comparador.diferencas(reta(d)).sum() for d in passos]))]
+    nova = [(*map(float, centro + u * a), 0) for a in ate]
+    antes, depois = (float(comparador.diferencas(l).sum()) for l in (linha, nova))
+    return nova if depois < antes + (folga if len(p) == 3 else 0) else linha
+
+
+def _fechar_quina(antes, depois, larguras, mm, viragem_min=20, alcance_mm=1.0):
+    """Dois troços de espessuras diferentes que se encontram numa quina: cada um vai até ao lado de fora do outro."""
+    if any(p[2] & CURVA for p in (*antes[-4:-1], *depois[:1])):
+        return antes, depois
+    a, b = (np.array([p[:2] for p in q], float) for q in (antes[-2:], depois[1::-1]))
+    u, v = ((q[1] - q[0]) / max(np.linalg.norm(q[1] - q[0]), 1e-9) for q in (a, b))
+    seno = u[0] * v[1] - u[1] * v[0]
+    if abs(seno) < np.sin(np.radians(viragem_min)):
+        return antes, depois
+    d = b[1] - a[1]
+    quina = a[1] + u * (d[0] * v[1] - d[1] * v[0]) / seno
+    if max(np.linalg.norm(quina - q[1]) for q in (a, b)) > alcance_mm * mm:
+        return antes, depois
+    pontas = [quina + w * min(outra / 2 / abs(seno), 0.4) * mm for w, outra in zip((u, v), larguras[::-1])]
+    return [*antes[:-1], (*map(float, pontas[0]), antes[-1][2])], [(*map(float, pontas[1]), depois[0][2]), *depois[1:]]
+
+
 def _comecar_num_lado(pontos, alcance):
     """Roda uma linha fechada para que não comece numa quina, que assim ficaria por acertar."""
     volta = pontos[:-1]
@@ -94,6 +150,23 @@ def _comecar_num_lado(pontos, alcance):
     corda = np.linalg.norm(np.roll(volta, -alcance, axis=0) - np.roll(volta, alcance, axis=0), axis=1)
     i = int(corda.argmax())
     return np.vstack([volta[i:], volta[:i], volta[i:i + 1]])
+
+
+def _largura_medida(pontos, escuridao, mm):
+    """Largura mediana do traço, em mm, pela soma do preto de um lado ao outro do eixo, com os meios-tons."""
+    p = np.asarray(pontos, float)
+    lado = max(3, int(0.3 * mm))
+    k = np.arange(lado, len(p) - lado, 2) if len(p) > 3 * lado else np.arange(len(p))
+    d = p[np.minimum(k + lado, len(p) - 1)] - p[np.maximum(k - lado, 0)]
+    n = np.stack([-d[:, 1], d[:, 0]], axis=1) / np.maximum(np.linalg.norm(d, axis=1), 1e-9)[:, None]
+    passo = 0.25
+    s = np.arange(0, 0.6 * mm, passo)
+    total = 0
+    for sinal in (1, -1):
+        x, y = (p[k, i][:, None] + sinal * n[:, i][:, None] * s for i in (0, 1))
+        v = map_coordinates(escuridao, [y, x], order=1, mode="nearest")
+        total = total + (v * np.logical_and.accumulate(v > 0.1, axis=1)).sum(1) * passo
+    return float(np.median(total)) / mm
 
 
 def _largura(raio):
@@ -145,7 +218,19 @@ def _dividir_por_espessura(caminho, raio, mm, minimo_mm=1.2):
         if tamanhos[i] >= minimo_mm * mm:
             break
         limites = [l for k, l in enumerate(limites) if k in (0, len(limites) - 1) or k not in (i, i + 1)]
-    return [(caminho[a:b + 1], (a == 0, b == len(caminho))) for a, b in zip(limites, limites[1:])]
+    # Junto a uma quina o eixo já se desvia para o outro troço: não serve para acertar os lados.
+    longe, perto = int(1.2 * mm), int(0.4 * mm)
+    folga = {l: perto if _vira(caminho, l, perto, longe) else 0 for l in limites[1:-1]}
+    return [(caminho[a + folga.get(a, 0):b + 1 - folga.get(b, 0)], (a == 0, b == len(caminho)))
+            for a, b in zip(limites, limites[1:])]
+
+
+def _vira(caminho, i, perto, longe, angulo_min=30):
+    """Diz se o caminho faz uma quina junto do ponto i."""
+    p = np.array(caminho, float)
+    a = p[max(i - perto, 0)] - p[max(i - longe, 0)]
+    b = p[min(i + longe, len(p) - 1)] - p[min(i + perto, len(p) - 1)]
+    return a @ b < np.cos(np.radians(angulo_min)) * np.linalg.norm(a) * np.linalg.norm(b)
 
 
 def muros_espessos(linhas, classes, mm):

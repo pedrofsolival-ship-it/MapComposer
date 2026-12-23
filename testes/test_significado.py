@@ -3,9 +3,11 @@ import numpy as np
 import pytest
 from test_simbolos import FINO, PPP, codigos, reduzir, tela, traco
 
+from mapcomposer import omap
 from mapcomposer.converter import reconhecer
 from mapcomposer.formas import CURVA
-from mapcomposer.significado import TRACO, _com_divisoes, _divisoes, _Linha, inverter, posicoes
+from mapcomposer.significado import (TRACO, _bifurcacao, _com_divisoes, _divisoes, _Linha, _vedacoes, inverter,
+                                     posicoes)
 
 MM = PPP / 25.4
 
@@ -86,3 +88,24 @@ def test_linha_media_sem_pontos_nao_os_ganha():
     img = tela()
     traco(img, [(60, 200), (300, 200)], "preto", 0.21 * MM)
     assert codigos(reconhecer(reduzir(img), PPP)) == ["501.5", "513.7"]
+
+
+def test_um_traco_na_ponta_de_um_muro_curto_nao_faz_dele_uma_vedacao():
+    muro = (omap.MURO_LISO, "linha", [[(100.0, 100.0, 0), (100.0, 130.0, 0)]])
+    perto = ("501.1", "linha", [[(100.0, 131.0, 0), (91.0, 136.0, 0)]])
+    assert [o[0] for o in _vedacoes([muro, perto], MM)] == [omap.MURO_LISO, "501.1"]
+
+
+def test_dois_tracos_que_se_separam_nao_sao_um_ponto():
+    def imagem(ponto):
+        img = np.zeros((800, 800), np.uint8)
+        for q in ((400, 100), (260, 700), (540, 700)):
+            cv2.line(img, (400, 400), q, 255, int(0.25 * MM * 8))  # as pontas dos traços alargam
+        if ponto:
+            img[:] = 0
+            cv2.line(img, (400, 100), (400, 700), 255, int(0.21 * MM * 8))
+            cv2.circle(img, (400, 400), int(0.3 * MM * 8), 255, -1)
+        return cv2.resize(img, (100, 100), interpolation=cv2.INTER_AREA) / 255
+    centro = np.array([50.0, 50.0])
+    assert any(_bifurcacao(centro + (0, d), imagem(False), MM) for d in range(0, 8))
+    assert not any(_bifurcacao(centro + (0, d), imagem(True), MM) for d in range(-2, 3))
