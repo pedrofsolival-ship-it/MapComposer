@@ -55,8 +55,10 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
     caminhos, raio = _caminhos(resto)
     junto = distance_transform_edt(~desenhado) < 2.6  # orla dos traços já representados
     verde = cv2.dilate(_parecido(rgb, "verde", 70).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | _parecido(rgb, "castanho", 80) | (rgb.max(axis=2) < 130)
-    caminhos = _continuar(caminhos, cv2.dilate(tapado.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, mm)
+    # O amarelo do terreno aberto não está longe do castanho, mas não tapa nada.
+    castanho = _parecido(rgb, "castanho", 80) & ~_parecido(rgb, "terreno_aberto", 30)
+    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | castanho | (rgb.max(axis=2) < 130)
+    caminhos = _continuar(caminhos, tapado, mm)
     tinta = tinta_no_ponto(rgb, PALETA["preto"])
     escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
     sem_certeza = desenhado | _parecido(rgb, "verde") | _parecido(rgb, "azul") | _parecido(rgb, "castanho")
@@ -249,7 +251,9 @@ def _juntar_tracejados(medias, mm):
                 if q is None:
                     break
                 membros += usados - antes
-                cadeia = np.vstack([cadeia, q])
+                # As pontas dos traços são cortadas a direito e desviam o eixo: não contam na união.
+                apara = int(0.15 * mm)
+                cadeia = np.vstack([cadeia[:-apara], q[apara:]])
             cadeia = cadeia[::-1]
         if len(membros) >= 3:
             series.append((membros, cadeia))
@@ -304,7 +308,9 @@ def _continuar(caminhos, tapado, mm, a_vista_mm=0.16, tapado_mm=1.0, angulo_max=
         # Num píxel ou dois, a direção da falha não diz nada: conta a das linhas.
         if desvio > angulo_max and not (n < 4 and -u @ v > 0.85):
             continue
-        meio = [tapado[tuple(np.round(p + d * k / 8).astype(int))] for k in range(1, 8)]
+        # As pontas dos próprios traços não contam como algo que tapa o intervalo.
+        margem = min(0.15 * mm / n, 0.4)
+        meio = [tapado[tuple(np.round(p + d * k).astype(int))] for k in np.linspace(margem, 1 - margem, 7)]
         if n > a_vista_mm * mm and np.mean(meio) < 0.7:
             continue
         candidatos.append((n + desvio / 5, a, b))

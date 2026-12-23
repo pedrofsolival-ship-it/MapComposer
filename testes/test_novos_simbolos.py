@@ -221,3 +221,13 @@ def test_x_verde_nao_e_um_par_de_sebes():
     vistos = codigos(reconhecer(reduzir(img), PPP))
     assert vistos.count("419") == 1
     assert "410.1" not in vistos
+
+
+def test_caminho_tracejado_sobre_terreno_aberto_nao_fica_continuo():
+    img = tela("terreno_aberto")
+    for i in range(7):  # traços de 1,5 mm com intervalos de 0,4 mm
+        x = 45 + i * 1.9 * PPP / 25.4
+        traco(img, [(x, 200), (x + 1.3 * PPP / 25.4, 200)], "preto", 4.1)
+    vistos = codigos(reconhecer(reduzir(img), PPP))
+    assert vistos.count("506") == 1
+    assert "513.7" not in vistos and "515" not in vistos
