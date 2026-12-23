@@ -2,6 +2,7 @@
 
 import cv2
 import numpy as np
+from scipy.ndimage import distance_transform_edt
 from skimage.measure import label, regionprops
 
 from .cores import PALETA
@@ -50,8 +51,11 @@ def _desenhar(partes, mm, lado, centro, angulo):
     return m.reshape(lado, fino, lado, fino).mean((1, 3))
 
 
-def extrair_pontos(rgb, mm, minimo=0.64):
-    """Devolve [(símbolo, x, y, ângulo)] e a máscara dos píxeis ocupados."""
+def extrair_pontos(rgb, mm, minimo=0.64, rocha=None):
+    """Devolve [(símbolo, x, y, ângulo)] e a máscara dos píxeis ocupados.
+
+    rocha: píxeis com a cor da rocha nua, onde os blocos de pedra se podem tocar.
+    """
     encontrados, ocupado = [], np.zeros(rgb.shape[:2], bool)
     for cor, modelos in MODELOS.items():
         longe = np.abs(rgb.astype(np.int16) - np.array(PALETA[cor])).max(2)
@@ -73,12 +77,78 @@ def extrair_pontos(rgb, mm, minimo=0.64):
             cv2.circle(tela, (int(round(x)), int(round(y))), raio, 1, -1)
             ocupado |= (tela > 0) & (juntos > 0)
         if cor == "preto":
+            encontrados += _blocos(rgb, mm, ocupado, rocha)
             _juntar([("531", *p) for p in procurar_cruzes(rgb, mm)], modelos, mm, encontrados, ocupado)
             _procurar_encostados(np.where(ocupado, 0, tinta).astype(np.float32), modelos, mm, encontrados, ocupado)
             encontrados += _pontos_redondos(rgb, mm, ocupado)
         else:
-            _juntar([("313", *p) for p in procurar_agua(rgb, mm)], modelos, mm, encontrados, ocupado)
+            _juntar([("313", *p) for p in procurar_agua(rgb, mm)], modelos, mm, encontrados, ocupado,
+                    por_cima=rgb.max(axis=2) < 110)
     return encontrados, ocupado
+
+
+def _blocos(rgb, mm, ocupado, rocha=None):
+    """Triângulos cheios dos campos de blocos (208.1, e 208.2 quando ampliados) (altera a máscara)."""
+    escuro = (rgb.max(axis=2) < 110) & ~ocupado
+    achados = []
+    for r in regionprops(label(escuro, connectivity=1)):
+        if not 0.13 < r.area / mm ** 2 < 3:
+            continue
+        y0, x0, y1, x1 = r.bbox
+        m = 2
+        janela = np.s_[max(y0 - m, 0):y1 + m, max(x0 - m, 0):x1 + m]
+        forma = np.zeros(escuro[janela].shape, np.uint8)
+        dy, dx = y0 - janela[0].start, x0 - janela[1].start
+        forma[dy:dy + y1 - y0, dx:dx + x1 - x0] = r.image
+        partes = [forma]
+        if _bloco(forma, mm) is None:
+            volta = (cv2.dilate(forma, np.ones((5, 5), np.uint8)) > 0) & (forma == 0)
+            if rocha is None or rocha[janela][volta].mean() < 0.25:
+                continue
+            partes = _separar(forma, mm)
+        for parte in partes:
+            bloco = _bloco(parte, mm)
+            if bloco is None:
+                continue
+            nome, x, y, giro = bloco
+            achados.append((nome, x + janela[1].start, y + janela[0].start, giro))
+            ocupado[janela] |= cv2.dilate(parte, np.ones((3, 3), np.uint8)) > 0
+    return achados
+
+
+def _bloco(forma, mm):
+    """(símbolo, x, y, ângulo) se a mancha for um triângulo com 0,96 mm de base e 0,45 mm de altura."""
+    cheia = int(forma.sum())
+    if not 0.13 < cheia / mm ** 2 < 0.4:
+        return None
+    area, cantos = cv2.minEnclosingTriangle(np.argwhere(forma)[:, ::-1].astype(np.float32))
+    if cantos is None or cheia < 0.7 * area:
+        return None
+    cantos = cantos.reshape(3, 2).astype(float)
+    lados = np.array([np.linalg.norm(cantos[(i + 1) % 3] - cantos[(i + 2) % 3]) for i in range(3)])
+    i = int(lados.argmax())
+    base, altura = lados[i] / mm, 2 * area / lados[i] / mm
+    if not (0.82 < base < 1.3 and 0.36 < altura / base < 0.60):
+        return None
+    a, b, bico = cantos[(i + 1) % 3], cantos[(i + 2) % 3], cantos[i]
+    n = np.array([a[1] - b[1], b[0] - a[0]])
+    n = n if (a - bico) @ n > 0 else -n
+    x, y = cantos.mean(axis=0)
+    return "208.1" if base < 1.06 else "208.2", float(x), float(y), float(np.arctan2(n[1], n[0]))
+
+
+def _separar(forma, mm):
+    """Blocos que se tocam: divide-se a mancha pelos sítios estreitos."""
+    for raio in (0.05, 0.1, 0.15):
+        miolo = distance_transform_edt(np.pad(forma, 1))[1:-1, 1:-1] > raio * mm
+        etiquetas = label(miolo, connectivity=1)
+        if etiquetas.max() > 1:
+            _, (lin, col) = distance_transform_edt(etiquetas == 0, return_indices=True)
+            perto = np.where(forma > 0, etiquetas[lin, col], 0)
+            partes = [(perto == k).astype(np.uint8) for k in range(1, etiquetas.max() + 1)]
+            return [q for p in partes for q in ([p] if _bloco(p, mm) or p.sum() < 0.3 * mm * mm or p.sum() == forma.sum()
+                                                else _separar(p, mm))]
+    return [forma]
 
 
 def _pontos_redondos(rgb, mm, ocupado):
@@ -104,8 +174,11 @@ def _pontos_redondos(rgb, mm, ocupado):
     return achados
 
 
-def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8):
-    """Acrescenta os símbolos que ainda não estavam (altera as listas recebidas)."""
+def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8, por_cima=None):
+    """Acrescenta os símbolos que ainda não estavam (altera as listas recebidas).
+
+    por_cima: máscara do que os tapa, que continua por reconhecer.
+    """
     lado = int(round(1.7 * mm)) | 1
     meio = lado // 2
     for nome, x, y, a in novos:
@@ -116,8 +189,10 @@ def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8):
         y0, x0 = max(cy - meio, 0), max(cx - meio, 0)
         desenho = _desenhar(modelos[nome], mm, lado, (meio + x - cx, meio + y - cy), a) > 0.2
         desenho = cv2.dilate(desenho.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        zona = ocupado[y0:cy + meio + 1, x0:cx + meio + 1]
-        zona |= desenho[y0 - cy + meio:, x0 - cx + meio:][:zona.shape[0], :zona.shape[1]]
+        janela = np.s_[y0:cy + meio + 1, x0:cx + meio + 1]
+        zona = ocupado[janela]
+        desenho = desenho[y0 - cy + meio:, x0 - cx + meio:][:zona.shape[0], :zona.shape[1]]
+        zona |= desenho if por_cima is None else desenho & ~por_cima[janela]
 
 
 def _procurar_encostados(tinta, modelos, mm, encontrados, ocupado):

@@ -16,7 +16,8 @@ from .formas import area, regularizar
 # Da cor impressa por cima para a de baixo, com o símbolo da área.
 ORDEM = [
     ("roxo", "714"), ("edificio", None), ("cobertura", None), ("pavimento_transito", "501.11"),
-    ("pavimento", "501.5"), ("azul", "301.1"), ("azul_30", "302.1"), ("area_interdita", "520"), ("verde", "410"), ("verde_60", "408"),
+    ("pavimento", "501.5"), ("azul_agua", "301.3"), ("azul", "301.1"), ("azul_30", "302.1"), ("cinzento_35", "214"),
+    ("area_interdita", "520"), ("verde", "410"), ("verde_60", "408"),
     ("verde_30", "406"), ("terreno_aberto", "401"), ("terreno_aberto_irregular", "403"),
     ("branco", "405"),
 ]
@@ -28,9 +29,13 @@ def dividir(base, mm, minimo_mm2=0.12):
     minimo = minimo_mm2 * mm * mm
     mapa = np.full(base.shape, 255, np.uint8)
     for nome, _ in ORDEM:
-        mancha = cv2.morphologyEx((base == INDICE[nome]).astype(np.uint8), cv2.MORPH_OPEN, nucleo)
+        mancha = (base == INDICE[nome]).astype(np.uint8)
+        if nome == "cinzento_35":  # também é a cor da transição entre o cinzento e o branco
+            largo = cv2.morphologyEx(mancha, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+            mancha &= cv2.dilate(largo, np.ones((5, 5), np.uint8))
+        mancha = cv2.morphologyEx(mancha, cv2.MORPH_OPEN, nucleo)
         etiquetas = label(mancha, connectivity=1)
-        grandes = np.bincount(etiquetas.ravel()) >= (minimo if nome != "branco" else 0.6 * minimo)
+        grandes = np.bincount(etiquetas.ravel()) >= minimo * {"branco": 0.6, "cinzento_35": 4}.get(nome, 1)
         grandes[0] = False
         mapa[grandes[etiquetas]] = INDICE[nome]
     return preencher(mapa, mapa == 255)

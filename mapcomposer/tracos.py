@@ -387,10 +387,11 @@ def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None, sob_arvore
     cheia = cv2.dilate(_parecido(rgb, nome, 14).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     cor &= cheia
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.5 * mm) | 1,) * 2)
-    cor &= ~(cv2.dilate(cv2.morphologyEx(cor.astype(np.uint8), cv2.MORPH_OPEN, disco), np.ones((5, 5), np.uint8)) > 0)
+    largo = cv2.dilate(cv2.morphologyEx(cor.astype(np.uint8), cv2.MORPH_OPEN, disco), np.ones((5, 5), np.uint8)) > 0
+    cor &= ~largo
     cor = _sem_pequenos(cor, 0.02 * mm * mm + 4)
     caminhos, _ = _caminhos(cor)
-    tapado = rgb.max(axis=2) < 110
+    tapado = (rgb.max(axis=2) < 110) | largo
     for outra in ("castanho", "azul", "verde"):
         if outra != nome:
             tapado |= _parecido(rgb, outra)
@@ -427,6 +428,18 @@ def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
         simbolo = next(s for limite, s in CURVAS_DE_NIVEL if largura < limite)
         linhas.append((simbolo, ajustar_linha(pontos, mm, validos)))
     return linhas, declives
+
+
+def extrair_elevacoes(rgb, mm):
+    """Centros dos discos castanhos (109), mesmo com uma curva de nível por baixo: [(x, y)]."""
+    cor = _parecido(rgb, "castanho").astype(np.uint8)
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.45 * mm) | 1,) * 2)
+    achadas = []
+    for r in regionprops(label(cv2.morphologyEx(cor, cv2.MORPH_OPEN, disco))):
+        y, x = r.centroid
+        if 0.18 < r.area / mm ** 2 < 0.65 and r.eccentricity < 0.6 and r.solidity > 0.88:
+            achadas.append((float(x), float(y)))
+    return achadas
 
 
 def _declive(pontos, curvas, mm):

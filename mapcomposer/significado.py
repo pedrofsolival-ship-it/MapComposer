@@ -364,6 +364,18 @@ def _prolongar(linha, antes, depois, direcoes=(None, None)):
     return _Linha(pontos)
 
 
+def _tem_os_pontos(linha, codigo, cortes, escuro, mm):
+    """O símbolo desenha pontos a espaços certos: a imagem tem de os mostrar na maior parte dos sítios."""
+    limites = [0, *(c * mm for c in cortes), linha.total]
+    lugares = [a + s * mm for a, b in zip(limites, limites[1:]) for s in posicoes((b - a) / mm, *ESPACOS[codigo])]
+    if len(lugares) < 3:
+        return True
+    grossura = np.median([sum(_larguras(linha, s, escuro, mm)) for s in np.arange(0, linha.total, 0.15 * mm)])
+    ha = [max(sum(_larguras(linha, s + d * mm, escuro, mm)) for d in (-0.2, -0.1, 0, 0.1, 0.2)) > grossura + 0.08
+          for s in lugares]
+    return 2 * sum(ha) >= len(ha)
+
+
 def _muro(linha, vistos, escuro, mm):
     """Muro transponível (513.1) ou de suporte (513.2), conforme os pontos sejam inteiros ou meios."""
     lados = []
@@ -392,7 +404,10 @@ def _muro(linha, vistos, escuro, mm):
                 if melhor is None or valor < melhor[0] - 1e-6:
                     melhor = valor, a, b, divisoes
         _, a, b, cortes = melhor
-        linha = _prolongar(linha, a * mm, b * mm, (u, v))
+        inteira = _prolongar(linha, a * mm, b * mm, (u, v))
+        if not _tem_os_pontos(inteira, codigo, cortes, escuro, mm):
+            return MURO_LISO, "linha", [linha.linha]
+        linha = inteira
     return codigo, "linha", [_com_divisoes(linha, [c * mm for c in cortes])]
 
 

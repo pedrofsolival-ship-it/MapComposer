@@ -86,13 +86,18 @@ class _Sitios:
         return vistos[ficam] / len(setores), maus[ficam]
 
     def limpos(self, tinta, setores, limite, maximo, minimo_a_vista=0):
-        """Ficam as posições com poucos setores à volta com tinta que não pertence ao símbolo."""
+        """Ficam as posições com poucos setores à volta com tinta que não pertence ao símbolo.
+
+        Devolve os setores sujos de cada uma e quais das posições recebidas ficaram.
+        """
         sujos, vistos = np.zeros((2, len(self.y)), int)
         for s in setores:
             m, v = self.media(tinta, s)
             sujos += (v > 0.35) & (m > limite)
             vistos += v > 0.35
-        self.filtrar((sujos <= maximo) & (vistos >= minimo_a_vista))
+        ficam = (sujos <= maximo) & (vistos >= minimo_a_vista)
+        self.filtrar(ficam)
+        return sujos[ficam], ficam
 
     def mapa(self):
         nota = np.full(self.forma, -1, np.float32)
@@ -178,13 +183,22 @@ def procurar_vegetacao(rgb, mm):
     # O ponto do meio é uma mistura de verde e branco, nunca a cor do terreno.
     frio = ((rgb[:, :, 2].astype(np.float32) - rgb[:, :, 0]) > -20).astype(np.float32)
     frio = s.media(frio, _reduzir(r < 0.07))[0]
+    # Para que lado pende o que se vê do disco: 0 se o que o tapa o atravessa a meio.
+    a_vista = np.array([v for _, v in (s.media(verde, k) for k in _setores_do_aro(x, y, 0.16, 0.34, 8))])
+    pender = np.abs(np.exp(1j * np.pi / 4 * np.arange(8)) @ a_vista) / np.maximum(a_vista.sum(axis=0), 1e-3)
     normal = (aro >= 0.4) & (visto >= 0.3) & (cheio < 0.93) & (cheio < s.nota - 0.08) & (frio > 0.6) \
-        & ((visto > 0.6) | (cheio < 0.5))
+        & ((visto > 0.6) | (cheio < 0.5)) & ((cheio < 0.7) | (pender < 0.35))
     # Com o ponto branco à vista basta uma parte do disco; com o disco à vista, o ponto pode estar tapado.
-    com_ponto = (visto > 0.7) & (cheio < 0.3) & (frio > 0.9) & (s.nota > 0.9)
-    sem_ponto = (visto < 0.1) & (aro >= 0.6) & (s.nota > 0.86)
-    s.filtrar(normal | com_ponto | sem_ponto)
-    s.limpos(verde, _setores_do_aro(x, y, 0.50, 0.58, 8), 0.45, 2, 3)
+    com_ponto = (visto > 0.7) & (cheio < 0.3) & ((frio > 0.9) & (s.nota > 0.9) | (frio > 0.6) & (s.nota > 0.94))
+    sem_ponto = (visto < 0.1) & (pender < 0.22) & ((aro >= 0.6) & (s.nota > 0.86) | (aro >= 0.5) & (s.nota > 0.95))
+    ficam = normal | com_ponto | sem_ponto
+    s.filtrar(ficam)
+    entalado = com_ponto[ficam] & (s.nota > 0.94)  # entre dois traços vê-se pouco do que está à volta
+    sujos, limpas = s.limpos(verde, _setores_do_aro(x, y, 0.50, 0.58, 8), 0.45, 2, np.where(entalado, 1, 3))
+    # Sem o ponto à vista pode ser uma área verde, que tem cantos.
+    certos = (normal | com_ponto)[ficam][limpas]
+    cantos = np.max([m * (v > 0.35) for m, v in (s.media(verde, k) for k in _setores_do_aro(x, y, 0.42, 0.48, 8))], axis=0)
+    s.filtrar(certos | (sujos == 0) & (cantos < 0.3))
     nota = s.mapa()
     for _, p, q in _picos(nota, 0.75, 0.45 * mm):
         if all(np.hypot(p - u, q - v) > (0.75 if c != "418" else 0.4) * mm for c, u, v, _ in achados):
@@ -234,15 +248,24 @@ def procurar_cruzes(rgb, mm):
 def procurar_agua(rgb, mm):
     """Asteriscos azuis (313) tapados em parte: [(x, y, ângulo)]."""
     azul = tinta_da_cor(rgb, "azul", 40, 110)
+    # As áreas de água são muito mais largas do que os braços do símbolo.
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.45 * mm) | 1,) * 2)
+    areas = cv2.morphologyEx((azul > 0.5).astype(np.uint8), cv2.MORPH_OPEN, disco)
+    azul[cv2.dilate(areas, np.ones((7, 7), np.uint8)) > 0] = 0
     if min(rgb.shape[:2]) < 2 * mm or azul.max() < 0.9:
         return []
     livre = (~_tapado(rgb, "preto", "verde")).astype(np.float32)
     livre[azul > 0.9] = 1
+    # Uma linha de norte que passe por cima não conta nem a favor nem contra.
+    alto = 2 * int(0.8 * mm) + 1
+    meridiano = cv2.morphologyEx((azul > 0.5).astype(np.uint8), cv2.MORPH_OPEN, np.ones((alto, 1), np.uint8))
+    livre[cv2.dilate(meridiano, np.ones((1, 7), np.uint8)) > 0] = 0
     meio, x, y = _janela(0.75, mm)
     pontas = np.radians(-90 + 72 * np.arange(5))
     s = _Sitios(_desfocar(azul, 0.4 * mm) > 0.12, livre, meio)
     s.pintados(azul, [_reduzir(_traco(x, y, 0, 0, 0.57 * np.cos(t), 0.57 * np.sin(t), 0.18)) for t in pontas], 0.5, 0.6)
-    s.limpos(azul, [_reduzir(_traco(x, y, 0.36 * np.cos(t), 0.36 * np.sin(t), 0.55 * np.cos(t), 0.55 * np.sin(t), 0.16))
-                    for t in pontas + np.radians(36)], 0.35, 0)
+    sujos, _ = s.limpos(azul, [_reduzir(_traco(x, y, 0.36 * np.cos(t), 0.36 * np.sin(t), 0.55 * np.cos(t), 0.55 * np.sin(t), 0.16))
+                    for t in pontas + np.radians(36)], 0.35, 1)
+    s.filtrar((sujos == 0) | (s.nota > 0.85))
     nota = s.mapa()
     return [(*_centro(nota, p, q), 0.0) for _, p, q in _picos(nota, 0.8, 0.6 * mm)]

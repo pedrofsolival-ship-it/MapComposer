@@ -65,13 +65,37 @@ def absorver_orlas(classes):
     etiquetas = label(finas, connectivity=2)
     toca = np.unique(etiquetas[finas & (cv2.dilate(edificio, quadrado) > 0)])
     orla = finas & np.isin(etiquetas, toca[toca > 0])
-    saida = np.where(orla, INDICE["edificio"], classes)
+    saida = _lascas_do_edificio(np.where(orla, INDICE["edificio"], classes).astype(np.uint8))
     # Uma faixa branca estreita junto a um edifício é uma cobertura que o avivamento clareou, e não floresta.
     branco = (classes == INDICE["branco"]).astype(np.uint8)
     estreita = (branco > 0) & (cv2.dilate(cv2.morphologyEx(branco, cv2.MORPH_OPEN, np.ones((6, 6), np.uint8)), quadrado) == 0)
     verde = np.isin(classes, [INDICE[n] for n in ("verde", "verde_60", "verde_30")]).astype(np.uint8)
     branca = estreita & ~orla & (cv2.dilate(edificio, np.ones((9, 9), np.uint8)) > 0) & (cv2.dilate(verde, np.ones((9, 9), np.uint8)) == 0)
     return np.where(branca, INDICE["cobertura"], saida).astype(np.uint8)
+
+
+def _lascas_do_edificio(classes, maximo=60, voltas=9):
+    """Lascas claras entre uma curva de nível e o contorno de um edifício continuam o edifício do outro lado da curva."""
+    claras = np.isin(classes, [INDICE[n] for n in ("branco", "cobertura", "cinzento_35", "pavimento")])
+    linhas = np.isin(classes, [INDICE[n] for n in SOBREPOSTOS]).astype(np.uint8)
+    perto = cv2.dilate(linhas, np.ones((13, 13), np.uint8)) > 0
+    saida = classes.copy()
+    n, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(claras.astype(np.uint8), connectivity=4)
+    pequenas = np.nonzero(medidas[:, 4] <= maximo)[0]
+    tocam = np.intersect1d(pequenas, np.unique(etiquetas[perto & claras]))
+    quadrado = np.ones((3, 3), np.uint8)
+    for i in tocam[tocam > 0]:
+        x, y, w, h, _ = medidas[i]
+        janela = np.s_[max(y - voltas, 0):y + h + voltas, max(x - voltas, 0):x + w + voltas]
+        aqui, lasca = classes[janela], etiquetas[janela] == i
+        livre = (aqui != INDICE["preto"]).astype(np.uint8)
+        tela = lasca.astype(np.uint8)
+        for _ in range(voltas):
+            tela = cv2.dilate(tela, quadrado) & livre
+        vizinhas = aqui[(tela > 0) & ~lasca & ~np.isin(aqui, [INDICE[n] for n in SOBREPOSTOS])]
+        if len(vizinhas) and (vizinhas == INDICE["edificio"]).mean() > 0.7:
+            saida[janela][lasca] = INDICE["edificio"]
+    return saida
 
 
 def preencher(classes, mascara):
@@ -109,7 +133,7 @@ def retirar_sobrepostos(classes, mm, sob_arvores=None):
         # Manchas largas da mesma cor são áreas do mapa e não se retiram.
         mascara = np.isin(classes, [INDICE[n] for n in nomes])
         # As árvores são anéis com cerca de 0,3 mm; uma sebe verde pode ter pouco mais de 0,5 mm.
-        lado = 0.5 if nomes == ("verde",) else 0.75
+        lado = {"verde": 0.5, "azul": 0.6}.get(nomes[0], 0.75)
         disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(lado * mm) | 1,) * 2)
         largas = cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, disco)
         # A abertura corta os cantos das manchas: devolvem-se os píxeis encostados.
@@ -127,7 +151,7 @@ def retirar_sobrepostos(classes, mm, sob_arvores=None):
     base = np.where(arvores, preencher(classes, arvores | preto | soltos), classes)
     _continuar_sob_arvores(base, arvores)
     _refazer_canteiros(base, arvores, mm)
-    return _preencher_sem_atravessar(base, finos(SOBREPOSTOS) & ~arvores, preto | (soltos & ~arvores))
+    return _preencher_sem_atravessar(base, (finos(("castanho",)) | finos(("azul",))) & ~arvores, preto | (soltos & ~arvores))
 
 
 def _continuar_sob_arvores(base, arvores, voltas=150):

@@ -20,7 +20,7 @@ from .preparar import preparar
 from .significado import dar_significado
 from .superficies import dividir, extrair_faixas, extrair_superficies
 from .tramas import extrair_tramas
-from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
+from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_elevacoes, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
                      mascara_de_linhas)
 
@@ -56,7 +56,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     base = retirar_sobrepostos(classes, mm, discos if (ppp_de_origem or ppp) < 400 else _discos(tapadas, classes.shape, mm))
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
-    pontos, sob_pontos = extrair_pontos(rgb, mm)
+    pontos, sob_pontos = extrair_pontos(rgb, mm, rocha=classes == INDICE["cinzento_35"])
     triangulos, sob_triangulos = extrair_triangulos(rgb, mm)
     _limpar_sob_pontos(base, pontos, mm)
     escadas = extrair_escadas(rgb, mm, sob_triangulos)
@@ -89,7 +89,9 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     amarelas, faixa = extrair_faixas(classes, discos, mm, "terreno_aberto", _cheios(abertos, mapa.shape))
     mapa = np.where(faixa, INDICE["terreno_aberto"], mapa).astype(np.uint8)
     # As coberturas e as áreas interditas estreitas perdem-se na divisão por superfícies.
-    estreitas, _ = extrair_faixas(classes, discos, mm, "cobertura", _cheios(coberturas + edificios, mapa.shape),
+    rocha = cv2.dilate((mapa == INDICE["cinzento_35"]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    sem_rocha = np.where(rocha & np.isin(classes, [INDICE["cobertura"], INDICE["cinzento_35"]]), INDICE["pavimento"], classes)
+    estreitas, _ = extrair_faixas(sem_rocha, discos, mm, "cobertura", _cheios(coberturas + edificios, mapa.shape),
                                    compridas=False)
     remendos += [("522.3", "area", p) for p in estreitas]
     _, faixa = extrair_faixas(classes, discos, mm, "area_interdita", mapa == INDICE["area_interdita"],
@@ -134,9 +136,10 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     curvas, declives = extrair_curvas_de_nivel(rgb, mm, discos)
     objetos += [(s, "linha", [l]) for s, l in curvas]
     objetos += [("101.1", "ponto", [[p]]) for p in declives]
+    objetos += [("109", "ponto", [[(x, y, 0)]]) for x, y in extrair_elevacoes(rgb, mm)]
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos, discos)
     objetos += [("601.5", "linha", [l]) for l in norte]
-    objetos += [("306", "linha", [l]) for l in agua]
+    objetos += [("306", "linha", [l]) for l in _fora_da_agua(agua, classes)]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
     # Os restos de uma árvore não são vegetação intransponível.
     objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
@@ -144,6 +147,19 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     objetos = dar_significado(objetos, rgb, mm)
     objetos = [n for o in objetos for n in _abrir_contorno(o, rgb, classes, mm)]
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _fora_da_agua(linhas, classes):
+    """A transição entre o azul de uma área de água e um traço preto não é uma linha de água."""
+    perto = cv2.dilate((classes == INDICE["azul_agua"]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    if not perto.any():
+        return linhas
+    ficam = []
+    for linha in linhas:
+        p = np.clip(np.round(np.array(achatar(linha))[:, :2]).astype(int), 0, np.array(classes.shape[::-1]) - 1)
+        if perto[p[:, 1], p[:, 0]].mean() < 0.5:
+            ficam.append(linha)
+    return ficam
 
 
 def _reunir_arvores(inteiras, encaixadas, mm):

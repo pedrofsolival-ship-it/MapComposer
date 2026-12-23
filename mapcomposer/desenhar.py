@@ -22,7 +22,7 @@ FINO = 4  # subdivisões de cada píxel
 CORES = {
     "Black 100%": "preto", "Black 50%": "edificio", "Black 20%": "cobertura",
     "Green 100%": "verde", "Green 100% for area features": "verde", "Green 100% for undergrowth": "verde", "Blue 30%": "azul_30", "Green 60%": "verde_60", "Green 30%": "verde_30",
-    "Blue 100%": "azul", "Blue 100% for area features": "azul", "Brown 100%": "castanho",
+    "Blue 100%": "azul", "Blue 100% for area features": "azul", "Blue 70%": "azul_agua", "Black 30% for bare rock": "cinzento_35", "Brown 100%": "castanho",
     "Lower brown 50%": "pavimento_transito", "Lower brown 30%": "pavimento",
     "Green 50%/Yellow 100%": "area_interdita", "Yellow 100%": "terreno_aberto",
     "Yellow 50%": "terreno_aberto_irregular", "Purple 50%": "roxo",
