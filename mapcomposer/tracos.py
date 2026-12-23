@@ -352,22 +352,24 @@ def _unir_pontas(caminhos, tapado, mm, alcance_mm=1.1, angulo_max=30):
         melhor = None
         pontas = [(i, s, c[0] if s else c[-1], sentido(c, s))
                   for i, c in enumerate(caminhos) for s in (True, False)]
-        for m, (i, s, p, u) in enumerate(pontas):
-            for j, t, q, v in pontas[m + 1:]:
-                d = q - p
-                n = np.linalg.norm(d)
-                if i == j or n > alcance_mm * mm or n < 1e-6:
-                    continue
-                desvio = max(np.degrees(np.arccos(np.clip(u @ d / n, -1, 1))),
-                             np.degrees(np.arccos(np.clip(-v @ d / n, -1, 1)))) if n > 4 else 0
-                if desvio > angulo_max:
-                    continue
-                meio = [np.round(p + d * k / 8).astype(int) for k in range(2, 7)]
-                if np.mean([tapado[y, x] for y, x in meio]) < 0.6:
-                    continue
-                valor = n + desvio / 5
-                if melhor is None or valor < melhor[0]:
-                    melhor = valor, i, s, j, t
+        # Só interessam as pontas próximas; a ordem mantém-se para o desempate.
+        perto = cKDTree([p for _, _, p, _ in pontas]).query_pairs(alcance_mm * mm + 1) if pontas else ()
+        for a, b in sorted(perto):
+            (i, s, p, u), (j, t, q, v) = pontas[a], pontas[b]
+            d = q - p
+            n = np.linalg.norm(d)
+            if i == j or n > alcance_mm * mm or n < 1e-6:
+                continue
+            desvio = max(np.degrees(np.arccos(np.clip(u @ d / n, -1, 1))),
+                         np.degrees(np.arccos(np.clip(-v @ d / n, -1, 1)))) if n > 4 else 0
+            if desvio > angulo_max:
+                continue
+            meio = [np.round(p + d * k / 8).astype(int) for k in range(2, 7)]
+            if np.mean([tapado[y, x] for y, x in meio]) < 0.6:
+                continue
+            valor = n + desvio / 5
+            if melhor is None or valor < melhor[0]:
+                melhor = valor, i, s, j, t
         if melhor is None:
             return caminhos
         _, i, s, j, t = melhor
