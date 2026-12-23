@@ -622,9 +622,9 @@ def extrair_roxas(rgb, base, mm):
         forma = np.where(so_esta, np.pad(quanto, 1)[y0:y1 + 2, x0:x1 + 2], 0)
         aneis = []
         for c in find_contours(forma, nivel):
-            c = _para_dentro(c[:-1, ::-1], 0.05 * mm) + (x0 - 1, y0 - 1)
-            if len(c) < mm:
+            if len(c) <= mm:
                 continue
+            c = _para_dentro(c[:-1, ::-1], 0.05 * mm) + (x0 - 1, y0 - 1)
             circulo = _circulo(c)
             if circulo:
                 aneis.append(circulo)

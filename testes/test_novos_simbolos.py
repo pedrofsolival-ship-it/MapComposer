@@ -151,3 +151,20 @@ def test_dois_riscos_nao_fazem_uma_escarpa():
         traco(img, [(x, 200), (x, 214)], "preto", 3.5)
     r = codigos(reconhecer(reduzir(img), PPP))
     assert "201" not in r and "515" in r
+
+
+def test_fachada_com_pequenos_degraus_nao_sai_inclinada():
+    """Ressaltos de 0,17 mm numa parede com 10 graus de inclinação."""
+    u, v = np.array([np.cos(np.radians(80)), np.sin(np.radians(80))]), np.array([np.sin(np.radians(80)), -np.cos(np.radians(80))])
+    perfil, r = [(20, 0), (80, 0), (80, 4), (140, 4), (140, 0), (200, 0), (200, 4), (270, 4), (270, 150), (20, 150)], []
+    for s, d in perfil:
+        r.append(np.array([110, 30]) + u * s + v * d)
+    img = tela()
+    p = np.round(np.array(r) * FINO).astype(np.int32)
+    cv2.fillPoly(img, [p], PALETA["edificio"])
+    cv2.polylines(img, [p], True, PALETA["preto"], int(0.14 * MM * FINO))
+    edificio = [a for c, _, a in reconhecer(reduzir(img), PPP) if c == "521"]
+    assert len(edificio) == 1
+    vertices = np.array([q[:2] for q in edificio[0][0]])
+    # Cada quina do perfil tem um vértice por perto.
+    assert max(np.linalg.norm(vertices - q, axis=1).min() for q in r) < 1.5

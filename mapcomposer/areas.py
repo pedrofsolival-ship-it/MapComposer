@@ -8,6 +8,7 @@ from skimage.measure import find_contours, label, regionprops
 from .ajuste import Comparador, encostar_quinas, fundo_visivel, retirar_quinas_a_mais
 from .cores import INDICE
 from .curvas import ajustar_linha, centrar, quinas_vivas, tinta_no_ponto
+from .degraus import repor_degraus
 from .formas import area, regularizar, sem_colineares
 
 
@@ -87,6 +88,7 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                 anel = comparador.preferir([anel] + [c for c in (outro, fiel, pequeno) if c and len(c) >= 3])
                 if detalhe_mm:
                     anel = comparador.detalhar(anel, centrados, detalhe_mm * mm)
+                    anel = repor_degraus(anel, centrados, validos, comparador, mm)
                 anel = comparador.arredondar(anel, centrados)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
