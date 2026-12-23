@@ -111,6 +111,15 @@ def test_omap_ida_e_volta(tmp_path):
         omap.escrever(modelo, destino, [], 254, 10000)
 
 
+def test_coordenadas_locais_com_o_nome_atual(tmp_path):
+    modelo = tmp_path / "modelo.omap"
+    modelo.write_text(MODELO.replace('<georeferencing scale="4000"/>',
+                                     '<georeferencing scale="4000"><projected_crs id="Local coordinates"/></georeferencing>'))
+    omap.escrever(modelo, tmp_path / "s.omap", [("401", "area", [[(0, 0), (90, 0), (90, 90)]])], PPP, 4000)
+    texto = (tmp_path / "s.omap").read_text(encoding="utf-8")
+    assert 'projected_crs id="Local"' in texto and "Local coordinates" not in texto
+
+
 def test_ocd_recusa_outros_ficheiros(tmp_path):
     f = tmp_path / "x.ocd"
     f.write_bytes(struct.pack("<HBBH", 0x0CAD, 0, 0, 9) + bytes(60))

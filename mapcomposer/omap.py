@@ -36,6 +36,10 @@ def escrever(modelo, destino, objetos, ppp, escala):
     geo = raiz.find(_n("georeferencing"))
     if geo is None or geo.get("scale") != str(escala):
         raise ValueError(f"O conjunto de símbolos não está na escala 1:{escala}.")
+    # O modelo identifica as coordenadas locais com um nome antigo, que alguns programas recusam.
+    projecao = geo.find(_n("projected_crs"))
+    if projecao is not None and projecao.get("id") == "Local coordinates":
+        projecao.set("id", "Local")
     _acertar_cores(raiz)
     usados = {codigo for codigo, _, _ in objetos}
     for codigo in AUXILIARES:
