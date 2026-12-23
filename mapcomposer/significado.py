@@ -378,8 +378,8 @@ def _muro(linha, vistos, escuro, mm):
     else:
         codigo = "513.1"
     cortes = ()
-    if not vistos and len(posicoes(linha.total / mm, *ESPACOS[codigo])) > 1:
-        codigo = MURO_LISO  # comprido e sem nenhum ponto: não se inventam pontos
+    if not vistos and posicoes(linha.total / mm, *ESPACOS[codigo]):
+        codigo = MURO_LISO  # não se inventam pontos que a imagem não mostra
     if vistos:
         # O muro pode começar por baixo de outro traço preto: experimenta-se prolongá-lo.
         (u, antes), (v, depois) = _sob_o_preto(linha, -1, escuro, mm), _sob_o_preto(linha, 1, escuro, mm)

@@ -80,3 +80,9 @@ def test_dividir_e_inverter_uma_curva_nao_a_altera():
     assert abs(sum(p.total for p in partes) - linha.total) < 0.5
     assert max(abs(linha.pe(x)[1]) for p in partes for x in p.pontos) < 0.7
     assert inverter(inverter(curva)) == curva
+
+
+def test_linha_media_sem_pontos_nao_os_ganha():
+    img = tela()
+    traco(img, [(60, 200), (300, 200)], "preto", 0.21 * MM)
+    assert codigos(reconhecer(reduzir(img), PPP)) == ["501.5", "513.7"]
