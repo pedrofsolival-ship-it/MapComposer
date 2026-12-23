@@ -129,3 +129,25 @@ def test_fila_de_pontos_redondos_nao_sao_blocos():
         disco(img, 100 + 0.37 * k, 60 + 18.3 * k, 0.24, "preto")
     r = codigos(reconhecer(reduzir(img), PPP))
     assert r.count("204.9") == 8 and "208.1" not in r and "208.2" not in r
+
+
+def test_muro_com_riscos_perpendiculares_e_uma_escarpa():
+    img = tela()
+    traco(img, [(20, 200), (356, 200)], "preto", 9.7)
+    for k in range(24):
+        x = 20 + (0.18 + 0.75 * k) * MM * 0.98
+        traco(img, [(x, 200), (x, 200 + 0.75 * MM)], "preto", 3.5)
+    r = reconhecer(reduzir(img), PPP)
+    escarpas = [a[0] for c, _, a in r if c == "201"]
+    assert len(escarpas) == 1 and "515" not in codigos(r) and "501.1" not in codigos(r)
+    # Os riscos do símbolo ficam à direita do sentido da linha: aqui, para baixo.
+    assert escarpas[0][-1][0] > escarpas[0][0][0]
+
+
+def test_dois_riscos_nao_fazem_uma_escarpa():
+    img = tela()
+    traco(img, [(20, 200), (380, 200)], "preto", 7.8)
+    for x in (100, 115):
+        traco(img, [(x, 200), (x, 214)], "preto", 3.5)
+    r = codigos(reconhecer(reduzir(img), PPP))
+    assert "201" not in r and "515" in r

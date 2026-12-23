@@ -18,7 +18,8 @@ from .omap import MEIO_PONTO_DE_MURO, MURO_LISO, PONTO_DE_MURO
 TRACO = 32  # marca de ponto de traço no formato OMAP
 # Distância da ponta ao primeiro símbolo, distância entre símbolos (mm) e se há sempre pelo menos um.
 ESPACOS = {"513.1": (1.875, 3.75, False), "513.2": (0.85, 1.9, True),
-           "516": (1.875, 3.75, True), "518": (2.325, 3.75, False)}
+           "516": (1.875, 3.75, True), "518": (2.325, 3.75, False),
+           "201": (0.18, 0.75, False), "202.1": (0.18, 0.75, False)}
 PAR = 0.9  # distância entre os dois riscos de um par do 518, em mm
 
 
@@ -38,7 +39,7 @@ def posicoes(comprimento, fim, passo, sempre):
 def dar_significado(objetos, rgb, mm):
     """Troca traços, pontos e riscos soltos pelos símbolos da norma."""
     escuro = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
-    objetos = _margens_de_agua(objetos, rgb, mm)
+    objetos = _margens_de_agua(_escarpas(objetos, mm), rgb, mm)
     return _muros_transponiveis(_vedacoes(objetos, mm), escuro, mm)
 
 
@@ -390,7 +391,7 @@ def _muro(linha, vistos, escuro, mm):
     else:
         codigo = "513.1"
     cortes = ()
-    if not vistos and posicoes(linha.total / mm, *ESPACOS[codigo]):
+    if not vistos:
         codigo = MURO_LISO  # não se inventam pontos que a imagem não mostra
     if vistos:
         # O muro pode começar por baixo de outro traço preto: experimenta-se prolongá-lo.
@@ -409,6 +410,110 @@ def _muro(linha, vistos, escuro, mm):
             return MURO_LISO, "linha", [linha.linha]
         linha = inteira
     return codigo, "linha", [_com_divisoes(linha, [c * mm for c in cortes])]
+
+
+# Escarpas
+
+def _riscos_perpendiculares(linha, riscos, mm):
+    """Riscos que saem da linha a direito: [(posição na linha, lado, índice)]."""
+    achados = []
+    for k, p, q in riscos:
+        (_, a), (_, b) = linha.pe(p), linha.pe(q)
+        if abs(a) > abs(b):
+            p, q, a, b = q, p, b, a
+        if abs(a) > 0.45 * mm or not 0.55 * mm < abs(b) < 0.95 * mm:
+            continue
+        s, _ = linha.pe(p)
+        x, u = linha.em(s)
+        d = q - p
+        ao_longo = d @ u
+        if abs(ao_longo) < 0.27 * np.linalg.norm(d):
+            achados.append(((p - x) @ u + s, 1 if b > 0 else -1, k))
+    return sorted(achados)
+
+
+def _filas(achados, passo):
+    """Riscos seguidos do mesmo lado, com a distância da norma ou os do meio tapados; pelo menos três."""
+    filas = []
+    for lado in (1, -1):
+        atual = []
+        for s, l, k in achados:
+            if l != lado:
+                continue
+            saltos = (s - atual[-1][0]) / passo if atual else 0
+            if atual and saltos < 0.4:  # o mesmo risco partido em dois
+                continue
+            # A última distância antes de uma quina pode ser outra.
+            if atual and not (0.7 < saltos < 1.3 or saltos < 4.3 and abs(saltos - round(saltos)) < 0.22):
+                filas.append((lado, atual))
+                atual = []
+            atual.append((s, k))
+        filas.append((lado, atual))
+    return sorted((f for f in filas if len(f[1]) >= 3), key=lambda f: f[1][0][0])
+
+
+def _escarpas(objetos, mm):
+    """Traços com riscos perpendiculares de um lado: 201 se forem grossos, 202.1 se forem médios."""
+    riscos = list(_riscos(objetos, mm))
+    if len(riscos) < 3:
+        return objetos
+    meios = np.array([(p + q) / 2 for _, p, q in riscos])
+    retirar, novos = set(), []
+    for k, (codigo, _, aneis) in enumerate(objetos):
+        if codigo not in ("515", MURO_LISO):
+            continue
+        linha = _Linha(aneis[0])
+        if linha.total < 1.6 * mm:
+            continue
+        baixo, alto = linha.pontos.min(axis=0) - mm, linha.pontos.max(axis=0) + mm
+        perto = np.nonzero(((meios > baixo) & (meios < alto)).all(axis=1))[0]
+        filas = _filas(_riscos_perpendiculares(linha, [riscos[i] for i in perto if riscos[i][0] != k], mm), 0.75 * mm)
+        fim = 0.0
+        partes = []
+        for lado, fila in filas:
+            a, b = fila[0][0] - 0.18 * mm, fila[-1][0] + 0.18 * mm
+            a = fim if a - fim < 1.0 * mm else a
+            b = linha.total if linha.total - b < 1.0 * mm else b
+            if b - a < 1.6 * mm:
+                continue
+            partes.append((a, b, lado, fila))
+            fim = b
+        if not partes:
+            continue
+        retirar.add(k)
+        fim = 0.0
+        for a, b, lado, fila in partes:
+            if a - fim > 0.3 * mm:
+                novos.append((codigo, "linha", [linha.fatia(fim, a)]))
+            parte = _Linha(linha.fatia(a, b))
+            vistos = [s - a for s, _ in fila]
+            if lado < 0:  # os riscos ficam à direita do sentido da linha
+                parte = _Linha(inverter(parte.linha))
+                vistos = [parte.total - s for s in vistos][::-1]
+            novo = "201" if codigo == "515" else "202.1"
+            novos.append((novo, "linha", [_com_divisoes(parte, _divisoes_nas_quinas(novo, parte, vistos, mm))]))
+            retirar.update(i for _, i in fila)
+            fim = b
+        if linha.total - fim > 0.3 * mm:
+            novos.append((codigo, "linha", [linha.fatia(fim, linha.total)]))
+    return [o for k, o in enumerate(objetos) if k not in retirar] + novos
+
+
+def _divisoes_nas_quinas(codigo, linha, vistos, mm):
+    """As quinas em que a contagem dos riscos recomeça, se com isso ficarem mais perto dos que se veem."""
+    def desvio(cortes):
+        limites = [0, *cortes, linha.total]
+        previstos = np.array([a + p * mm for a, b in zip(limites, limites[1:])
+                              for p in posicoes((b - a) / mm, *ESPACOS[codigo])])
+        return np.mean([np.abs(previstos - v).min() for v in vistos]) if len(previstos) else np.inf
+    cortes = []
+    melhor = desvio(cortes)
+    for c in linha.cantos():
+        if 0.4 * mm < c < linha.total - 0.4 * mm:
+            d = desvio(sorted([*cortes, c]))
+            if d < melhor - 0.02 * mm:
+                cortes, melhor = sorted([*cortes, c]), d
+    return cortes
 
 
 # Vedações
