@@ -83,7 +83,8 @@ def preferir(candidatos, contorno, escuridao, ignorar, mm, largura_mm, fechado):
 
     def erro(linha):
         # Uma quina escondida por outro símbolo não conta no erro, mas não se pode cortar.
-        if _afastamento(np.array(achatar(linha), float), contorno, fechado) > 0.25 * mm:
+        ida, volta = _afastamento(np.array(achatar(linha), float), contorno, fechado)
+        if volta > 0.25 * mm or ida > 0.5 * mm:  # os píxeis comem as pontas agudas: mais folga
             return 1e9
         tela = np.zeros((pista.shape[0] * 4, pista.shape[1] * 4), np.uint8)
         p = np.array(achatar(linha), float)
@@ -102,11 +103,11 @@ def preferir(candidatos, contorno, escuridao, ignorar, mm, largura_mm, fechado):
     erros = [erro(c) * (1 + 0.02 * max(lados(c) - simples, 0)) for c in candidatos]
     # O primeiro só cede a uma melhoria clara.
     melhor = int(np.argmin(erros))
-    return candidatos[melhor if erros[melhor] < 0.9 * erros[0] else 0]
+    return candidatos[melhor if erros[melhor] < 0.96 * erros[0] else 0]
 
 
 def _afastamento(linha, contorno, fechado):
-    """Maior distância entre uma linha e os pontos densos do contorno, nos dois sentidos."""
+    """Maior distância da linha aos pontos densos do contorno, e destes à linha."""
     if fechado:
         linha = np.vstack([linha, linha[:1]])
     vetores = np.diff(linha, axis=0)
@@ -117,7 +118,7 @@ def _afastamento(linha, contorno, fechado):
         t = np.clip((d * vetores).sum(2) / tamanhos, 0, 1)
         pior = max(pior, float(((d - t[..., None] * vetores) ** 2).sum(2).min(1).max()))
     ida = max(float(((contorno - p) ** 2).sum(1).min()) for p in linha)
-    return max(pior, ida) ** 0.5
+    return ida ** 0.5, pior ** 0.5
 
 
 def _coberto(pontos, fundo, mm):

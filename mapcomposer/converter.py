@@ -8,12 +8,14 @@ import numpy as np
 
 from . import omap
 from .areas import extrair_areas
-from .cores import INDICE, classificar, procurar_tinta, retirar_sobrepostos
+from .cores import INDICE, classificar, preencher, procurar_tinta, retirar_sobrepostos
+from .formas import achatar
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos
 from .superficies import dividir, extrair_superficies
-from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte, extrair_roxas,
+from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
+                     extrair_pontos_de_muro, extrair_roxas,
                      mascara_de_linhas)
 
 
@@ -54,7 +56,15 @@ def reconhecer(rgb, ppp):
     sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
     muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
 
-    superficies = extrair_superficies(dividir(com_coberturas, mm), mm, tinta=tinta)
+    coberturas = [_encostar(p, edificios, 0.17 * mm) for p in coberturas]
+    mapa = dividir(com_coberturas, mm)
+    # O que nenhum edifício, cobertura ou terreno aberto chegou a tapar fica com a cor do lado.
+    tapado = _cheios(edificios + coberturas + abertos, mapa.shape)
+    vazio = np.isin(mapa, [INDICE[n] for n in ("edificio", "cobertura", "terreno_aberto")])
+    if not vazio.all():
+        vizinho = preencher(mapa, vazio)
+        mapa = np.where(vazio & ~tapado, vizinho, mapa)
+    superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [("401", "area", p) for p in abertos]
     objetos += [("522", "area", p) for p in coberturas]
@@ -70,7 +80,12 @@ def reconhecer(rgb, ppp):
                             ([(a, True) for p in coberturas for a in p], 0.10),
                             ([(l, False) for l in muros], 0.40)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
-    objetos += [(s, tipo, [l]) for s, tipo, l in extrair_bordos(rgb, desenhado | sob_pontos, mm)]
+    bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm)
+    objetos += [(s, tipo, [l]) for s, tipo, l in bordos]
+    redondos = [l[0][:2] for _, tipo, l in bordos if tipo == "ponto"]
+    objetos += [(omap.PONTO_DE_MURO, "ponto", [[(x, y, 0)]])
+                for x, y in extrair_pontos_de_muro(rgb, desenhado | sob_pontos, mm)
+                if all(np.hypot(x - a, y - b) > 0.4 * mm for a, b in redondos)]
     curvas, declives = extrair_curvas_de_nivel(rgb, mm)
     objetos += [(s, "linha", [l]) for s, l in curvas]
     objetos += [("101.1", "ponto", [[p]]) for p in declives]
@@ -80,6 +95,76 @@ def reconhecer(rgb, ppp):
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _encostar(aneis, vizinhos, alcance):
+    """Um lado comum a duas áreas é uma só linha: os vértices passam para a do vizinho."""
+    lados = []
+    for poligono in vizinhos:
+        for anel in poligono:
+            p = np.array(achatar(anel), float)
+            lados.append(np.hstack([p, np.roll(p, -1, axis=0)]))
+    if not lados:
+        return aneis
+    lados = np.vstack(lados)
+    a, v = lados[:, :2], lados[:, 2:] - lados[:, :2]
+    tamanhos = np.maximum((v ** 2).sum(1), 1e-9)
+
+    def lado_comum(p, q):
+        """A reta do vizinho que passa por cima do lado p-q, ou a do próprio lado."""
+        p, q = np.array(p[:2], float), np.array(q[:2], float)
+        n = np.linalg.norm(q - p)
+        u = (q - p) / max(n, 1e-9)
+        if n > 3 * alcance:
+            comprido = np.sqrt(tamanhos)
+            paralelo = np.abs(v[:, 0] * u[1] - v[:, 1] * u[0]) / comprido < 0.08
+            normal = np.array([-u[1], u[0]])
+            s0, s1 = (a - p) @ u, (a + v - p) @ u
+            comum = np.minimum(np.maximum(s0, s1), n) - np.maximum(np.minimum(s0, s1), 0)
+            # Distância entre as duas retas a meio do troço comum.
+            meio = (np.minimum(np.maximum(s0, s1), n) + np.maximum(np.minimum(s0, s1), 0)) / 2
+            t = np.divide(meio - s0, s1 - s0, out=np.zeros(len(a)), where=np.abs(s1 - s0) > 1e-9)
+            longe = np.abs((a + t[:, None] * v - p) @ normal)
+            serve = paralelo & (longe < alcance) & (comum > 0.5 * n)
+            if serve.any():
+                k = int(np.argmax(np.where(serve, comum, -1)))
+                w = v[k] / comprido[k]
+                return a[k], w if w @ u > 0 else -w
+        return p, u
+
+    def novo(p):
+        x = np.array(p[:2], float)
+        d = np.linalg.norm(a - x, axis=1)
+        if d.min() < alcance:
+            return (*a[d.argmin()], *p[2:])
+        t = np.clip(((x - a) * v).sum(1) / tamanhos, 0, 1)
+        pe = a + t[:, None] * v
+        d = np.linalg.norm(pe - x, axis=1)
+        return (*pe[d.argmin()], *p[2:]) if d.min() < alcance else p
+
+    saida = []
+    for anel in aneis:
+        controlo = {k for i, p in enumerate(anel) if len(p) > 2 and p[2] for k in (i, i + 1, i + 2, (i + 3) % len(anel))}
+        if not controlo and len(anel) > 2:
+            retas = [lado_comum(p, q) for p, q in zip(anel, anel[1:] + anel[:1])]
+            ajustado = []
+            for i, p in enumerate(anel):
+                (c, u), (d, w) = retas[i - 1], retas[i]
+                det = u[0] * w[1] - u[1] * w[0]
+                x = c + u * ((d - c)[0] * w[1] - (d - c)[1] * w[0]) / det if abs(det) > 0.15 else np.array(p[:2])
+                ajustado.append((*x, *p[2:]) if np.linalg.norm(x - p[:2]) < 2 * alcance else p)
+            anel = ajustado
+        saida.append([p if i in controlo else novo(p) for i, p in enumerate(anel)])
+    return saida
+
+
+def _cheios(poligonos, forma):
+    tela = np.zeros(forma, np.uint8)
+    for aneis in poligonos:
+        local = np.zeros(forma, np.uint8)
+        cv2.fillPoly(local, [np.round(np.array(achatar(a)) * 16).astype(np.int32) for a in aneis], 1, shift=4)
+        tela |= local
+    return tela > 0
 
 
 def _limpar_sob_pontos(base, pontos, mm):
@@ -96,7 +181,7 @@ def _limpar_sob_pontos(base, pontos, mm):
             base[tela > 0] = cor
 
 
-def _passar_a_margem(aneis, forma, folga=1.1, avanco=8):
+def _passar_a_margem(aneis, forma, folga=2.6, avanco=8):
     """As áreas cortadas pela margem da imagem continuam para fora, para não ganharem lá contorno."""
     def saida(p, q):
         """Para onde sai o lado p-q, se estiver em cima de uma margem."""

@@ -27,7 +27,9 @@ def _sem_pequenos(mascara, minimo):
 def _caminhos(mascara):
     """Linhas do eixo de uma máscara, com a meia-largura em cada píxel."""
     raio = distance_transform_edt(np.pad(mascara, 1))[1:-1, 1:-1]
-    return juntar(tracar(skeletonize(mascara)), raio), raio
+    # Junto à margem da imagem o esqueleto encurva: prolonga-se a máscara para fora dela.
+    esqueleto = skeletonize(np.pad(mascara, 12, mode="edge"))[12:-12, 12:-12]
+    return juntar(tracar(esqueleto), raio), raio
 
 
 def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25):
@@ -85,6 +87,34 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25):
     for linha, _, saliencias in medias:
         linhas += _muro_passavel(linha, saliencias, mm)
     return linhas
+
+
+def extrair_pontos_de_muro(rgb, desenhado, mm):
+    """Pontos redondos dos muros transponíveis: [(x, y)]."""
+    escuro = (rgb.max(axis=2) < 110).astype(np.uint8)
+    lado = int(round(0.44 * mm)) | 1
+    redondos = cv2.morphologyEx(escuro, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
+    escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
+    pontos = []
+    cheio = np.pi * (0.3 * mm) ** 2
+    for r in regionprops(label(redondos, connectivity=2)):
+        if not 0.6 * cheio < r.area < 1.35 * cheio or r.eccentricity > 0.6 or r.solidity < 0.9:
+            continue
+        cy, cx = r.centroid
+        m = int(0.6 * mm)
+        y0, x0 = int(cy) - m, int(cx) - m
+        if min(y0, x0) < 0 or y0 + 2 * m >= rgb.shape[0] or x0 + 2 * m >= rgb.shape[1]:
+            continue
+        yy, xx = np.mgrid[y0:y0 + 2 * m, x0:x0 + 2 * m]
+        d = np.hypot(yy - cy, xx - cx)
+        janela = escuridao[y0:y0 + 2 * m, x0:x0 + 2 * m]
+        # Cheio por dentro e, em volta, só as linhas que por ele passam.
+        if janela[d < 0.25 * mm].mean() < 0.95 or janela[(d > 0.36 * mm) & (d < 0.46 * mm)].mean() > 0.6:
+            continue
+        if desenhado[y0:y0 + 2 * m, x0:x0 + 2 * m][d < 0.3 * mm].mean() > 0.75:
+            continue
+        pontos.append((cx, cy))
+    return pontos
 
 
 def _coto(caminho, resto, raio, mm):
@@ -442,6 +472,22 @@ def mascara_de_linhas(linhas, forma, largura):
     return tela > 0
 
 
+def _circulo(contorno, erro_max=0.05):
+    """Se o contorno for um círculo, devolve-o em quatro curvas de Bézier."""
+    centro = (contorno.max(0) + contorno.min(0)) / 2
+    d = np.linalg.norm(contorno - centro, axis=1)
+    r = d.mean()
+    if np.abs(d - r).max() > max(erro_max * r, 0.6):
+        return None
+    k, saida = 0.5523 * r, []
+    for u in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+        u = np.array(u, float)
+        v = np.array([-u[1], u[0]])
+        p = centro + r * u
+        saida += [(*p, CURVA), (*(p + k * v), 0), (*(centro + r * v + k * u), 0)]
+    return saida
+
+
 def _para_dentro(contorno, d):
     """Contorno de find_contours recuado d píxeis para o lado de valores altos."""
     volta = np.vstack([contorno[-3:], contorno, contorno[:3]])
@@ -472,11 +518,16 @@ def extrair_roxas(rgb, base, mm):
         if r.area < 0.15 * mm * mm:
             continue
         y0, x0, y1, x1 = r.bbox
-        forma = np.pad(quanto, 1)[y0:y1 + 2, x0:x1 + 2]
+        so_esta = cv2.dilate(np.pad(r.image, 1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        forma = np.where(so_esta, np.pad(quanto, 1)[y0:y1 + 2, x0:x1 + 2], 0)
         aneis = []
         for c in find_contours(forma, nivel):
             c = _para_dentro(c[:-1, ::-1], 0.05 * mm) + (x0 - 1, y0 - 1)
             if len(c) < mm:
+                continue
+            circulo = _circulo(c)
+            if circulo:
+                aneis.append(circulo)
                 continue
             pontos = np.vstack([c, c[:1]])
             yx = np.clip(np.round(pontos[:, ::-1]).astype(int), 0, np.array(rgb.shape[:2]) - 1)
