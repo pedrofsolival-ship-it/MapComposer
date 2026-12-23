@@ -1,0 +1,126 @@
+"""Prepara imagens de outras origens: cores de outra exportação, contornos avivados e baixa resolução."""
+
+from collections import Counter
+
+import cv2
+import numpy as np
+from scipy.ndimage import distance_transform_edt
+
+from .cores import PALETA
+
+PPP_DE_TRABALHO = 495  # resolução para que as medidas do reconhecimento foram afinadas
+# Cores que só aparecem em traços finos ou sobrepostas a outras: medidas noutras exportações.
+VARIANTES = {(54, 134, 0): "verde", (68, 169, 76): "verde", (198, 113, 43): "castanho", (0, 159, 214): "azul"}
+
+
+def preparar(rgb, ppp, recorte=None):
+    """Imagem pronta a reconhecer: (imagem, ppp, cores sem correspondência).
+
+    As imagens que já têm as cores e a resolução de trabalho ficam como estão. O recorte faz-se
+    depois de acertar as cores, que se medem na imagem inteira.
+    """
+    estranha, sem_par = precisa_de_adaptacao(rgb), []
+    if estranha:
+        rgb, sem_par = adaptar_cores(rgb)
+    if recorte:
+        x, y, largura, altura = recorte
+        rgb = rgb[y:y + altura, x:x + largura]
+        if not rgb.size:
+            raise ValueError("O recorte fica fora da imagem.")
+    rgb, novo = ampliar(rgb, ppp)
+    if novo != ppp:
+        rgb = reforcar_tracos(rgb, novo / 25.4)
+    return rgb, novo, sem_par
+
+
+def cores_lisas(rgb, minimo=30):
+    """Cores das zonas uniformes, da mais para a menos frequente: [(cor, píxeis)], e a máscara dessas zonas."""
+    q = np.ones((3, 3), np.uint8)
+    lisa = (cv2.dilate(rgb, q).astype(np.int16) - cv2.erode(rgb, q)).max(axis=2) <= 2
+    contagem = Counter(map(tuple, rgb[lisa].tolist()))
+    achadas = []
+    for cor, n in contagem.most_common():
+        if n < minimo:
+            break
+        if all(np.abs(np.subtract(cor, c)).max() > 6 for c, _ in achadas):
+            achadas.append((cor, n))
+    return achadas, lisa
+
+
+def corresponder(cores, limite=36):
+    """Correspondência das cores da imagem com a paleta: {cor: nome}. Cada nome serve uma só cor lisa."""
+    pares = sorted((float(np.linalg.norm(np.subtract(c, p))), c, nome) for c, _ in cores for nome, p in PALETA.items())
+    saida = {}
+    for d, cor, nome in pares:
+        if d <= limite and cor not in saida and nome not in saida.values():
+            saida[cor] = nome
+    return saida
+
+
+def precisa_de_adaptacao(rgb):
+    """Verdadeiro se alguma cor frequente da imagem se afastar da paleta conhecida."""
+    cores, _ = cores_lisas(rgb)
+    total = sum(n for _, n in cores)
+    return any(n > 0.005 * total and min(np.abs(np.subtract(c, p)).max() for p in PALETA.values()) > 6
+               for c, n in cores)
+
+
+def adaptar_cores(rgb):
+    """Devolve a imagem com as cores da paleta e a lista das cores sem correspondência."""
+    cores, lisa = cores_lisas(rgb)
+    pares = corresponder(cores)
+    sem_par = [(c, n) for c, n in cores if c not in pares and not any(
+        np.abs(np.subtract(c, v)).max() < 20 for v in VARIANTES)]
+    rgb = _retirar_halos(rgb, lisa)
+    ancoras = {**{c: PALETA[n] for c, n in pares.items()}, **{c: PALETA[n] for c, n in VARIANTES.items()}}
+    de = np.array(list(ancoras), float)
+    mudanca = np.array(list(ancoras.values()), float) - de
+    unicas, inverso = np.unique(rgb.reshape(-1, 3), axis=0, return_inverse=True)
+    distancias = ((unicas[:, None].astype(float) - de) ** 2).sum(2)
+    pesos = 1 / (distancias + 0.5) ** 2
+    novas = unicas + (pesos[:, :, None] * mudanca).sum(1) / pesos.sum(1)[:, None]
+    # O avivamento altera os traços coloridos, que não têm zonas lisas: ficam com a cor certa.
+    for nome in set(VARIANTES.values()):
+        novas[np.abs(novas - np.array(PALETA[nome])).max(axis=1) < 42] = PALETA[nome]
+    return np.clip(np.round(novas), 0, 255).astype(np.uint8)[inverso.reshape(-1)].reshape(rgb.shape), sem_par
+
+
+def _retirar_halos(rgb, lisa, maximo=48):
+    """O avivamento deixa uma orla mais clara junto aos traços: volta à cor da zona lisa ao lado."""
+    d, (y, x) = distance_transform_edt(~lisa, return_indices=True)
+    vizinha = rgb[y, x].astype(np.int16)
+    excesso = rgb.astype(np.int16) - vizinha
+    halo = (d < 5) & (excesso.min(axis=2) >= -1) & (excesso.max(axis=2) <= maximo) & (excesso.max(axis=2) > 0)
+    return np.where(halo[:, :, None], vizinha, rgb).astype(np.uint8)
+
+
+def ampliar(rgb, ppp):
+    """Leva as imagens de menor resolução para a de trabalho: (imagem, ppp)."""
+    if ppp > 0.85 * PPP_DE_TRABALHO:
+        return rgb, ppp
+    k = PPP_DE_TRABALHO / ppp
+    tamanho = tuple(int(round(v * k)) for v in rgb.shape[1::-1])
+    maior = cv2.resize(rgb, tamanho, interpolation=cv2.INTER_CUBIC)
+    # A interpolação cúbica também passa dos limites: fica entre o mínimo e o máximo dos vizinhos.
+    q = np.ones((3, 3), np.uint8)
+    baixo = cv2.resize(cv2.erode(rgb, q), tamanho, interpolation=cv2.INTER_NEAREST)
+    alto = cv2.resize(cv2.dilate(rgb, q), tamanho, interpolation=cv2.INTER_NEAREST)
+    return np.clip(maior, baixo, alto), ppp * k
+
+
+def reforcar_tracos(rgb, mm):
+    """Os traços com cerca de um píxel saem acinzentados: devolve-se-lhes o preto no eixo."""
+    _, lisa = cores_lisas(rgb)
+    y, x = distance_transform_edt(~lisa, return_distances=False, return_indices=True)
+    fundo = np.maximum(rgb[y, x].astype(np.float32), 1)
+    cor = rgb.astype(np.float32)
+    # Mistura do fundo com preto: as três componentes descem na mesma proporção.
+    brilho = (cor * fundo).sum(axis=2) / (fundo ** 2).sum(axis=2)
+    mistura = np.abs(cor - brilho[:, :, None] * fundo).max(axis=2) < 22
+    escuro = np.where(mistura & ~lisa & (fundo.max(axis=2) > 100), np.clip(1 - brilho, 0, 1), 0).astype(np.float32)
+    escuro[(rgb.max(axis=2) < 60)] = 1
+    lado = max(3, int(round(0.13 * mm)) | 1)
+    maximo = cv2.dilate(escuro, np.ones((lado, lado), np.uint8))
+    fraco = (escuro > 0) & (maximo > 0.45) & (maximo < 0.98)
+    novo = np.where(fraco, np.minimum(escuro / np.maximum(maximo, 0.01), 1), escuro)
+    return np.where(fraco[:, :, None], fundo * (1 - novo[:, :, None]), cor).round().astype(np.uint8)

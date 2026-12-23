@@ -378,6 +378,8 @@ def _muro(linha, vistos, escuro, mm):
     else:
         codigo = "513.1"
     cortes = ()
+    if not vistos and len(posicoes(linha.total / mm, *ESPACOS[codigo])) > 1:
+        codigo = MURO_LISO  # comprido e sem nenhum ponto: não se inventam pontos
     if vistos:
         # O muro pode começar por baixo de outro traço preto: experimenta-se prolongá-lo.
         (u, antes), (v, depois) = _sob_o_preto(linha, -1, escuro, mm), _sob_o_preto(linha, 1, escuro, mm)
@@ -452,6 +454,8 @@ def _vedacoes(objetos, mm):
         fim = 0.0
         for a, b, lado, novo, usados, vistos in sorted(partes):
             a = max(a, fim)
+            if b - a < 0.5 * mm:
+                continue
             if a - fim > 0.3 * mm:
                 novos.append((codigo, "linha", [linha.fatia(fim, a)]))
             # Na quina onde a linha se divide, o bico fica cheio se uma das partes o passar.

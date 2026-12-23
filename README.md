@@ -39,6 +39,7 @@ python -m mapcomposer.converter mapa.png mapa.omap --simbolos "ISSprOM 2019_4000
 
 - `--simbolos`: conjunto de símbolos incluído na instalação do OpenOrienteering Mapper (pasta `symbol sets/4000`).
 - `--ppp`: resolução da imagem, em pontos por polegada. Dela dependem as dimensões do mapa.
+- As imagens com menos de cerca de 420 ppp são ampliadas, e as cores de outras exportações são levadas para as conhecidas. As que não têm correspondência aparecem num aviso.
 - `--recorte X Y LARGURA ALTURA`: converte apenas uma parte da imagem.
 
 Para obter um ficheiro OCAD, abrir o `.omap` no OpenOrienteering Mapper e gravar como "OCAD version 12".
@@ -55,7 +56,7 @@ python -m mapcomposer.avaliar mapa.omap original.ocd --ppp 500 --desvio X Y --re
 
 ## Limitações conhecidas
 
-- As cores estão definidas para uma exportação do OCAD; outras paletas ainda não são reconhecidas.
+- Só foram testadas duas exportações. As tramas de pontos e de riscas (por exemplo, terreno aberto com árvores dispersas) ainda não são reconhecidas.
 - Traços pretos grossos de outros símbolos podem ser tomados por muros.
 - Alguns arcos curtos ainda ficam com lados retos, e degraus pequenos dos muros podem ficar alisados.
 - O que está tapado por outros símbolos só é reconstituído sob linhas finas e árvores.

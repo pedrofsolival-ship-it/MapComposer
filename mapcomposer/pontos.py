@@ -45,21 +45,23 @@ def _desenhar(partes, mm, lado, centro, angulo):
             u = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / n
             w = np.abs((x - x1) * (y2 - y1) - (y - y1) * (x2 - x1)) / n
             m |= (u >= 0) & (u <= n) & (w <= largura / 2)
-    return m.reshape(lado, fino, lado, fino).mean((1, 3)) > 0.5
+    return m.reshape(lado, fino, lado, fino).mean((1, 3))
 
 
-def extrair_pontos(rgb, mm, minimo=0.72):
+def extrair_pontos(rgb, mm, minimo=0.64):
     """Devolve [(símbolo, x, y, ângulo)] e a máscara dos píxeis ocupados."""
     encontrados, ocupado = [], np.zeros(rgb.shape[:2], bool)
     for cor, modelos in MODELOS.items():
-        mascara = np.abs(rgb.astype(np.int16) - np.array(PALETA[cor])).max(2) < 100
+        longe = np.abs(rgb.astype(np.int16) - np.array(PALETA[cor])).max(2)
+        mascara = longe < 115
+        tinta = np.clip(1.25 - longe / 145, 0, 1).astype(np.float32)  # 0,5 a meio de um bordo
         # Os pontos soltos dentro de um aro fazem parte do símbolo.
         juntos = cv2.dilate(mascara.astype(np.uint8), np.ones((3, 3), np.uint8))
         for r in regionprops(label(juntos, connectivity=2)):
             y0, x0, y1, x1 = r.bbox
             if not 0.8 * mm < min(y1 - y0, x1 - x0) <= max(y1 - y0, x1 - x0) < 2 * mm:
                 continue
-            melhor = _melhor(mascara, r, modelos, mm)
+            melhor = _melhor(tinta, r, modelos, mm)
             if melhor[0] < minimo:
                 continue
             _, nome, x, y, angulo = melhor
@@ -68,17 +70,60 @@ def extrair_pontos(rgb, mm, minimo=0.72):
             tela = np.zeros(mascara.shape, np.uint8)
             cv2.circle(tela, (int(round(x)), int(round(y))), raio, 1, -1)
             ocupado |= (tela > 0) & (juntos > 0)
+        if cor == "preto":
+            _procurar_encostados(np.where(ocupado, 0, tinta).astype(np.float32), modelos, mm, encontrados, ocupado)
     return encontrados, ocupado
 
 
-def _melhor(mascara, regiao, modelos, mm):
+def _procurar_encostados(tinta, modelos, mm, encontrados, ocupado):
+    """Símbolos que tocam noutros traços, pelo preto que têm e pelo claro à volta (altera as listas recebidas)."""
+    lado = int(round(1.3 * mm)) | 1
+    meio = lado // 2
+    if min(tinta.shape) <= lado:
+        return
+    candidatos = []
+    yy, xx = np.mgrid[:lado, :lado] - meio
+    disco = np.hypot(xx, yy) <= 0.6 * mm
+    for nome, angulos in (("530", (0,)), ("531", range(0, 90, 10))):
+        for a in angulos:
+            modelo = _desenhar(modelos[nome], mm, lado, (meio, meio), np.radians(a)).astype(np.float32)
+            fora = (disco & (cv2.dilate(modelo, np.ones((3, 3))) < 0.2)).astype(np.float32)
+            dentro = np.where(modelo > 0.6, modelo, 0)
+            cheio, claro = (cv2.filter2D(tinta, -1, m / m.sum(), borderType=cv2.BORDER_REPLICATE) for m in (dentro, fora))
+            if nome == "531":  # os quatro braços têm de lá estar, até às pontas
+                giro = np.mod(np.arctan2(yy, xx) - a, 2 * np.pi)
+                for k in range(4):
+                    ponta = np.where((giro // (np.pi / 2) == k) & (np.hypot(xx, yy) > 0.4 * mm), dentro, 0)
+                    cheio = np.minimum(cheio, cv2.filter2D(tinta, -1, ponta / ponta.sum()))
+            if nome == "530":  # o interior do aro tem de estar vazio
+                buraco = (np.hypot(xx, yy) < 0.18 * mm).astype(np.float32)
+                claro = np.maximum(claro, cv2.filter2D(tinta, -1, buraco / buraco.sum()))
+                giro = np.mod(np.arctan2(yy, xx), 2 * np.pi)
+                for k in range(12):  # e o aro inteiro, o que exclui os vãos das escadas
+                    arco = np.where(giro // (np.pi / 6) == k, dentro, 0)
+                    cheio = np.minimum(cheio, cv2.filter2D(tinta, -1, arco / arco.sum()) + 0.12)
+            notas = cheio - claro
+            topo = (cheio > (0.62 if nome == "530" else 0.68)) & (claro < 0.15) & (notas == cv2.dilate(notas, np.ones((5, 5), np.uint8)))
+            candidatos += [(float(notas[y, x]), nome, x, y, np.radians(a)) for y, x in zip(*np.nonzero(topo))
+                           if meio <= y < tinta.shape[0] - meio and meio <= x < tinta.shape[1] - meio]
+    for _, nome, x, y, a in sorted(candidatos, reverse=True):
+        if any(np.hypot(x - p, y - q) < 0.8 * mm for _, p, q, _ in encontrados):
+            continue
+        encontrados.append((nome, float(x), float(y), a))
+        janela = (slice(y - meio, y + meio + 1), slice(x - meio, x + meio + 1))
+        desenho = cv2.dilate((_desenhar(modelos[nome], mm, lado, (meio, meio), a) > 0.2).astype(np.uint8),
+                             np.ones((3, 3), np.uint8))
+        ocupado[janela] |= desenho > 0
+
+
+def _melhor(tinta, regiao, modelos, mm):
     y0, x0, y1, x1 = regiao.bbox
     lado = int(2.4 * mm)
     cy, cx = (y0 + y1 - 1) / 2, (x0 + x1 - 1) / 2
     oy, ox = int(round(cy - lado / 2)), int(round(cx - lado / 2))
-    proprio = np.zeros(mascara.shape, bool)
+    proprio = np.zeros(tinta.shape, bool)
     proprio[y0:y1, x0:x1] = regiao.image
-    alto = np.pad(mascara & proprio, lado)
+    alto = np.pad(tinta * proprio, lado)
     janela = alto[oy + lado:oy + 2 * lado, ox + lado:ox + 2 * lado]
     melhor = (0, None, 0, 0, 0)
     for nome, partes in modelos.items():
@@ -87,7 +132,7 @@ def _melhor(mascara, regiao, modelos, mm):
 
         def nota(x, y, a):
             m = _desenhar(partes, mm, lado, (x - ox, y - oy), np.radians(a))
-            return (m & janela).sum() / max((m | janela).sum(), 1)
+            return np.minimum(m, janela).sum() / max(np.maximum(m, janela).sum(), 1)
         for a in angulos:
             for desvio in ((0, 0),) if nome != "313" else ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0)):
                 x, y = cx + desvio[0], cy + desvio[1]

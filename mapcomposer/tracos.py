@@ -400,7 +400,7 @@ def extrair_linhas_norte(rgb, mm, ignorar=None):
     return [[(x, y0 - 1.5, 0), (x, y1 + 1.5, 0)] for x, y0, y1 in linhas], agua
 
 
-def extrair_arvores(classes, mm):
+def extrair_arvores(classes, mm, rgb=None):
     """Árvores pelo ponto branco no meio do verde: [(símbolo, x, y)]."""
     verde = classes == INDICE["verde"]
     arvores = []
@@ -417,6 +417,23 @@ def extrair_arvores(classes, mm):
             continue
         cy, cx = r.centroid
         arvores.append(("417" if r.area > 0.15 * mm * mm else "418", cx, cy))
+    if rgb is None:
+        return arvores
+    # Em imagens de baixa resolução o centro tem poucos píxeis e não chega a branco.
+    claro = (rgb[:, :, 0] > 95) & (rgb[:, :, 2] > 95)
+    t = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    for r in regionprops(label(claro, connectivity=1)):
+        if not 3 <= r.area < 0.15 * mm * mm:
+            continue
+        cy, cx = r.centroid
+        if any(np.hypot(x - cx, y - cy) < 0.4 * mm for _, x, y in arvores):
+            continue
+        y = np.round(cy + 0.25 * mm * np.sin(t)).astype(int)
+        x = np.round(cx + 0.25 * mm * np.cos(t)).astype(int)
+        if min(y.min(), x.min()) < 0 or y.max() >= verde.shape[0] or x.max() >= verde.shape[1]:
+            continue
+        if verde[y, x].mean() > 0.8:
+            arvores.append(("418", cx, cy))
     return arvores
 
 

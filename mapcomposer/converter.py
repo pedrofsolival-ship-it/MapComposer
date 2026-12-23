@@ -15,6 +15,7 @@ from .formas import achatar
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos, extrair_triangulos
+from .preparar import preparar
 from .significado import dar_significado
 from .superficies import dividir, extrair_superficies
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
@@ -110,7 +111,7 @@ def reconhecer(rgb, ppp):
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos)
     objetos += [("601.5", "linha", [l]) for l in norte]
     objetos += [("306", "linha", [l]) for l in agua]
-    objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm)]
+    objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm, rgb)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
@@ -262,8 +263,11 @@ def main():
     a.add_argument("--escala", type=int, default=4000)
     a.add_argument("--recorte", type=int, nargs=4, metavar=("X", "Y", "LARGURA", "ALTURA"))
     o = a.parse_args()
-    objetos = reconhecer(abrir_imagem(o.imagem, o.recorte), o.ppp)
-    omap.escrever(o.simbolos, o.destino, objetos, o.ppp, o.escala)
+    rgb, ppp, sem_par = preparar(abrir_imagem(o.imagem), o.ppp, o.recorte)
+    for cor, n in sem_par:
+        print(f"Aviso: cor {cor} sem símbolo correspondente ({n} píxeis).")
+    objetos = reconhecer(rgb, ppp)
+    omap.escrever(o.simbolos, o.destino, objetos, ppp, o.escala)
     for codigo, n in sorted(Counter(c for c, _, _ in objetos).items()):
         print(f"{codigo}: {n}")
 
