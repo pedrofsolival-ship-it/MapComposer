@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_nome">Visualizador OCD</string>
+    <string name="abrir">Abrir</string>
+    <string name="abrir_mapa">Abrir mapa</string>
+    <string name="boas_vindas">Escolha um ficheiro .ocd guardado no telemóvel para ver o mapa.</string>
+    <string name="mapa">Mapa</string>
+    <string name="escala">Escala 1:%1$d</string>
+    <string name="a_abrir">A abrir o mapa…</string>
+    <string name="aproximar">Aproximar</string>
+    <string name="afastar">Afastar</string>
+    <string name="ver_tudo">Ver o mapa inteiro</string>
+    <string name="sem_seletor">Este dispositivo não tem uma aplicação para escolher ficheiros.</string>
+    <string name="erro_nao_e_ocd">Este ficheiro não é um mapa OCAD (.ocd).</string>
+    <string name="erro_versao">O mapa está na versão %1$d do formato OCAD. São suportadas as versões 9 a 12 e 2018 ou posteriores.</string>
+    <string name="erro_danificado">O ficheiro está danificado ou incompleto.</string>
+    <string name="erro_vazio">O ficheiro não tem nada para mostrar.</string>
+    <string name="erro_leitura">Não foi possível ler o ficheiro. Volte a escolhê-lo.</string>
+    <string name="erro_memoria">O mapa é demasiado grande para a memória deste dispositivo.</string>
+    <string name="mapas_de_fundo">As imagens de fundo deste mapa não estão no ficheiro e não são mostradas.</string>
+    <plurals name="omitidos">
+        <item quantity="one">%d elemento do mapa não pôde ser mostrado.</item>
+        <item quantity="other">%d elementos do mapa não puderam ser mostrados.</item>
+    </plurals>
+</resources>
