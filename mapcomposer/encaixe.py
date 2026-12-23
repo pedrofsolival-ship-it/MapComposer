@@ -165,8 +165,10 @@ def procurar_vegetacao(rgb, mm):
     centro, visto = s.media(branco, _reduzir(r < 0.18))
     # Com o centro branco todo à vista, basta ver uma parte menor do aro.
     certo = (centro > 0.85) & (visto > 0.7)
+    # Entre as duas linhas de um passeio, vê-se só metade do aro, mas o que se vê está todo certo.
+    entre_linhas = (centro > 0.95) & (visto > 0.9) & (maus == 0) & (aro > 0.42) & (s.nota > 0.7)
     s.filtrar((visto > 0.15) & (centro > 0.55) & np.where(certo, (aro > 0.6) & (s.nota > 0.66) | (s.nota > 0.8),
-                                                          (aro > 0.45) & (maus == 0) & (s.nota > 0.72)))
+                                                          (aro > 0.45) & (maus == 0) & (s.nota > 0.72)) | entre_linhas)
     s.limpos(verde, _setores_do_aro(x, y, 0.60, 0.70, 8), 0.5, 3)
     nota = s.mapa()
     achados += [("417", *_centro(nota, a, b), 0.0) for _, a, b in _picos(nota, 0.66, 0.6 * mm)]
