@@ -61,7 +61,17 @@ def absorver_orlas(classes):
     junto = cv2.dilate(linhas, np.ones((9, 9), np.uint8)) > 0
     finas |= junto & claras & (cv2.morphologyEx(claras.astype(np.uint8), cv2.MORPH_OPEN, np.ones((6, 6), np.uint8)) == 0)
     edificio = cv2.morphologyEx((classes == INDICE["edificio"]).astype(np.uint8), cv2.MORPH_OPEN, quadrado)
-    return np.where(finas & (cv2.dilate(edificio, np.ones((5, 5), np.uint8)) > 0), INDICE["edificio"], classes).astype(np.uint8)
+    # Só é orla se tocar no edifício; com um traço preto pelo meio é uma cobertura estreita.
+    etiquetas = label(finas, connectivity=2)
+    toca = np.unique(etiquetas[finas & (cv2.dilate(edificio, quadrado) > 0)])
+    orla = finas & np.isin(etiquetas, toca[toca > 0])
+    saida = np.where(orla, INDICE["edificio"], classes)
+    # Uma faixa branca estreita junto a um edifício é uma cobertura que o avivamento clareou, e não floresta.
+    branco = (classes == INDICE["branco"]).astype(np.uint8)
+    estreita = (branco > 0) & (cv2.dilate(cv2.morphologyEx(branco, cv2.MORPH_OPEN, np.ones((6, 6), np.uint8)), quadrado) == 0)
+    verde = np.isin(classes, [INDICE[n] for n in ("verde", "verde_60", "verde_30")]).astype(np.uint8)
+    branca = estreita & ~orla & (cv2.dilate(edificio, np.ones((9, 9), np.uint8)) > 0) & (cv2.dilate(verde, np.ones((9, 9), np.uint8)) == 0)
+    return np.where(branca, INDICE["cobertura"], saida).astype(np.uint8)
 
 
 def preencher(classes, mascara):

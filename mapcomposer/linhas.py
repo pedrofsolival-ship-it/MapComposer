@@ -41,6 +41,9 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
         comprimento = np.linalg.norm(np.diff(pontos, axis=0), axis=1).sum()
         if comprimento < comprimento_min_mm * mm:
             continue
+        # Um ponto de muro é mais largo do que um muro e quase tão comprido como largo.
+        if comprimento < 1.3 * mm and max(raio[int(y), int(x)] for y, x in caminho) > 0.26 * mm:
+            continue
         linha = regularizar(pontos, mm, fechado=False, tinta=tinta)
         linha = encostar_quinas(linha, traco, fundo, mm)
         if rgb is not None and len(pontos) > 12:

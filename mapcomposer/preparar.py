@@ -126,6 +126,8 @@ def _limpar_recantos(rgb, lisa, cores, maximo=3000):
         amostra = pixeis[meio] if meio.sum() >= 3 else pixeis
         brilho = amostra.sum(axis=1)
         tipica = np.median(amostra[brilho <= np.percentile(brilho, 50)], axis=0)
+        if tipica.min() > 215:  # numa faixa cinzenta clara, o avivamento chega ao branco
+            tipica = np.minimum(tipica, np.array(PALETA["cobertura"], float))
         d = np.abs(cores - tipica).max(axis=1)
         if d.min() > 16:
             continue
@@ -192,10 +194,15 @@ def reforcar_tracos(rgb, mm):
     lado = max(3, int(round(0.13 * mm)) | 1)
     maximo = cv2.dilate(escuro, np.ones((lado, lado), np.uint8))
     fraco = (escuro > 0) & (maximo > 0.45) & (maximo < 0.98)
-    novo = np.where(fraco, np.minimum(escuro / np.maximum(maximo, 0.01), 1), escuro)
+    # Um traço repartido por dois píxeis fica com a espessura de um: apaga-se o que se afasta do eixo.
+    suave = cv2.GaussianBlur(escuro, (0, 0), 1.2)
+    eixo = suave / np.maximum(cv2.dilate(suave, np.ones((5, 5), np.uint8)), 1e-3)
+    fino = np.clip((eixo - 0.6) / 0.3, 0, 1)
+    novo = np.where(fraco, np.minimum(escuro / np.maximum(maximo, 0.01), 1) * fino, escuro)
     saida = np.where(fraco[:, :, None], fundo * (1 - novo[:, :, None]), cor).round().astype(np.uint8)
-    # Numa faixa amarela estreita entre dois traços, o avivamento altera a cor mas não o tom.
+    # Numa faixa amarela ou verde-azeitona estreita entre dois traços, o avivamento altera a cor mas não o tom.
     r, g, b = (saida[:, :, i].astype(np.float32) for i in range(3))
     saida[(r > 200) & (g > 0.72 * r) & (g < 0.9 * r) & (b < 105) & ~lisa] = PALETA["terreno_aberto"]
+    saida[(r > 150) & (g > 0.92 * r) & (g < r) & (b < 0.45 * r) & ~lisa] = PALETA["area_interdita"]
     saida[(saida.max(axis=2) < 75) & ~lisa & ~acastanhado] = 0
     return saida

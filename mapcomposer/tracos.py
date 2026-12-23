@@ -43,11 +43,18 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
     escuro = rgb.max(axis=2) < 90
     if sob_arvores is not None:
         escuro &= ~(sob_arvores & (rgb[:, :, 0].astype(int) - rgb[:, :, 2] > 18))
+    if fina_mm > 0.16:
+        # Em baixa resolução, um traço oblíquo tem píxeis a meio-tom: juntam-se os que tocam nos escuros.
+        colorido = _parecido(rgb, "castanho", 70) | _parecido(rgb, "verde", 70) | _parecido(rgb, "azul", 90)
+        fraco = (rgb.max(axis=2) < 150) & ~colorido & (distance_transform_edt(~desenhado) > 3)
+        if sob_arvores is not None:
+            fraco &= ~sob_arvores
+        escuro |= fraco & (cv2.dilate(escuro.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2) > 0)
     resto = _sem_pequenos(escuro & ~desenhado, 0.2 * mm)
     caminhos, raio = _caminhos(resto)
     junto = distance_transform_edt(~desenhado) < 2.6  # orla dos traços já representados
     verde = cv2.dilate(_parecido(rgb, "verde", 70).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | _parecido(rgb, "castanho", 50)
+    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | _parecido(rgb, "castanho", 80) | (rgb.max(axis=2) < 130)
     caminhos = _continuar(caminhos, cv2.dilate(tapado.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, mm)
     tinta = tinta_no_ponto(rgb, PALETA["preto"])
     escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
@@ -201,7 +208,8 @@ def _saliencias(pontos, esquerda, direita, mm):
         if not larga[a] or not 0.25 * mm < b - a < 1.1 * mm:
             continue
         e, d = esquerda[a:b].max() / mm, direita[a:b].max() / mm
-        if max(e, d) < 0.22:
+        # O ponto alarga o muro: um traço largo por igual, ou mal centrado, não tem saliências.
+        if max(e, d) < 0.22 or (esquerda + direita)[a:b].max() < 0.31 * mm:
             continue
         achadas.append((pontos[a] + pontos[b - 1]) / 2)
     return achadas

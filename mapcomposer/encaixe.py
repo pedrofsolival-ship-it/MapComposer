@@ -173,12 +173,18 @@ def procurar_vegetacao(rgb, mm):
     achados += [("419", *_centro(nota, p, q), 0.0) for _, p, q in _picos(nota, 0.75, 0.6 * mm)]
     # 418: disco verde com um ponto branco, que em baixa resolução quase não se vê.
     s = _Sitios(perto > 0.1, livre, meio)
-    s.pintados(verde, _setores_do_aro(x, y, 0.16, 0.34, 8), 0.4, 0.55)
-    s.limpos(verde, _setores_do_aro(x, y, 0.50, 0.58, 8), 0.45, 2, 3)
+    aro, _ = s.pintados(verde, _setores_do_aro(x, y, 0.16, 0.34, 8), 0.2, 0.55)
     cheio, visto = s.media(verde, _reduzir(r < 0.07))
     # O ponto do meio é uma mistura de verde e branco, nunca a cor do terreno.
     frio = ((rgb[:, :, 2].astype(np.float32) - rgb[:, :, 0]) > -20).astype(np.float32)
-    s.filtrar((visto >= 0.3) & (cheio < 0.93) & (cheio < s.nota - 0.08) & (s.media(frio, _reduzir(r < 0.07))[0] > 0.6))
+    frio = s.media(frio, _reduzir(r < 0.07))[0]
+    normal = (aro >= 0.4) & (visto >= 0.3) & (cheio < 0.93) & (cheio < s.nota - 0.08) & (frio > 0.6) \
+        & ((visto > 0.6) | (cheio < 0.5))
+    # Com o ponto branco à vista basta uma parte do disco; com o disco à vista, o ponto pode estar tapado.
+    com_ponto = (visto > 0.7) & (cheio < 0.3) & (frio > 0.9) & (s.nota > 0.9)
+    sem_ponto = (visto < 0.1) & (aro >= 0.6) & (s.nota > 0.86)
+    s.filtrar(normal | com_ponto | sem_ponto)
+    s.limpos(verde, _setores_do_aro(x, y, 0.50, 0.58, 8), 0.45, 2, 3)
     nota = s.mapa()
     for _, p, q in _picos(nota, 0.75, 0.45 * mm):
         if all(np.hypot(p - u, q - v) > (0.75 if c != "418" else 0.4) * mm for c, u, v, _ in achados):

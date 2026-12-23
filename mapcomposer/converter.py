@@ -52,7 +52,8 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     classes = absorver_orlas(classificar(rgb))
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
     discos = _discos(arvores, classes.shape, mm)
-    base = retirar_sobrepostos(classes, mm, _discos(tapadas, classes.shape, mm))
+    # Em baixa resolução, a orla das árvores inteiras também se confunde com uma área verde.
+    base = retirar_sobrepostos(classes, mm, discos if (ppp_de_origem or ppp) < 400 else _discos(tapadas, classes.shape, mm))
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
     pontos, sob_pontos = extrair_pontos(rgb, mm)
@@ -87,10 +88,17 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
         mapa = np.where(vazio & ~tapado, vizinho, mapa)
     amarelas, faixa = extrair_faixas(classes, discos, mm, "terreno_aberto", _cheios(abertos, mapa.shape))
     mapa = np.where(faixa, INDICE["terreno_aberto"], mapa).astype(np.uint8)
+    # As coberturas e as áreas interditas estreitas perdem-se na divisão por superfícies.
+    estreitas, _ = extrair_faixas(classes, discos, mm, "cobertura", _cheios(coberturas + edificios, mapa.shape),
+                                   compridas=False)
+    remendos += [("522.3", "area", p) for p in estreitas]
+    _, faixa = extrair_faixas(classes, discos, mm, "area_interdita", mapa == INDICE["area_interdita"],
+                              compridas=False)
+    mapa = np.where(faixa, INDICE["area_interdita"], mapa).astype(np.uint8)
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [(s, "area", p) for s, p in tramas]
-    objetos += [("410", "area", p) for p in extrair_faixas(classes, discos, mm)[0]]
+    objetos += [("410", "area", p) for p in extrair_faixas(classes, discos, mm, compridas=False)[0]]
     objetos += remendos
     objetos += [("401", "area", p) for p in abertos + amarelas]
     objetos += [("522", "area", p) for p in coberturas]

@@ -52,12 +52,12 @@ def extrair_superficies(mapa, mm, sobreposicao_mm=0.15, tolerancia_mm=0.045, tin
     return objetos[::-1]
 
 
-def _poligonos(mascara, mm, tolerancia_mm, tinta):
+def _poligonos(mascara, mm, tolerancia_mm, tinta, minimo_mm2=0.1):
     etiquetas = label(mascara, connectivity=1)
     poligonos = []
     for i, janela in enumerate(find_objects(etiquetas), 1):
         forma = etiquetas[janela] == i
-        if forma.sum() < 0.1 * mm * mm:
+        if forma.sum() < minimo_mm2 * mm * mm:
             continue
         forma = np.pad(forma, 1)
         cheia = binary_fill_holes(forma)
@@ -76,18 +76,22 @@ def _poligonos(mascara, mm, tolerancia_mm, tinta):
     return poligonos
 
 
-def extrair_faixas(classes, discos, mm, nome="verde", representado=None):
+def extrair_faixas(classes, discos, mm, nome="verde", representado=None, compridas=True):
     """Faixas estreitas e compridas de uma cor (sebes, canteiros), que não são árvores nem estão já representadas.
 
-    Devolve (polígonos, máscara).
+    compridas: só aceita as que têm pelo menos o triplo da largura. Devolve (polígonos, máscara).
     """
-    verde = (classes == INDICE[nome]) & ~discos
+    nomes = (nome, "cinzento_35") if nome == "cobertura" else (nome,)
+    verde = np.isin(classes, [INDICE[n] for n in nomes]) & ~discos
+    # As cinzentas e as interditas encostam-se aos edifícios e podem ser muito pequenas.
+    minimo_mm2 = 0.05 if nome in ("cobertura", "area_interdita") else 0.12
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.5 * mm) | 1,) * 2)
     largas = cv2.dilate(cv2.morphologyEx(verde.astype(np.uint8), cv2.MORPH_OPEN, disco), np.ones((5, 5), np.uint8)) > 0
     etiquetas = label(verde & ~largas, connectivity=2)
     mascara = np.zeros(classes.shape, bool)
     for r in regionprops(etiquetas):
-        if r.area > max(0.12 * mm * mm, 1.7 * r.axis_major_length) and r.axis_major_length > max(0.9 * mm, 3 * r.axis_minor_length):
+        if r.area > max(minimo_mm2 * mm * mm, 1.7 * r.axis_major_length) and (
+                not compridas or r.axis_major_length > max(0.9 * mm, 3 * r.axis_minor_length)):
             esta = etiquetas == r.label
             if representado is None or representado[esta].mean() < 0.6:
                 mascara[esta] = True
@@ -95,4 +99,4 @@ def extrair_faixas(classes, discos, mm, nome="verde", representado=None):
     escuro = classes == INDICE["preto"]
     alargada = cv2.dilate(mascara.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     mascara |= alargada & escuro
-    return (_poligonos(mascara, mm, 0.045, None) if mascara.any() else []), mascara
+    return (_poligonos(mascara, mm, 0.045, None, 0.05) if mascara.any() else []), mascara
