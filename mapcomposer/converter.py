@@ -14,14 +14,14 @@ from .encaixe import procurar_vegetacao
 from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
 from .formas import achatar
 from .linhas import extrair_muros
-from .pilares import completar_coberturas, extrair_pilares
+from .pilares import coberturas_pequenas, completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos, extrair_triangulos
 from .preparar import preparar
 from .significado import dar_significado
 from .superficies import dividir, extrair_faixas, extrair_superficies
 from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_elevacoes, extrair_linhas_norte,
-                     extrair_pontos_de_muro, extrair_roxas, extrair_sebes,
+                     extrair_pontos_de_muro, extrair_roxas, extrair_sebes, fechar_vaos,
                      mascara_de_linhas)
 
 
@@ -77,6 +77,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
 
     coberturas = [_encostar(p, edificios, 0.17 * mm) for p in coberturas]
+    coberturas += [[a] for a in coberturas_pequenas(classes, _cheios(coberturas, classes.shape), mm)]
     mapa = dividir(com_coberturas, mm)
     # O que nenhum edifício, cobertura ou terreno aberto chegou a tapar fica com a cor do lado.
     tapado = _cheios(edificios + coberturas + abertos, mapa.shape)
@@ -128,6 +129,9 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
                             ([(l, False) for l in muros], 0.40),
                             ([(t, False) for e in escadas for t in tracos_da_escada(e, mm)], 0.10)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
+    vaos = fechar_vaos(rgb, edificios + coberturas, desenhado, mm)
+    objetos += [("501.1", "linha", [l]) for l in vaos]
+    desenhado = desenhado | mascara_de_linhas([(l, False) for l in vaos], classes.shape, 0.18 * mm)
     bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm,
                             fina_mm=0.155 if (ppp_de_origem or ppp) > 400 else 0.18, sob_arvores=discos)
     objetos += [(s, tipo, [l]) for s, tipo, l in bordos]

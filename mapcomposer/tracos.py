@@ -116,6 +116,35 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
     return linhas
 
 
+def fechar_vaos(rgb, poligonos, desenhado, mm, alcance_mm=(0.3, 0.9)):
+    """Traços curtos entre as quinas de dois edifícios, que os contornos deles deixam por desenhar.
+
+    poligonos: listas de anéis; desenhado: máscara dos traços já representados.
+    """
+    quinas = [p[:2] for aneis in poligonos for a in aneis for i, p in enumerate(a)
+              if not any(len(a[i - k]) > 2 and int(a[i - k][2]) & 1 for k in (1, 2))]
+    if len(quinas) < 2:
+        return []
+    quinas = np.array(quinas, float)
+    escuro = rgb.max(axis=2) < 110
+    limites = np.array(escuro.shape[::-1]) - 1
+    candidatos = []
+    for i, j in cKDTree(quinas).query_pairs(alcance_mm[1] * mm):
+        n = np.linalg.norm(quinas[j] - quinas[i])
+        if n < alcance_mm[0] * mm:
+            continue
+        x, y = np.round(np.clip(quinas[i] + (quinas[j] - quinas[i]) * np.linspace(0, 1, int(2 * n))[:, None], 0, limites)).astype(int).T
+        meio = slice(len(x) // 3, len(x) - len(x) // 3)
+        if escuro[y, x].mean() > 0.9 and desenhado[y[meio], x[meio]].mean() < 0.5:
+            candidatos.append((n, i, j))
+    usadas, linhas = set(), []
+    for _, i, j in sorted(candidatos):
+        if i not in usadas and j not in usadas:
+            usadas |= {i, j}
+            linhas.append([(*quinas[i], 0), (*quinas[j], 0)])
+    return linhas
+
+
 def extrair_pontos_de_muro(rgb, desenhado, mm):
     """Pontos redondos dos muros transponíveis: [(x, y)]."""
     escuro = (rgb.max(axis=2) < 110).astype(np.uint8)
@@ -283,7 +312,7 @@ def _ate_ao_traco(pontos, ocupado, mm, alcance_mm=0.2):
     return np.array(pontos, np.float32)
 
 
-def _continuar(caminhos, tapado, mm, a_vista_mm=0.16, tapado_mm=1.0, angulo_max=25):
+def _continuar(caminhos, tapado, mm, a_vista_mm=0.24, tapado_mm=1.0, angulo_max=25):
     """Une linhas interrompidas por um símbolo que lhes passa por cima ou por um píxel em falta."""
     caminhos = [c for c in caminhos if len(c) > 1]
     pontas = []
@@ -306,7 +335,7 @@ def _continuar(caminhos, tapado, mm, a_vista_mm=0.16, tapado_mm=1.0, angulo_max=
             continue
         desvio = np.degrees(max(np.arccos(np.clip(u @ d / n, -1, 1)), np.arccos(np.clip(-v @ d / n, -1, 1))))
         # Num píxel ou dois, a direção da falha não diz nada: conta a das linhas.
-        if desvio > angulo_max and not (n < 4 and -u @ v > 0.85):
+        if desvio > angulo_max and not (n < max(4, a_vista_mm * mm) and -u @ v > 0.85):
             continue
         # As pontas dos próprios traços não contam como algo que tapa o intervalo.
         margem = min(0.15 * mm / n, 0.4)

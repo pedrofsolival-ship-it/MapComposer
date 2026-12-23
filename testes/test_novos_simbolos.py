@@ -15,6 +15,11 @@ def disco(img, x, y, raio_mm, cor):
     cv2.circle(img, (int(x * FINO), int(y * FINO)), int(raio_mm * MM * FINO), PALETA[cor], -1)
 
 
+def contorno(img, pontos, largura):
+    for a, b in zip(pontos, pontos[1:]):
+        traco(img, [a, b], "preto", largura)
+
+
 def bloco(img, x, y, giro, escala=1.0):
     p = np.array([(0.150, 0.452), (0.150, -0.508), (-0.299, 0.055)]) * MM * escala
     c, s = np.cos(giro), np.sin(giro)
@@ -231,3 +236,28 @@ def test_caminho_tracejado_sobre_terreno_aberto_nao_fica_continuo():
     vistos = codigos(reconhecer(reduzir(img), PPP))
     assert vistos.count("506") == 1
     assert "513.7" not in vistos and "515" not in vistos
+
+
+def test_pequena_cobertura_dividida_pela_fachada_e_um_retangulo():
+    img = tela("pavimento")
+    cv2.rectangle(img, (100 * FINO, 100 * FINO), (260 * FINO, 300 * FINO), PALETA["edificio"], -1)
+    contorno(img, [(100, 100), (260, 100), (260, 300), (100, 300), (100, 100)], 2.7)
+    cv2.rectangle(img, (248 * FINO, 200 * FINO), (260 * FINO, 210 * FINO), PALETA["cobertura"], -1)
+    contorno(img, [(260, 200), (248, 200), (248, 210), (260, 210), (260, 200)], 2.4)
+    traco(img, [(254, 200), (254, 210)], "preto", 2.4)
+    pequenas = [np.array([p[:2] for p in a[0]]) for c, _, a in reconhecer(reduzir(img), PPP) if c == "522"]
+    assert len(pequenas) == 1
+    assert np.abs(pequenas[0].min(0) - (248, 200)).max() < 1.5
+    assert np.abs(pequenas[0].max(0) - (260, 210)).max() < 1.5
+
+
+def test_traco_curto_entre_dois_edificios_fica_desenhado():
+    img = tela("pavimento")
+    for y0, y1 in ((80, 190), (199, 300)):
+        cv2.rectangle(img, (100 * FINO, y0 * FINO), (260 * FINO, y1 * FINO), PALETA["edificio"], -1)
+    cv2.rectangle(img, (100 * FINO, 190 * FINO), (260 * FINO, 199 * FINO), PALETA["area_interdita"], -1)
+    for y0, y1 in ((80, 190), (199, 300)):
+        contorno(img, [(100, y0), (260, y0), (260, y1), (100, y1), (100, y0)], 2.7)
+    traco(img, [(260, 185), (260, 204)], "preto", 2.7)
+    curtos = [np.array([p[:2] for p in a[0]]) for c, t, a in reconhecer(reduzir(img), PPP) if c == "501.1" and t == "linha"]
+    assert any(np.abs(p[:, 0] - 260).max() < 1.5 and abs(np.ptp(p[:, 1]) - 9) < 2 for p in curtos)

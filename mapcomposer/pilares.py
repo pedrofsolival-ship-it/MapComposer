@@ -120,6 +120,40 @@ def completar_coberturas(classes, ocupado, mm):
     return saida
 
 
+def coberturas_pequenas(classes, desenhadas, mm, minimo_mm2=0.05, maximo_mm2=0.3, contorno_min=0.7):
+    """Coberturas de entrada de edifício, de meio milímetro, que a deteção de áreas não apanha.
+
+    A linha da fachada divide-as muitas vezes ao meio. Ajusta-se um retângulo às duas partes
+    e só se aceita se tiver o contorno preto à volta. desenhadas: máscara das já reconhecidas.
+    """
+    clara = np.isin(classes, [INDICE["cobertura"], INDICE["cinzento_35"]]).astype(np.uint8)
+    clara = cv2.morphologyEx(clara, cv2.MORPH_CLOSE, np.ones((max(3, int(0.26 * mm)),) * 2, np.uint8))
+    total, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(clara, connectivity=4)
+    preto = (classes == INDICE["preto"]).astype(np.uint8)
+    aneis, folga = [], int(0.3 * mm)
+    for i in range(1, total):
+        x, y, w, h, area = medidas[i]
+        if not minimo_mm2 * mm * mm < area < maximo_mm2 * mm * mm or min(w, h) < 0.2 * mm:
+            continue
+        x0, y0 = max(x - folga, 0), max(y - folga, 0)
+        janela = np.s_[y0:y + h + folga, x0:x + w + folga]
+        mancha = etiquetas[janela] == i
+        if (desenhadas[janela] & mancha).sum() > 0.3 * area:
+            continue
+        if not (classes[janela] == INDICE["edificio"])[cv2.dilate(mancha.astype(np.uint8), np.ones((9, 9))) > 0].any():
+            continue
+        (cx, cy), (a, b), angulo = cv2.minAreaRect(np.argwhere(mancha)[:, ::-1].astype(np.float32))
+        if area < 0.6 * (a + 1) * (b + 1):
+            continue
+        # O eixo do contorno passa a meia espessura (0,05 mm) da orla da mancha.
+        cantos = cv2.boxPoints(((cx, cy), (a + 1 + 0.1 * mm, b + 1 + 0.1 * mm), angulo))
+        volta = np.zeros(mancha.shape, np.uint8)
+        cv2.polylines(volta, [np.round(cantos).astype(np.int32)], True, 1, 1)
+        if preto[janela][volta > 0].mean() >= contorno_min:
+            aneis.append([(float(u) + x0, float(v) + y0, 0) for u, v in cantos])
+    return aneis
+
+
 def _ajustar_quadrado(escuro, cx, cy, lado):
     """Posição e rotação do quadrado que melhor cobre o bloco, ou None se não for quadrado."""
     meio, fino = int(lado) + 3, 8
