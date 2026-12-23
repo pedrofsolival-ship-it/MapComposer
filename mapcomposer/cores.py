@@ -97,8 +97,36 @@ def retirar_sobrepostos(classes, mm):
     uniforme = cv2.erode(classes, quadrado) == cv2.dilate(classes, quadrado)
     soltos = cv2.dilate(uniforme.astype(np.uint8), quadrado) == 0
     base = np.where(arvores, preencher(classes, arvores | preto | soltos), classes)
+    _continuar_sob_arvores(base, arvores)
     _refazer_canteiros(base, arvores, mm)
     return _preencher_sem_atravessar(base, finos(SOBREPOSTOS) & ~arvores, preto | (soltos & ~arvores))
+
+
+def _continuar_sob_arvores(base, arvores, voltas=150):
+    """Sob cada árvore, as cores à volta encontram-se em linhas suaves, sem bicos para o centro.
+
+    Resolve-se a equação de Laplace para cada cor, com o que se vê em redor como fronteira;
+    cada píxel fica com a cor de maior peso.
+    """
+    for regiao in regionprops(label(arvores, connectivity=2)):
+        y0, x0, y1, x1 = regiao.bbox
+        janela = (slice(max(y0 - 1, 0), y1 + 1), slice(max(x0 - 1, 0), x1 + 1))
+        sob = np.zeros(base[janela].shape, bool)
+        dy, dx = y0 - janela[0].start, x0 - janela[1].start
+        sob[dy:dy + y1 - y0, dx:dx + x1 - x0] = regiao.image
+        orla = (cv2.dilate(sob.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & ~sob
+        cores = np.unique(base[janela][orla])
+        if len(cores) < 2 or regiao.area > 20000:
+            continue
+        nucleo = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], np.float32) / 4
+        pesos = []
+        for cor in cores:
+            fixo = (base[janela] == cor).astype(np.float32)
+            w = fixo.copy()
+            for _ in range(voltas):
+                w = np.where(sob, cv2.filter2D(w, -1, nucleo, borderType=cv2.BORDER_REPLICATE), fixo)
+            pesos.append(w)
+        base[janela][sob] = cores[np.argmax(pesos, axis=0)[sob]]
 
 
 def _preencher_sem_atravessar(classes, mascara, barreira):

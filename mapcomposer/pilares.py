@@ -110,6 +110,13 @@ def completar_coberturas(classes, ocupado, mm):
     grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
     grosso = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
     saida[fechar(limpa) & (grosso > 0)] = INDICE["cobertura"]
+
+    # Uma linha fina com cobertura dos dois lados (degraus) está em cima dela: não a divide.
+    cobertura = (saida == INDICE["cobertura"]).astype(np.uint8)
+    lado = int(round(0.21 * mm)) | 1
+    unida = cv2.morphologyEx(np.pad(cobertura, lado), cv2.MORPH_CLOSE,
+                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))[lado:-lado, lado:-lado]
+    saida[(unida > 0) & ((saida == INDICE["preto"]) | meios_tons) & (grosso == 0)] = INDICE["cobertura"]
     return saida
 
 

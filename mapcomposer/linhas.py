@@ -6,13 +6,14 @@ from scipy.ndimage import distance_transform_edt
 from skimage.morphology import skeletonize
 
 from .cores import INDICE
-from .ajuste import encostar_quinas, fundo_visivel
+from .ajuste import encostar_quinas, fundo_visivel, preferir
+from .curvas import ajustar_linha, centrar, quinas_vivas, tinta_no_ponto
 from .formas import regularizar
 
 VIZINHOS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
 
-def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta=None):
+def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta=None, rgb=None):
     """Devolve linhas (pontos em píxeis) no eixo dos traços pretos grossos."""
     preto = (classes == INDICE["preto"]).astype(np.uint8)
     lado = max(3, int(round(largura_min_mm * mm)))
@@ -25,6 +26,9 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
     # A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
     traco = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
     fundo = fundo_visivel(classes)
+    if rgb is not None:
+        escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
+        no_bico = tinta_no_ponto(rgb, (0, 0, 0), 0.2 * mm)
     linhas = []
     for caminho in caminhos:
         pontos = np.array(caminho, np.float32)[:, ::-1]
@@ -35,7 +39,13 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
         if comprimento < comprimento_min_mm * mm:
             continue
         linha = regularizar(pontos, mm, fechado=False, tinta=tinta)
-        linhas.append(encostar_quinas(linha, traco, fundo, mm))
+        linha = encostar_quinas(linha, traco, fundo, mm)
+        if rgb is not None and len(pontos) > 12:
+            centrados, _, _, validos = centrar(pontos, rgb, (0, 0, 0))
+            outra = ajustar_linha(centrados, mm, validos, fechado=fechado, tinta=no_bico,
+                                  sugeridos=quinas_vivas(linha, False))
+            linha = preferir([linha, outra], pontos, escuridao, ~fundo & (preto == 0), mm, 0.4, False)
+        linhas.append(linha)
     return linhas
 
 

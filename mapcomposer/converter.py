@@ -13,7 +13,7 @@ from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos
 from .superficies import dividir, extrair_superficies
-from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
+from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte, extrair_roxas,
                      mascara_de_linhas)
 
 
@@ -41,22 +41,25 @@ def reconhecer(rgb, ppp):
     base = retirar_sobrepostos(classes, mm)
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
+    pontos, sob_pontos = extrair_pontos(rgb, mm)
+    _limpar_sob_pontos(base, pontos, mm)
     com_coberturas = completar_coberturas(base, ocupado, mm)
-    coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.25, esquadria=True,
-                               tinta=tinta, largura_mm=0.1, classes_visiveis=classes)
+    coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True,
+                               tinta=tinta, largura_mm=0.1, classes_visiveis=classes, rgb=rgb)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
                             tolerancia_mm=0.1, esquadria=True, tinta=tinta,
-                            classes_visiveis=classes)
+                            classes_visiveis=classes, rgb=rgb)
     edificios = extrair_areas(base, "edificio", mm, esquadria=True,
-                              tinta=tinta, classes_visiveis=classes)
+                              tinta=tinta, classes_visiveis=classes, rgb=rgb)
     sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
-    muros = extrair_muros(sem_pilares, mm, tinta=tinta)
+    muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
 
     superficies = extrair_superficies(dividir(com_coberturas, mm), mm, tinta=tinta)
-    objetos = [(s, "area", p) for s, p in superficies if s != "401"]
+    objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [("401", "area", p) for p in abertos]
     objetos += [("522", "area", p) for p in coberturas]
     objetos += [("521", "area", p) for p in edificios]
+    objetos += [("714", "area", p) for p in extrair_roxas(rgb, base, mm)]
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     objetos += [("515", "linha", [l]) for l in muros]
@@ -67,7 +70,6 @@ def reconhecer(rgb, ppp):
                             ([(a, True) for p in coberturas for a in p], 0.10),
                             ([(l, False) for l in muros], 0.40)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
-    pontos, sob_pontos = extrair_pontos(rgb, mm)
     objetos += [(s, tipo, [l]) for s, tipo, l in extrair_bordos(rgb, desenhado | sob_pontos, mm)]
     curvas, declives = extrair_curvas_de_nivel(rgb, mm)
     objetos += [(s, "linha", [l]) for s, l in curvas]
@@ -77,7 +79,51 @@ def reconhecer(rgb, ppp):
     objetos += [("306", "linha", [l]) for l in agua]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
-    return objetos
+    return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _limpar_sob_pontos(base, pontos, mm):
+    """Por baixo de um símbolo em anel continua a cor que se vê dentro dele."""
+    for simbolo, x, y, _ in pontos:
+        if simbolo not in ("526", "530"):
+            continue
+        t = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+        vistos = base[np.round(y + 0.19 * mm * np.sin(t)).astype(int), np.round(x + 0.19 * mm * np.cos(t)).astype(int)]
+        cor = int(np.bincount(vistos).argmax())
+        if cor != INDICE["preto"]:
+            tela = np.zeros(base.shape, np.uint8)
+            cv2.circle(tela, (int(round(x)), int(round(y))), int(round(0.62 * mm)), 1, -1)
+            base[tela > 0] = cor
+
+
+def _passar_a_margem(aneis, forma, folga=1.1, avanco=8):
+    """As áreas cortadas pela margem da imagem continuam para fora, para não ganharem lá contorno."""
+    def saida(p, q):
+        """Para onde sai o lado p-q, se estiver em cima de uma margem."""
+        for eixo, limite in ((0, forma[1] - 1), (1, forma[0] - 1)):
+            for alvo, sentido in ((0, -1), (limite, 1)):
+                if abs(p[eixo] - alvo) < folga and abs(q[eixo] - alvo) < folga:
+                    return eixo, sentido * avanco
+        return None
+
+    novos = []
+    for anel in aneis:
+        novo, i = [], 0
+        while i < len(anel):
+            passo = 3 if len(anel[i]) > 2 and anel[i][2] else 1
+            p, q = anel[i], anel[(i + passo) % len(anel)]
+            fora = saida(p, q) if np.hypot(p[0] - q[0], p[1] - q[1]) > 1 else None
+            if fora is None:
+                novo += anel[i:i + passo]
+            else:
+                novo.append((p[0], p[1], 0))
+                for r in (p, q):
+                    r = [r[0], r[1], 0]
+                    r[fora[0]] += fora[1]
+                    novo.append(tuple(r))
+            i += passo
+        novos.append(novo)
+    return novos
 
 
 def main():

@@ -109,10 +109,10 @@ def _criar_auxiliar(raiz, codigo):
         raise ValueError(f"Símbolos inexistentes no modelo: {base}")
     novo = copy.deepcopy(origem)
     linha = novo.find(_n("line_symbol"))
-    meio = linha.find(_n("mid_symbol"))
+    meio = linha.find(_n("mid_symbol")) if linha is not None else None
     if codigo == MURO_LISO and meio is not None:
         linha.remove(meio)
-    elif codigo in (PONTO_DE_MURO, MEIO_PONTO_DE_MURO):
+    elif codigo in (PONTO_DE_MURO, MEIO_PONTO_DE_MURO) and meio is not None:
         novo.set("type", "1")
         posicao = list(novo).index(linha)
         novo.remove(linha)

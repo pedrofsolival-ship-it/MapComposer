@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from .cores import INDICE
-from .formas import CURVA
+from .formas import CURVA, achatar
 
 
 def fundo_visivel(classes):
@@ -65,6 +65,59 @@ def encostar_quinas(linha, traco, fundo, mm, largura_mm=0.4, alcance_mm=0.35, fe
             if not por_ver:
                 break
     return linha
+
+
+def preferir(candidatos, contorno, escuridao, ignorar, mm, largura_mm, fechado):
+    """Dos vários ajustes da mesma linha, o que desenhado mais se parece com a imagem.
+
+    contorno: pontos densos de partida. escuridao: 0 a 1 por píxel. ignorar: píxeis que
+    pertencem a outros símbolos.
+    """
+    folga = int(largura_mm * mm) + 4
+    a = np.maximum(np.floor(contorno.min(0)).astype(int) - folga, 0)
+    b = np.minimum(np.ceil(contorno.max(0)).astype(int) + folga + 1, escuridao.shape[::-1])
+    janela = (slice(a[1], b[1]), slice(a[0], b[0]))
+    pista = np.zeros((b[1] - a[1], b[0] - a[0]), np.uint8)
+    cv2.polylines(pista, [np.round(contorno - a).astype(np.int32)], fechado, 1, int(largura_mm * mm + 0.3 * mm))
+    conta = (pista > 0) & ~ignorar[janela]
+
+    def erro(linha):
+        # Uma quina escondida por outro símbolo não conta no erro, mas não se pode cortar.
+        if _afastamento(np.array(achatar(linha), float), contorno, fechado) > 0.25 * mm:
+            return 1e9
+        tela = np.zeros((pista.shape[0] * 4, pista.shape[1] * 4), np.uint8)
+        p = np.array(achatar(linha), float)
+        p = np.vstack([p[-1:], p, p[:2]]) if fechado else np.vstack([p[:1], p, p[-1:]])
+        for q, r, t in zip(p, p[1:], p[2:]):
+            if np.linalg.norm(r - q) < 1e-6 or np.linalg.norm(t - r) < 1e-6:
+                r = r + 1e-3
+            for poligono in _traco_em_bico(q, r, t, largura_mm * mm):
+                cv2.fillPoly(tela, [np.round(((poligono - a + 0.5) * 4 - 0.5) * 16).astype(np.int32)], 255, shift=4)
+        cheio = cv2.resize(tela, pista.shape[::-1], interpolation=cv2.INTER_AREA) / 255
+        return float(np.abs(cheio - escuridao[janela])[conta].sum())
+    def lados(linha):
+        return len(linha) - 2 * sum(bool(p[2] & CURVA) for p in linha)
+    # Um ajuste com mais lados tem de compensar essa complicação.
+    simples = lados(candidatos[0])
+    erros = [erro(c) * (1 + 0.02 * max(lados(c) - simples, 0)) for c in candidatos]
+    # O primeiro só cede a uma melhoria clara.
+    melhor = int(np.argmin(erros))
+    return candidatos[melhor if erros[melhor] < 0.9 * erros[0] else 0]
+
+
+def _afastamento(linha, contorno, fechado):
+    """Maior distância entre uma linha e os pontos densos do contorno, nos dois sentidos."""
+    if fechado:
+        linha = np.vstack([linha, linha[:1]])
+    vetores = np.diff(linha, axis=0)
+    tamanhos = np.maximum((vetores ** 2).sum(1), 1e-9)
+    pior = 0.0
+    for k in range(0, len(contorno), 400):
+        d = contorno[k:k + 400, None] - linha[None, :-1]
+        t = np.clip((d * vetores).sum(2) / tamanhos, 0, 1)
+        pior = max(pior, float(((d - t[..., None] * vetores) ** 2).sum(2).min(1).max()))
+    ida = max(float(((contorno - p) ** 2).sum(1).min()) for p in linha)
+    return max(pior, ida) ** 0.5
 
 
 def _coberto(pontos, fundo, mm):

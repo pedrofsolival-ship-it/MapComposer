@@ -5,15 +5,16 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from skimage.measure import find_contours, label, regionprops
 
-from .ajuste import encostar_quinas, fundo_visivel, retirar_quinas_a_mais
+from .ajuste import encostar_quinas, fundo_visivel, preferir, retirar_quinas_a_mais
 from .cores import INDICE
+from .curvas import ajustar_linha, centrar, quinas_vivas, tinta_no_ponto
 from .formas import area, regularizar, sem_colineares
 
 
 def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                   tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055, tinta=None,
                   largura_mm=0.14,
-                  classes_visiveis=None):
+                  classes_visiveis=None, rgb=None):
     """Devolve polígonos (listas de anéis de `formas`, em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
@@ -47,6 +48,10 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
     fino = preto & ~cv2.dilate(grosso, np.ones((5, 5), np.uint8))
     fundo = fundo_visivel(classes_visiveis if classes_visiveis is not None else classes)
+    if rgb is not None:
+        escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
+        alheio = ~fundo & (classes_visiveis != INDICE["preto"]) | (cv2.dilate(grosso, np.ones((5, 5), np.uint8)) > 0)
+        no_traco = tinta_no_ponto(rgb, (0, 0, 0))
     poligonos = []
     for regiao in regionprops(etiquetas):
         if regiao.area < minimo_mm2 * mm * mm:
@@ -67,6 +72,16 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                                    coberto_min=0.7)
             anel = retirar_quinas_a_mais(anel, fino, fundo, mm, largura_mm)
             anel = sem_colineares(anel, mm, True)
+            if rgb is not None and len(pontos) > 12 and len(anel) >= 3:
+                # Segundo ajuste, pelo eixo do contorno preto: melhor nos cantos redondos.
+                densos = np.vstack([pontos, pontos[:1]])
+                centrados, _, _, validos = centrar(densos, rgb, (0, 0, 0))
+                yx = np.clip(np.round(centrados[:, ::-1]).astype(int), 0, np.array(classes.shape) - 1)
+                validos &= ~alheio[yx[:, 0], yx[:, 1]]
+                outro = ajustar_linha(centrados, mm, validos, fechado=True, tinta=no_traco,
+                                      sugeridos=quinas_vivas(anel, True))[:-1]
+                if len(outro) >= 3:
+                    anel = preferir([anel, outro], pontos, escuridao, alheio, mm, largura_mm, True)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
         if aneis:
