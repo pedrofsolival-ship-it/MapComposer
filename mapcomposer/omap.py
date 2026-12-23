@@ -12,7 +12,9 @@ PILAR_ALONGADO = "522.2"  # não existe na norma: criado a partir do muro (515)
 MURO_LISO, PONTO_DE_MURO, MEIO_PONTO_DE_MURO = "513.7", "513.8", "513.9"  # idem, a partir de 513.1 e 513.2
 TRIANGULO = "512.9"  # idem, a partir do interior dos edifícios (521.3)
 PONTOS_CINZENTOS = "501.30"  # idem, a partir do pavimento com árvores dispersas (501.3)
+PONTO_REDONDO = "204.9"  # idem, a partir da pedra (204), mais pequeno
 AUXILIARES = {
+    PONTO_REDONDO: ("204", "Small round object, meaning to be confirmed", "Ponto preto redondo, de significado por confirmar."),
     PONTOS_CINZENTOS: ("501.3", "Paved area with gray dots", "Pavimento com uma trama de pontos cinzentos."),
     TRIANGULO: ("521.3", "Bridge or tunnel entrance (ISSprOM 2019-2: 512.1)", "Triângulo da entrada de uma ponte ou de um túnel."),
     PILAR_ALONGADO: ("515", "Pillar, elongated", "Pilar alongado sob uma cobertura."),
@@ -129,6 +131,8 @@ def _criar_auxiliar(raiz, codigo):
         novo.remove(linha)
         novo.insert(posicao, meio.find(_n("symbol")).find(_n("point_symbol")))
         novo.find(_n("point_symbol")).set("rotatable", "true")
+    elif codigo == PONTO_REDONDO:
+        novo.find(_n("point_symbol")).set("inner_radius", "240")
     elif codigo == PONTOS_CINZENTOS:
         cinzento = next(c.get("priority") for c in raiz.iter(_n("color")) if c.get("name") == "Black 50%")
         next(novo.iter(_n("point_symbol"))).set("inner_color", cinzento)

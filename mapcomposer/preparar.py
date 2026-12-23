@@ -102,7 +102,7 @@ def adaptar_cores(rgb):
     return np.clip(np.round(novas), 0, 255).astype(np.uint8)[inverso.reshape(-1)].reshape(rgb.shape), sem_par
 
 
-def _limpar_recantos(rgb, lisa, cores, maximo=260):
+def _limpar_recantos(rgb, lisa, cores, maximo=3000):
     """Manchas pequenas cercadas de preto: o avivamento chega-lhes a todo o lado e não têm zona lisa.
 
     A cor certa é a dos seus píxeis mais escuros. Devolve a imagem e a máscara das zonas certas.
@@ -171,9 +171,20 @@ def reforcar_tracos(rgb, mm):
     brilho = (cor * fundo).sum(axis=2) / (fundo ** 2).sum(axis=2)
     mistura = np.abs(cor - brilho[:, :, None] * fundo).max(axis=2) < 22
     escuro = np.where(mistura & ~lisa & (fundo.max(axis=2) > 100), np.clip(1 - brilho, 0, 1), 0).astype(np.float32)
-    escuro[(rgb.max(axis=2) < 60)] = 1
+    # Entre duas cores diferentes, o traço mistura-se com ambas: compara-se com a mais escura delas.
+    claridade = rgb.max(axis=2)
+    vizinha = cv2.erode(np.where(lisa, claridade, 255).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(np.float32)
+    contraste = np.clip(1 - claridade / np.maximum(vizinha, 1), 0, 1)
+    escuro = np.where((contraste > 0.4) & ~lisa, np.maximum(escuro, contraste), escuro)
+    escuro[contraste < 0.08] = 0  # passagem de uma cor clara para outra mais escura
+    # Uma faixa cinzenta estreita também não tem zona lisa, mas não é um traço.
+    cinzento = np.abs(cor - np.array(PALETA["edificio"], np.float32)).max(axis=2) < 16
+    escuro[cinzento & (cv2.blur(cinzento.astype(np.float32), (3, 3)) > 0.5)] = 0
+    escuro[claridade < 60] = 1
     lado = max(3, int(round(0.13 * mm)) | 1)
     maximo = cv2.dilate(escuro, np.ones((lado, lado), np.uint8))
     fraco = (escuro > 0) & (maximo > 0.45) & (maximo < 0.98)
     novo = np.where(fraco, np.minimum(escuro / np.maximum(maximo, 0.01), 1), escuro)
-    return np.where(fraco[:, :, None], fundo * (1 - novo[:, :, None]), cor).round().astype(np.uint8)
+    saida = np.where(fraco[:, :, None], fundo * (1 - novo[:, :, None]), cor).round().astype(np.uint8)
+    saida[(saida.max(axis=2) < 75) & ~lisa] = 0
+    return saida

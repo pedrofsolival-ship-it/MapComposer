@@ -51,6 +51,19 @@ def classificar(rgb):
     return preencher(classes, classes == INDEFINIDO)
 
 
+def absorver_orlas(classes):
+    """Riscas claras com um ou dois píxeis, ao lado de um edifício, são a orla de um traço e não uma cobertura."""
+    claras = np.isin(classes, [INDICE[n] for n in ("branco", "cobertura", "cinzento_35")])
+    quadrado = np.ones((3, 3), np.uint8)
+    finas = claras & (cv2.morphologyEx(claras.astype(np.uint8), cv2.MORPH_OPEN, quadrado) == 0)
+    # Entre um traço preto e uma curva de nível ou uma linha azul, a orla é mais larga.
+    linhas = np.isin(classes, [INDICE[n] for n in SOBREPOSTOS]).astype(np.uint8)
+    junto = cv2.dilate(linhas, np.ones((9, 9), np.uint8)) > 0
+    finas |= junto & claras & (cv2.morphologyEx(claras.astype(np.uint8), cv2.MORPH_OPEN, np.ones((6, 6), np.uint8)) == 0)
+    edificio = cv2.morphologyEx((classes == INDICE["edificio"]).astype(np.uint8), cv2.MORPH_OPEN, quadrado)
+    return np.where(finas & (cv2.dilate(edificio, np.ones((5, 5), np.uint8)) > 0), INDICE["edificio"], classes).astype(np.uint8)
+
+
 def preencher(classes, mascara):
     """Substitui os píxeis da máscara pela classe do píxel exterior mais próximo."""
     if not mascara.any() or mascara.all():

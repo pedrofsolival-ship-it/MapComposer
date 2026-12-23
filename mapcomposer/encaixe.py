@@ -67,17 +67,23 @@ class _Sitios:
     def filtrar(self, ficam):
         self.y, self.x, self.nota = self.y[ficam], self.x[ficam], self.nota[ficam]
 
-    def pintados(self, tinta, setores, minimo_a_vista, minimo_tinta):
-        """Ficam as posições com todos os setores à vista pintados; a nota é a média deles."""
-        soma, vistos = np.zeros((2, len(self.y)), np.float32)
+    def pintados(self, tinta, setores, minimo_a_vista, minimo_tinta, falhas=0):
+        """Ficam as posições com os setores à vista pintados; a nota é a média deles.
+
+        falhas: quantos podem não o estar. Devolve, por posição, (fração à vista, setores falhados).
+        """
+        soma, vistos, maus = np.zeros((3, len(self.y)), np.float32)
         for s in setores:
             m, v = self.media(tinta, s)
             serve = v > 0.35
-            ficam = ~serve | (m >= minimo_tinta)
-            soma, vistos = (soma + serve * m * v)[ficam], (vistos + serve * v)[ficam]
+            maus = maus + (serve & (m < minimo_tinta))
+            ficam = maus <= falhas
+            soma, vistos, maus = (soma + serve * m * v)[ficam], (vistos + serve * v)[ficam], maus[ficam]
             self.filtrar(ficam)
         self.nota = soma / np.maximum(vistos, 1e-3)
-        self.filtrar(vistos >= minimo_a_vista * len(setores))
+        ficam = vistos >= minimo_a_vista * len(setores)
+        self.filtrar(ficam)
+        return vistos[ficam] / len(setores), maus[ficam]
 
     def limpos(self, tinta, setores, limite, maximo, minimo_a_vista=0):
         """Ficam as posições com poucos setores à volta com tinta que não pertence ao símbolo."""
@@ -147,12 +153,15 @@ def procurar_vegetacao(rgb, mm):
     meio, x, y = _janela(0.75, mm)
     r = np.hypot(x, y)
     s = _Sitios((perto > 0.12) & (verde < 0.5), livre, meio)
-    s.pintados(verde, _setores_do_aro(x, y, 0.29, 0.46, 12), 0.45, 0.5)
+    aro, maus = s.pintados(verde, _setores_do_aro(x, y, 0.29, 0.46, 12), 0.28, 0.5, falhas=1)
     centro, visto = s.media(branco, _reduzir(r < 0.18))
-    s.filtrar((visto > 0.15) & (centro > 0.55) & (s.nota > 0.7))
+    # Com o centro branco todo à vista, basta ver uma parte menor do aro.
+    certo = (centro > 0.85) & (visto > 0.7)
+    s.filtrar((visto > 0.15) & (centro > 0.55) & np.where(certo, (aro > 0.6) & (s.nota > 0.66) | (s.nota > 0.8),
+                                                          (aro > 0.45) & (maus == 0) & (s.nota > 0.72)))
     s.limpos(verde, _setores_do_aro(x, y, 0.60, 0.70, 8), 0.5, 3)
     nota = s.mapa()
-    achados += [("417", *_centro(nota, a, b), 0.0) for _, a, b in _picos(nota, 0.72, 0.6 * mm)]
+    achados += [("417", *_centro(nota, a, b), 0.0) for _, a, b in _picos(nota, 0.66, 0.6 * mm)]
     # 419: um x verde com orla branca.
     a = 0.512
     lados = ((1, 1), (-1, 1), (-1, -1), (1, -1))

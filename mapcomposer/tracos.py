@@ -134,7 +134,7 @@ def extrair_pontos_de_muro(rgb, desenhado, mm):
 def _coto(caminho, resto, raio, mm, junto, verde):
     """Ponta curta e grossa de muro, encostada a um traço já desenhado."""
     y, x = caminho[len(caminho) // 2]
-    if max(raio[q] for q in caminho) < 0.14 * mm:
+    if max(raio[q] for q in caminho) < 0.14 * mm or np.median([raio[q] for q in caminho]) < 0.12 * mm:
         return None
     m = int(0.8 * mm)
     y0, x0 = max(y - m, 0), max(x - m, 0)
@@ -148,7 +148,7 @@ def _coto(caminho, resto, raio, mm, junto, verde):
     # O lado com a espessura de um muro atravessa-o; se servirem os dois, conta o mais curto.
     if abs(a - 0.4 * mm) < abs(b - 0.4 * mm):
         a, b, angulo = b, a, angulo + np.pi / 2
-    if not 0.32 * mm < b < 0.52 * mm or len(xx) < 0.75 * a * b:
+    if not 0.32 * mm < b < 0.52 * mm or len(xx) < 0.75 * a * b or len(xx) < 0.3 * mm * a:
         return None
     u = np.array([np.cos(angulo), np.sin(angulo)]) * a / 2
     return [(cx - u[0], cy - u[1], 0), (cx + u[0], cy + u[1], 0)]
@@ -466,15 +466,38 @@ def extrair_linhas_norte(rgb, mm, ignorar=None, sob_arvores=None):
         certos.setdefault(g, []).append((peso, x))
     norte = [(max(certos[g])[1], y0, y1) for g, (_, y0, y1, _) in
              sorted(zip(grupos.tolist(), norte), key=lambda g: (g[0], g[1][1]))]
-    escuro = rgb.max(axis=2) < 110
     linhas = []
     for x, y0, y1 in norte:
-        falha = escuro[int(linhas[-1][2]) + 2:int(y0) - 1, int(round(x))] if linhas else np.zeros(0)
-        if linhas and abs(linhas[-1][0] - x) < 0.1 * mm and (len(falha) < 1.2 * mm or falha.mean() > 0.5):
+        if linhas and linhas[-1][0] == x:
             linhas[-1][1:] = [min(linhas[-1][1], y0), max(linhas[-1][2], y1)]
         else:
             linhas.append([x, y0, y1])
+    linhas = [t for x, y0, y1 in linhas for t in _trocos_do_meridiano(rgb, x, y0, y1, mm)]
+    # O que corre em cima de um meridiano não é água.
+    agua = [l for l in agua if not any(np.mean([abs(p[0] - x) < 0.2 * mm and y0 - 4 < p[1] < y1 + 4 for p in achatar(l)]) > 0.6
+                                       for x, y0, y1 in linhas)]
     return [[(x, y0 - 1.5, 0), (x, y1 + 1.5, 0)] for x, y0, y1 in linhas], agua
+
+
+def _trocos_do_meridiano(rgb, x, y0, y1, mm):
+    """Troços de uma linha de norte em que há azul à vista ou um traço que o tapa: [(x, y0, y1)]."""
+    meia = max(int(round(0.12 * mm)), 1)
+    c = int(round(x))
+    faixa = rgb[:, max(c - meia, 0):c + meia + 1]
+    azul = _parecido(faixa, "azul", 90).any(axis=1)
+    preto = (faixa.max(axis=2) < 110).any(axis=1)
+    tapa = preto | _parecido(faixa, "verde", 60).any(axis=1) | _parecido(faixa, "castanho", 60).any(axis=1)
+    linhas = np.nonzero(azul)[0]
+    if not len(linhas):
+        return [(x, y0, y1)]
+    saida = []
+    for a, b in zip(linhas, linhas):
+        falha = tapa[saida[-1][2] + 1:a] if saida else None
+        if saida and (len(falha) < 0.35 * mm or falha.mean() > (0.5 if len(falha) < 1.2 * mm else 0.85)):
+            saida[-1][2] = b
+        else:
+            saida.append([x, a, b])
+    return [tuple(t) for t in saida if t[2] - t[1] > 0.8 * mm and t[2] > y0 - 6 * mm and t[1] < y1 + 6 * mm]
 
 
 def extrair_arvores(classes, mm, rgb=None):

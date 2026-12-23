@@ -16,6 +16,8 @@ VIZINHOS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)
 def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta=None, rgb=None):
     """Devolve linhas (pontos em píxeis) no eixo dos traços pretos grossos."""
     preto = (classes == INDICE["preto"]).astype(np.uint8)
+    if rgb is not None:  # a classificação junta dois traços vizinhos; os meios-tons separam-nos
+        preto &= rgb.max(axis=2) < 165
     lado = max(3, int(round(largura_min_mm * mm)))
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado))
     grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, disco)

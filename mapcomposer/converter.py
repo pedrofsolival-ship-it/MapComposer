@@ -9,7 +9,7 @@ from skimage.measure import find_contours
 
 from . import omap
 from .areas import extrair_areas
-from .cores import INDICE, classificar, preencher, procurar_tinta, retirar_sobrepostos
+from .cores import INDICE, absorver_orlas, classificar, preencher, procurar_tinta, retirar_sobrepostos
 from .encaixe import procurar_vegetacao
 from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
 from .formas import achatar
@@ -49,7 +49,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     """
     mm = ppp / 25.4
     tramas, rgb = extrair_tramas(rgb, mm)
-    classes = classificar(rgb)
+    classes = absorver_orlas(classificar(rgb))
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
     discos = _discos(arvores, classes.shape, mm)
     base = retirar_sobrepostos(classes, mm, _discos(tapadas, classes.shape, mm))

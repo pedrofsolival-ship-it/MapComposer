@@ -6,6 +6,7 @@ from skimage.measure import label, regionprops
 
 from .cores import PALETA
 from .encaixe import procurar_agua, procurar_cruzes
+from .omap import PONTO_REDONDO
 
 # Desenho de cada símbolo em mm: círculos (raio, cheio) e segmentos (x1, y1, x2, y2, largura).
 _ESTRELA = [(0, -0.6), (0.571, -0.185), (0.353, 0.485), (-0.353, 0.485), (-0.571, -0.185)]
@@ -74,9 +75,33 @@ def extrair_pontos(rgb, mm, minimo=0.64):
         if cor == "preto":
             _juntar([("531", *p) for p in procurar_cruzes(rgb, mm)], modelos, mm, encontrados, ocupado)
             _procurar_encostados(np.where(ocupado, 0, tinta).astype(np.float32), modelos, mm, encontrados, ocupado)
+            encontrados += _pontos_redondos(rgb, mm, ocupado)
         else:
             _juntar([("313", *p) for p in procurar_agua(rgb, mm)], modelos, mm, encontrados, ocupado)
     return encontrados, ocupado
+
+
+def _pontos_redondos(rgb, mm, ocupado):
+    """Pontos pretos pequenos e isolados, que não são quadrados como os pilares (altera a máscara)."""
+    claridade = rgb.max(axis=2).astype(np.float32)
+    escuro = (claridade < 120) & ~ocupado
+    achados = []
+    for r in regionprops(label(escuro, connectivity=2)):
+        if not 0.1 < r.area / mm ** 2 < 0.21 or r.eccentricity > 0.55 or r.solidity < 0.88:
+            continue
+        lados = cv2.minAreaRect(r.coords[:, ::-1].astype(np.float32))[1]
+        if r.area > 0.9 * (lados[0] + 1) * (lados[1] + 1):
+            continue
+        y0, x0, y1, x1 = r.bbox
+        janela = np.s_[max(y0 - 2, 0):y1 + 2, max(x0 - 2, 0):x1 + 2]
+        peso = np.clip(1 - claridade[janela] / 200, 0, 1)
+        verde = np.abs(rgb[janela].astype(np.int16) - np.array(PALETA["verde"])).max(axis=2) < 90
+        if verde.mean() > 0.1:  # o castanho sobre o verde das árvores também parece preto
+            continue
+        yy, xx = np.mgrid[janela]
+        achados.append((PONTO_REDONDO, float((xx * peso).sum() / peso.sum()), float((yy * peso).sum() / peso.sum()), 0.0))
+        ocupado[janela] |= peso > 0.1
+    return achados
 
 
 def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8):
