@@ -199,7 +199,7 @@ def procurar_cruzes(rgb, mm):
                               for p, q in ((1, 0), (0, 1), (-1, 0), (0, -1))], 0.35, 1)
         # Ao lado de cada braço não há preto: um muro é mais largo do que a cruz.
         sitios.limpos(preto, [_reduzir(_traco(u, v, 0.32 * p - k * q, 0.32 * q + k * p, 0.46 * p - k * q, 0.46 * q + k * p, 0.08))
-                              for p, q in lados for k in (0.155, -0.155)], 0.5, 2)
+                              for p, q in lados for k in (0.125, -0.125)], 0.6, 1)
         # Os braços acabam: um cruzamento de linhas continua a direito para lá deles.
         seguem = np.zeros(len(sitios.y), int)
         for p, q in lados:

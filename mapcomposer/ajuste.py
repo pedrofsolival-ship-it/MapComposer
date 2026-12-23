@@ -4,6 +4,7 @@ from itertools import product
 
 import cv2
 import numpy as np
+from scipy.optimize import minimize
 
 from .cores import INDICE
 from .curvas import _curvas, _ponta
@@ -139,6 +140,96 @@ class Comparador:
             return candidatos[melhor]  # o menos mau, se nenhum servir
         # O primeiro só cede a uma melhoria clara.
         return candidatos[melhor if erros[melhor] < 0.96 * erros[0] else 0]
+
+    def retangulo(self):
+        """O retângulo que, desenhado, mais se parece com a imagem; None se o contorno não o for."""
+        contorno = self.contorno.astype(np.float32)
+        (cx, cy), (a, b), angulo = cv2.minAreaRect(contorno)
+        if min(a, b) < 2 or cv2.contourArea(contorno) < 0.78 * a * b:
+            return None
+
+        def cantos(v):
+            u = np.array([np.cos(v[2] / 10), np.sin(v[2] / 10)])
+            w = np.array([-u[1], u[0]])
+            return [(v[0] + s * u[0] * v[3] / 2 + t * w[0] * v[4] / 2, v[1] + s * u[1] * v[3] / 2 + t * w[1] * v[4] / 2, 0)
+                    for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        inicio = np.array([cx, cy, np.radians(angulo) * 10, a, b])
+        arranque = [inicio] + [inicio + 0.8 * np.eye(5)[i] for i in range(5)]
+        return cantos(minimize(lambda v: float(self.diferencas(cantos(v)).sum()), inicio, method="Nelder-Mead",
+                               options={"maxfev": 160, "xatol": 0.05, "fatol": 0.2, "initial_simplex": arranque}).x)
+
+    def detalhar(self, linha, eixo, desvio_min, ganho_min=8.0):
+        """Repõe degraus e recortes do traço que o ajuste alisou, se o desenho ficar mais parecido.
+
+        eixo: pontos no meio do traço. Só mexe em lados retos.
+        """
+        eixo = np.asarray(eixo, float)
+        if self.fechado and np.linalg.norm(eixo[0] - eixo[-1]) < 1.5:
+            eixo = eixo[:-1]
+        if len(eixo) < 12 or len(linha) < 3:
+            return linha
+        linha = [(float(p[0]), float(p[1]), p[2]) for p in linha]
+        for _ in range(12):
+            nova = self._detalhar(linha, eixo, desvio_min, ganho_min)
+            if nova is None:
+                break
+            linha = nova
+        return linha
+
+    def _detalhar(self, linha, eixo, desvio_min, ganho_min):
+        n, m = len(linha), len(eixo)
+        curvo = [False] * n
+        for i, p in enumerate(linha):
+            if p[2] & CURVA:
+                for k in range(3):
+                    curvo[(i + k) % n] = True
+        p = np.array([q[:2] for q in linha])
+        q = np.roll(p, -1, axis=0)
+        if not self.fechado:
+            curvo[-1] = True
+        v = q - p
+        t = np.clip(((eixo[:, None] - p) * v).sum(2) / np.maximum((v ** 2).sum(1), 1e-9), 0, 1)
+        d = np.linalg.norm(eixo[:, None] - p - t[..., None] * v, axis=2)
+        lado, longe = d.argmin(1), d.min(1)
+        fora = longe > desvio_min
+        if self.fechado and not fora.any() or fora.all() or not fora.any():
+            return None
+        inicios = np.nonzero(fora & ~np.roll(fora, 1))[0]
+        for i in sorted(inicios, key=lambda i: -longe[i:i + 40].max()):
+            a, b = int(i), int(i)
+            while fora[b % m] and b < i + m:
+                b += 1
+            if b - a < 0.15 * self.mm:
+                continue
+            while longe[a % m] > 0.35 * desvio_min and a > i - m // 3:
+                a -= 1
+            while longe[b % m] > 0.35 * desvio_min and b < i + m // 2:
+                b += 1
+            if not self.fechado and (a < 0 or b >= m) or b - a > 0.6 * m:
+                continue
+            la, lb = int(lado[a % m]), int(lado[b % m])
+            entre = [(la + k) % n for k in range((lb - la) % n + 1)]
+            if any(curvo[k] for k in entre) or len(entre) > n - 1 and n > 3:
+                continue
+            if la == lb and t[a % m, la] > t[b % m, lb]:
+                continue
+            pe = [p[k] + t[j % m, k] * v[k] for j, k in ((a, la), (b, lb))]
+            troco = np.vstack([pe[0], eixo[np.arange(a + 1, b) % m], pe[1]]).astype(np.float32)
+            troco = cv2.approxPolyDP(troco[:, None], max(0.5 * desvio_min, 0.7), False)[:, 0]
+            novos = [(float(x), float(y), 0) for x, y in troco]
+            tirar = set(entre[1:])
+            nova = []
+            for k in range(n):
+                if k not in tirar:
+                    nova.append(linha[k])
+                if k == la:
+                    nova += novos
+            nova = [z for k, z in enumerate(nova) if k == 0 or z[2] or nova[k - 1][2] or
+                    np.hypot(z[0] - nova[k - 1][0], z[1] - nova[k - 1][1]) > 0.8]
+            antes, depois = (self.diferencas(l).sum() for l in (linha, nova))
+            if antes - depois > ganho_min + 1.0 * max(len(nova) - n, 0):
+                return nova
+        return None
 
     def arredondar(self, linha, eixo, ganho_min=12.0):
         """Troca quinas seguidas (uma a quatro) por curvas, onde o desenho fica mais parecido com a imagem.

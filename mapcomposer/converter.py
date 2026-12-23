@@ -18,7 +18,7 @@ from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos, extrair_triangulos
 from .preparar import preparar
 from .significado import dar_significado
-from .superficies import dividir, extrair_superficies
+from .superficies import dividir, extrair_sebes, extrair_superficies
 from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
@@ -42,12 +42,16 @@ def abrir_imagem(caminho, recorte=None):
     return cv2.cvtColor(bruta, cv2.COLOR_BGR2RGB)
 
 
-def reconhecer(rgb, ppp):
-    """Devolve os objetos reconhecidos: (código, tipo, anéis em píxeis)."""
+def reconhecer(rgb, ppp, ppp_de_origem=None):
+    """Devolve os objetos reconhecidos: (código, tipo, anéis em píxeis).
+
+    ppp_de_origem: resolução antes de ampliar, que limita o rigor das espessuras.
+    """
     mm = ppp / 25.4
     tramas, rgb = extrair_tramas(rgb, mm)
     classes = classificar(rgb)
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
+    discos = _discos(arvores, classes.shape, mm)
     base = retirar_sobrepostos(classes, mm, _discos(tapadas, classes.shape, mm))
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
@@ -57,12 +61,12 @@ def reconhecer(rgb, ppp):
     escadas = extrair_escadas(rgb, mm, sob_triangulos)
     unir_sob_escadas(base, escadas, mm)
     com_coberturas = completar_coberturas(base, ocupado, mm)
-    coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True,
+    coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True, detalhe_mm=0.09,
                                tinta=tinta, largura_mm=0.1, classes_visiveis=classes, rgb=rgb)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
                             tolerancia_mm=0.1, esquadria=True, tinta=tinta,
                             classes_visiveis=classes, rgb=rgb)
-    edificios = extrair_areas(base, "edificio", mm, esquadria=True,
+    edificios = extrair_areas(base, "edificio", mm, esquadria=True, detalhe_mm=0.09,
                               tinta=tinta, classes_visiveis=classes, rgb=rgb)
     ocupado = ocupado | sob_triangulos
     sem_pilares = _sem_simbolos(np.where(ocupado, INDICE["cobertura"], classes), pontos, sob_pontos, mm)
@@ -82,6 +86,7 @@ def reconhecer(rgb, ppp):
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [(s, "area", p) for s, p in tramas]
+    objetos += [("410", "area", p) for p in extrair_sebes(classes, discos, mm)]
     objetos += remendos
     objetos += [("401", "area", p) for p in abertos]
     objetos += [("522", "area", p) for p in coberturas]
@@ -104,16 +109,17 @@ def reconhecer(rgb, ppp):
                             ([(l, False) for l in muros], 0.40),
                             ([(t, False) for e in escadas for t in tracos_da_escada(e, mm)], 0.10)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
-    bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm)
+    bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm,
+                            fina_mm=0.155 if (ppp_de_origem or ppp) > 400 else 0.18, sob_arvores=discos)
     objetos += [(s, tipo, [l]) for s, tipo, l in bordos]
     redondos = [l[0][:2] for _, tipo, l in bordos if tipo == "ponto"]
     objetos += [(omap.PONTO_DE_MURO, "ponto", [[(x, y, 0)]])
                 for x, y in extrair_pontos_de_muro(rgb, desenhado | sob_pontos, mm)
                 if all(np.hypot(x - a, y - b) > 0.4 * mm for a, b in redondos)]
-    curvas, declives = extrair_curvas_de_nivel(rgb, mm)
+    curvas, declives = extrair_curvas_de_nivel(rgb, mm, discos)
     objetos += [(s, "linha", [l]) for s, l in curvas]
     objetos += [("101.1", "ponto", [[p]]) for p in declives]
-    norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos)
+    norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos, discos)
     objetos += [("601.5", "linha", [l]) for l in norte]
     objetos += [("306", "linha", [l]) for l in agua]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
@@ -129,8 +135,9 @@ def _reunir_arvores(inteiras, encaixadas, mm):
     """Junta as árvores inteiras às que só se veem em parte: (todas, as que faltavam)."""
     novas = []
     for simbolo, x, y, _ in encaixadas:
-        iguais = [a for a in inteiras if np.hypot(a[1] - x, a[2] - y) < (0.35 if simbolo == "418" else 0.5) * mm]
-        if simbolo == "418" and iguais or any(a[0] == simbolo for a in iguais):
+        iguais = [a for a in inteiras if np.hypot(a[1] - x, a[2] - y) < 0.5 * mm]
+        colado = simbolo == "418" and any(np.hypot(a[1] - x, a[2] - y) < (0.62 if a[0] == "418" else 0.85) * mm for a in inteiras)
+        if colado or any(a[0] == simbolo for a in iguais):
             continue
         inteiras = [a for a in inteiras if a not in iguais]
         novas.append((simbolo, x, y))
@@ -366,7 +373,7 @@ def main():
     rgb, ppp, sem_par = preparar(abrir_imagem(o.imagem), o.ppp, o.recorte)
     for cor, n in sem_par:
         print(f"Aviso: cor {cor} sem símbolo correspondente ({n} píxeis).")
-    objetos = reconhecer(rgb, ppp)
+    objetos = reconhecer(rgb, ppp, o.ppp)
     omap.escrever(o.simbolos, o.destino, objetos, ppp, o.escala)
     for codigo, n in sorted(Counter(c for c, _, _ in objetos).items()):
         print(f"{codigo}: {n}")

@@ -3,6 +3,7 @@
 import cv2
 import numpy as np
 from scipy.ndimage import distance_transform_edt, median_filter
+from scipy.spatial import cKDTree
 from skimage.measure import find_contours, label, regionprops
 from skimage.morphology import skeletonize
 
@@ -32,36 +33,47 @@ def _caminhos(mascara):
     return juntar(tracar(esqueleto), raio), raio
 
 
-def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25):
+def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvores=None):
     """Linhas pretas que ainda não estão desenhadas por outro símbolo: [(símbolo, tipo, anel)].
 
     desenhado: máscara dos traços já representados (muros, edifícios, pilares...).
+    fina_mm: largura até à qual uma linha é fina (501.1).
+    sob_arvores: máscara das árvores, onde o castanho sobre o verde parece preto.
     """
     escuro = rgb.max(axis=2) < 90
+    if sob_arvores is not None:
+        escuro &= ~(sob_arvores & (rgb[:, :, 0].astype(int) - rgb[:, :, 2] > 18))
     resto = _sem_pequenos(escuro & ~desenhado, 0.2 * mm)
     caminhos, raio = _caminhos(resto)
+    junto = distance_transform_edt(~desenhado) < 2.6  # orla dos traços já representados
+    verde = cv2.dilate(_parecido(rgb, "verde", 70).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | _parecido(rgb, "castanho", 50)
+    caminhos = _continuar(caminhos, cv2.dilate(tapado.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0, mm)
     tinta = tinta_no_ponto(rgb, PALETA["preto"])
     escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
     sem_certeza = desenhado | _parecido(rgb, "verde") | _parecido(rgb, "azul") | _parecido(rgb, "castanho")
     linhas, medias = [], []
     for c in caminhos:
         pontos = np.array(c, float)[:, ::-1]
+        encostado = np.mean([junto[q] for q in c])
+        if encostado > 0.75 and 0.6 * mm <= len(pontos) < 1.5 * mm:
+            continue  # o que sobra de um contorno que o ajuste alisou
         if len(pontos) < 0.6 * mm:
             degrau = _degrau(pontos, escuro, desenhado, mm) if len(pontos) < 0.3 * mm else None
-            coto = _coto(c, resto, raio, mm)
+            coto = _coto(c, resto, raio, mm, junto, verde)
             if coto is not None:
                 linhas.append(("515", "linha", coto))
                 continue
-            if degrau is not None:
+            if degrau is not None and encostado <= 0.9:
                 linhas.append(("501.1", "linha", degrau))
-            if degrau is not None or len(pontos) < 3:
+            if degrau is not None or len(pontos) < 3 or encostado > 0.75:
                 continue
         fechado = len(pontos) > 8 and np.abs(pontos[0] - pontos[-1]).max() <= 1
         centrados, esquerda, direita, validos = centrar(pontos, rgb, PALETA["preto"])
         medida = np.median(esquerda + direita)
         if 2 * np.median([raio[q] for q in c]) < 0.5 * medida and medida > 0.15 * mm:
             continue  # orla de um traço que já está desenhado
-        classe = _classes_de_largura((esquerda + direita) / mm, mm)
+        classe = _classes_de_largura((esquerda + direita) / mm, mm, fina_mm)
         trocos = _trocos(classe)
         for a, b in trocos:
             corte = slice(a, min(b + 1, len(centrados)))
@@ -119,7 +131,7 @@ def extrair_pontos_de_muro(rgb, desenhado, mm):
     return pontos
 
 
-def _coto(caminho, resto, raio, mm):
+def _coto(caminho, resto, raio, mm, junto, verde):
     """Ponta curta e grossa de muro, encostada a um traço já desenhado."""
     y, x = caminho[len(caminho) // 2]
     if max(raio[q] for q in caminho) < 0.14 * mm:
@@ -128,12 +140,15 @@ def _coto(caminho, resto, raio, mm):
     y0, x0 = max(y - m, 0), max(x - m, 0)
     etiquetas = label(resto[y0:y + m, x0:x + m], connectivity=2)
     yy, xx = np.nonzero(etiquetas == etiquetas[y - y0, x - x0])
+    # A ponta de um muro só toca nos outros traços numa extremidade; sob uma árvore não se vê o que é.
+    if junto[yy + y0, xx + x0].mean() > 0.65 or verde[yy + y0, xx + x0].mean() > 0.4:
+        return None
     (cx, cy), (a, b), angulo = cv2.minAreaRect(np.column_stack([xx + x0, yy + y0]).astype(np.float32))
     a, b, angulo = a + 1, b + 1, np.radians(angulo)
     # O lado com a espessura de um muro atravessa-o; se servirem os dois, conta o mais curto.
     if abs(a - 0.4 * mm) < abs(b - 0.4 * mm):
         a, b, angulo = b, a, angulo + np.pi / 2
-    if not 0.28 * mm < b < 0.52 * mm or len(xx) < 0.75 * a * b:
+    if not 0.32 * mm < b < 0.52 * mm or len(xx) < 0.75 * a * b:
         return None
     u = np.array([np.cos(angulo), np.sin(angulo)]) * a / 2
     return [(cx - u[0], cy - u[1], 0), (cx + u[0], cy + u[1], 0)]
@@ -163,11 +178,11 @@ def _degrau(pontos, escuro, desenhado, mm):
     return [(x + u[0] * a, y + u[1] * a, 0), (x - u[0] * b, y - u[1] * b, 0)]
 
 
-def _classes_de_largura(larguras, mm):
+def _classes_de_largura(larguras, mm, fina_mm=0.155):
     """0: linha fina; 1: média; 2: grossa. Só conta o que muda de forma duradoura."""
     n = len(larguras)
     janela = min(max(int(0.4 * mm) | 1, 3), max(n - 1 + n % 2, 1))
-    classe = np.digitize(median_filter(larguras, janela, mode="nearest"), (0.155, 0.31))
+    classe = np.digitize(median_filter(larguras, janela, mode="nearest"), (fina_mm, 0.31))
     for a, b in _trocos(classe):
         if b - a < 0.9 * mm and (a > 0 or b < n):
             # Os pontos redondos em cima de uma linha média não a interrompem.
@@ -252,6 +267,64 @@ def _ate_ao_traco(pontos, ocupado, mm, alcance_mm=0.2):
     return np.array(pontos, np.float32)
 
 
+def _continuar(caminhos, tapado, mm, a_vista_mm=0.16, tapado_mm=1.0, angulo_max=25):
+    """Une linhas interrompidas por um símbolo que lhes passa por cima ou por um píxel em falta."""
+    caminhos = [c for c in caminhos if len(c) > 1]
+    pontas = []
+    for i, c in enumerate(caminhos):
+        if len(c) < 5:
+            continue
+        for inicio in (True, False):
+            p, q = (c[0], c[min(10, len(c) - 1)]) if inicio else (c[-1], c[max(-11, -len(c))])
+            d = np.subtract(p, q).astype(float)
+            pontas.append((i, inicio, np.array(p, float), d / max(np.linalg.norm(d), 1e-9)))
+    if len(pontas) < 2:
+        return caminhos
+    sitios = np.array([p[2] for p in pontas])
+    candidatos = []
+    for a, b in cKDTree(sitios).query_pairs(tapado_mm * mm):
+        (i, _, p, u), (j, _, q, v) = pontas[a], pontas[b]
+        d = q - p
+        n = np.linalg.norm(d)
+        if i == j or n < 1.5:
+            continue
+        desvio = np.degrees(max(np.arccos(np.clip(u @ d / n, -1, 1)), np.arccos(np.clip(-v @ d / n, -1, 1))))
+        # Num píxel ou dois, a direção da falha não diz nada: conta a das linhas.
+        if desvio > angulo_max and not (n < 4 and -u @ v > 0.85):
+            continue
+        meio = [tapado[tuple(np.round(p + d * k / 8).astype(int))] for k in range(1, 8)]
+        if n > a_vista_mm * mm and np.mean(meio) < 0.7:
+            continue
+        candidatos.append((n + desvio / 5, a, b))
+    par = {}
+    for _, a, b in sorted(candidatos):
+        if a not in par and b not in par:
+            par[a], par[b] = b, a
+    por_ponta = {(p[0], p[1]): k for k, p in enumerate(pontas)}
+    usados, saida = set(), []
+
+    def percorrer(i, inicio):
+        total = []
+        while i not in usados:
+            usados.add(i)
+            c = caminhos[i] if inicio else caminhos[i][::-1]
+            if total:
+                a, b = np.array(total[-1], float), np.array(c[0], float)
+                n = int(np.abs(b - a).max())
+                total += [tuple(int(v) for v in np.round(a + (b - a) * k / n)) for k in range(1, n)]
+            total += c
+            k = par.get(por_ponta.get((i, not inicio)))
+            if k is None:
+                break
+            i, inicio = pontas[k][0], pontas[k][1]
+        return total
+    livres = [(i, s) for i in range(len(caminhos)) for s in (True, False) if por_ponta.get((i, s)) not in par]
+    for i, s in livres + [(i, True) for i in range(len(caminhos))]:
+        if i not in usados:
+            saida.append(percorrer(i, s))
+    return saida
+
+
 def _parecido(rgb, nome, limite=40):
     return np.abs(rgb.astype(np.int16) - np.array(PALETA[nome])).max(axis=2) < limite
 
@@ -294,7 +367,7 @@ def _unir_pontas(caminhos, tapado, mm, alcance_mm=1.1, angulo_max=30):
         caminhos = [c for k, c in enumerate(caminhos) if k not in (i, j)] + [np.vstack([a] + [ponte] * bool(ponte) + [b])]
 
 
-def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None):
+def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None, sob_arvores=None):
     """Linhas finas de uma cor: [(pontos do eixo, válidos, largura em mm)]."""
     cor = _parecido(rgb, nome)
     if ignorar is not None:
@@ -311,8 +384,12 @@ def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None):
         if outra != nome:
             tapado |= _parecido(rgb, outra)
     tapado = cv2.dilate(tapado.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    alcance = 1.1
+    if sob_arvores is not None:
+        tapado |= sob_arvores
+        alcance = 1.6
     linhas = []
-    for c in _unir_pontas([c for c in caminhos if len(c) >= 4], tapado, mm):
+    for c in _unir_pontas([c for c in caminhos if len(c) >= 4], tapado, mm, alcance):
         comprido = np.linalg.norm(np.diff(c, axis=0), axis=1).sum()
         if comprido < minimo_mm * mm:
             continue
@@ -323,10 +400,10 @@ def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None):
     return linhas
 
 
-def extrair_curvas_de_nivel(rgb, mm):
+def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
     """Curvas de nível (com o símbolo segundo a largura) e traços de declive."""
     linhas, declives = [], []
-    todas = extrair_linhas_de_cor(rgb, "castanho", mm, minimo_mm=0.4)
+    todas = extrair_linhas_de_cor(rgb, "castanho", mm, minimo_mm=0.4, sob_arvores=sob_arvores)
     compridas = [np.array(p) for p, _, _ in todas if _comprimento(p) > 1.2 * mm]
     for pontos, validos, largura in todas:
         comprido = _comprimento(pontos)
@@ -363,10 +440,10 @@ def _comprimento(pontos):
     return float(np.linalg.norm(np.diff(np.asarray(pontos), axis=0), axis=1).sum())
 
 
-def extrair_linhas_norte(rgb, mm, ignorar=None):
+def extrair_linhas_norte(rgb, mm, ignorar=None, sob_arvores=None):
     """Linhas azuis: as retas e compridas são do norte magnético; as outras, água."""
     norte, agua = [], []
-    for pontos, validos, _ in extrair_linhas_de_cor(rgb, "azul", mm, minimo_mm=0.8, ignorar=ignorar):
+    for pontos, validos, _ in extrair_linhas_de_cor(rgb, "azul", mm, minimo_mm=0.8, ignorar=ignorar, sob_arvores=sob_arvores):
         a, b = pontos[0], pontos[-1]
         d = b - a
         n = np.linalg.norm(d)

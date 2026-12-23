@@ -85,6 +85,7 @@ def adaptar_cores(rgb):
     pares = corresponder(cores)
     sem_par = [(c, n) for c, n in cores if c not in pares and not any(
         np.abs(np.subtract(c, v)).max() < 20 for v in VARIANTES)]
+    rgb, lisa = _limpar_recantos(rgb, lisa, [c for c, _ in cores])
     rgb = _retirar_halos(rgb, lisa)
     # Uma cor de área sem par fica com a mais parecida, e é assinalada; as muito diferentes não se tocam.
     pares.update(corresponder_a_parecida(sem_par))
@@ -99,6 +100,42 @@ def adaptar_cores(rgb):
     for nome in set(VARIANTES.values()):
         novas[np.abs(novas - np.array(PALETA[nome])).max(axis=1) < 42] = PALETA[nome]
     return np.clip(np.round(novas), 0, 255).astype(np.uint8)[inverso.reshape(-1)].reshape(rgb.shape), sem_par
+
+
+def _limpar_recantos(rgb, lisa, cores, maximo=260):
+    """Manchas pequenas cercadas de preto: o avivamento chega-lhes a todo o lado e não têm zona lisa.
+
+    A cor certa é a dos seus píxeis mais escuros. Devolve a imagem e a máscara das zonas certas.
+    """
+    claro = rgb.max(axis=2) > 150
+    n, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(claro.astype(np.uint8), connectivity=4)
+    tem_lisa = np.bincount(etiquetas[lisa], minlength=n) > 0
+    rgb, lisa, cores = rgb.copy(), lisa.copy(), np.array(cores, float)
+    for i in np.nonzero((medidas[:, 4] >= 6) & (medidas[:, 4] <= maximo) & ~tem_lisa)[0]:
+        x, y, w, h, _ = medidas[i]
+        if i == 0:
+            continue
+        janela = np.s_[y:y + h, x:x + w]
+        dentro = etiquetas[janela] == i
+        pixeis = rgb[janela][dentro].astype(float)
+        # Os da orla misturam-se com o traço preto; contam os do meio.
+        meio = cv2.erode(np.pad(dentro, 1).astype(np.uint8), np.ones((3, 3), np.uint8))[1:-1, 1:-1][dentro] > 0
+        amostra = pixeis[meio] if meio.sum() >= 3 else pixeis
+        brilho = amostra.sum(axis=1)
+        tipica = np.median(amostra[brilho <= np.percentile(brilho, 50)], axis=0)
+        d = np.abs(cores - tipica).max(axis=1)
+        if d.min() > 16:
+            continue
+        cor = cores[d.argmin()]
+        excesso = pixeis - cor
+        serve = (excesso.min(axis=1) > -14) & (excesso.max(axis=1) < 60)
+        if serve.mean() < 0.6:
+            continue
+        onde = dentro.copy()
+        onde[dentro] = serve
+        rgb[janela][onde] = cor
+        lisa[janela] |= onde
+    return rgb, lisa
 
 
 def _retirar_halos(rgb, lisa, maximo=48):

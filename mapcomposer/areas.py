@@ -13,13 +13,14 @@ from .formas import area, regularizar, sem_colineares
 
 def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                   tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055, tinta=None,
-                  largura_mm=0.14,
+                  largura_mm=0.14, detalhe_mm=0.0,
                   classes_visiveis=None, rgb=None):
     """Devolve polígonos (listas de anéis de `formas`, em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
     tapar_mm2: buracos até esta dimensão são símbolos sobrepostos e são tapados.
     largura_mm: espessura do contorno desenhado na imagem.
+    detalhe_mm: a partir deste afastamento repõem-se os degraus que o ajuste alisou; 0: não se repõem.
     classes_visiveis: classes antes de retirar os símbolos sobrepostos.
     alisar_mm: raio dos símbolos pretos encostados à margem que não a devem recortar.
     """
@@ -82,7 +83,10 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                                       sugeridos=quinas_vivas(anel, True))[:-1]
                 comparador = Comparador(pontos, escuridao, alheio, mm, largura_mm, True)
                 fiel = regularizar(pontos, mm, tolerancia_mm=0.04, tinta=tinta) if nome != "terreno_aberto" else []
-                anel = comparador.preferir([anel] + [c for c in (outro, fiel) if len(c) >= 3])
+                pequeno = comparador.retangulo() if esquadria and regiao.area < 1.5 * mm * mm else None
+                anel = comparador.preferir([anel] + [c for c in (outro, fiel, pequeno) if c and len(c) >= 3])
+                if detalhe_mm:
+                    anel = comparador.detalhar(anel, centrados, detalhe_mm * mm)
                 anel = comparador.arredondar(anel, centrados)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
