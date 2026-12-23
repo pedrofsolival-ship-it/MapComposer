@@ -520,7 +520,8 @@ def _cruzada(pontos, cor, mm):
     for k in np.linspace(0.3, 0.7, 9):
         p = pontos[int(k * (len(pontos) - 1))]
         lados = [np.round(p + s * d * mm * n).astype(int) for s in (-1, 1) for d in (0.25, 0.4)]
-        if all(0 <= x < cor.shape[1] and 0 <= y < cor.shape[0] and cor[y, x] for x, y in lados):
+        # Uma linha castanha pode tapar parte de um dos braços.
+        if sum(0 <= x < cor.shape[1] and 0 <= y < cor.shape[0] and bool(cor[y, x]) for x, y in lados) >= 3:
             return True
     return False
 
@@ -530,6 +531,7 @@ def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
     linhas, declives = [], []
     todas = extrair_linhas_de_cor(rgb, "castanho", mm, minimo_mm=0.4, sob_arvores=sob_arvores)
     taludes, todas = separar_taludes(todas, mm)
+    no_bico = tinta_no_ponto(rgb, PALETA["castanho"], 0.105 * mm)
     linhas += [(s, ajustar_linha(p, mm, v)) for s, p, v in taludes]
     compridas = [np.array(p) for p, _, _ in todas if _comprimento(p) > 1.2 * mm]
     for pontos, validos, largura in todas:
@@ -541,7 +543,10 @@ def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
                 declives.append(declive)
                 continue
         simbolo = next(s for limite, s in CURVAS_DE_NIVEL if largura < limite)
-        linhas.append((simbolo, ajustar_linha(pontos, mm, validos)))
+        if simbolo == "102" and comprido < 4 * mm and largura < 0.285:
+            simbolo = "101"  # num troço curto a medida é incerta, e as curvas mestras são compridas
+        # As curvas de nível são lisas: só contam as quinas bem marcadas.
+        linhas.append((simbolo, ajustar_linha(pontos, mm, validos, tinta=no_bico, lisa=True)))
     return linhas, declives
 
 

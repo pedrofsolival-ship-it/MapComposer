@@ -142,3 +142,29 @@ def test_pilar_isolado_fora_de_uma_cobertura():
     img = tela("pavimento")
     poligono(img, cv2.boxPoints(((200, 200), (0.5 * MM, 0.5 * MM), 35)), (0, 0, 0))
     assert codigos(reconhecer(reduzir(img), PPP)).count("522.1") == 1
+
+
+def test_curva_de_nivel_ondulada_sai_lisa():
+    img = tela("terreno_aberto")
+    x = np.arange(40, 361)
+    y = 200 + 10 * np.sin((x - 40) / 7)
+    traco(img, list(zip(x.tolist(), y.tolist())), "castanho", 0.21 * MM)
+    (linha,), = [a for c, _, a in reconhecer(reduzir(img), PPP) if c == "101"]
+    p = np.array(achatar(linha))
+    meio = p[(p[:, 0] > 60) & (p[:, 0] < 340)]
+    assert np.abs(meio[:, 1] - 200 - 10 * np.sin((meio[:, 0] - 40) / 7)).max() < 2.5
+    u = np.diff(meio, axis=0)
+    u = u[np.linalg.norm(u, axis=1) > 0.3]
+    giros = np.abs(np.degrees(np.angle(np.exp(1j * np.diff(np.arctan2(u[:, 1], u[:, 0]))))))
+    assert giros.max() < 45  # sem bicos
+
+
+def test_x_verde_com_um_braco_tapado_por_uma_curva():
+    img = tela("terreno_aberto")
+    a = 0.512 * MM
+    for largura, cor in ((0.45, "branco"), (0.25, "verde")):
+        for s in (1, -1):
+            traco(img, [(200 - a, 200 - s * a), (200 + a, 200 + s * a)], cor, largura * MM)
+    traco(img, [(150, 240), (260, 180)], "castanho", 0.21 * MM)
+    r = codigos(reconhecer(reduzir(img), PPP))
+    assert r.count("419") == 1 and "410.1" not in r

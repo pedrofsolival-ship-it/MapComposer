@@ -203,16 +203,21 @@ def _uma_curva(p, t0, t1):
     return c, d.min(1)
 
 
-def _curvas(p, t0, t1, tolerancia, nivel=0):
+def _curvas(p, t0, t1, tolerancia, nivel=0, lisa=False):
     c, erro = _uma_curva(p, t0, t1)
-    if erro.max() <= tolerancia or len(p) < 12 or nivel > 7:
+    if erro.max() <= tolerancia or len(p) < 12 or (nivel > 7 and not lisa):
         return [c]
-    k = int(np.clip(erro.argmax(), 5, len(p) - 6))
+    # Numa linha comprida, cortar sempre no pior ponto pode tirar só uma lasca de cada vez.
+    k = int(np.clip(erro.argmax(), 5, len(p) - 6)) if nivel < 6 or not lisa else len(p) // 2
     m = min(6, k, len(p) - 1 - k)
-    centro, t = _reta(p[k - m:k + m + 1])
+    if lisa:  # uma parábola pelos vizinhos não corta a curva por dentro, como faz uma reta
+        _, t, centro = np.polyfit(np.arange(-m, m + 1), p[k - m:k + m + 1], 2)
+        t = t / max(np.linalg.norm(t), 1e-9)
+    else:
+        centro, t = _reta(p[k - m:k + m + 1])
     p = p.copy()
     p[k] = centro + t * ((p[k] - centro) @ t)
-    return _curvas(p[:k + 1], t0, t, tolerancia, nivel + 1) + _curvas(p[k:], t, t1, tolerancia, nivel + 1)
+    return _curvas(p[:k + 1], t0, t, tolerancia, nivel + 1, lisa) + _curvas(p[k:], t, t1, tolerancia, nivel + 1, lisa)
 
 
 def _ponta(p, inicio, mm):
@@ -220,7 +225,7 @@ def _ponta(p, inicio, mm):
     return _reta(p[:m + 1] if inicio else p[-m - 1:])
 
 
-def _seccao(p, mm, tolerancia):
+def _seccao(p, mm, tolerancia, lisa=False):
     """Um troço sem cantos: reta, arco com encostos retos ou curva livre. Sem o último ponto."""
     corda = p[-1] - p[0]
     comprido = np.linalg.norm(corda)
@@ -231,7 +236,7 @@ def _seccao(p, mm, tolerancia):
     elif len(p) < 6:
         return [(*p[0], 0)]
     saida = []
-    for c in _curvas(p, _ponta(p, True, mm)[1], _ponta(p, False, mm)[1], tolerancia):
+    for c in _curvas(p, _ponta(p, True, mm)[1], _ponta(p, False, mm)[1], tolerancia, lisa=lisa):
         lado = c[3] - c[0]
         n = max(np.linalg.norm(lado), 1e-9)
         if max(abs((q - c[0]) @ np.array([-lado[1], lado[0]])) / n for q in c[1:3]) < 0.35:
@@ -291,10 +296,11 @@ def _troco(p, a, b, cantos, mm, tolerancia):
 
 
 def ajustar_linha(pontos, mm, validos=None, tolerancia_mm=0.03, fechado=False, tinta=None,
-                  sugeridos=()):
+                  sugeridos=(), lisa=False):
     """Converte pontos densos do eixo numa linha de retas e curvas (formato de `formas`).
 
     sugeridos: cantos (x, y) já conhecidos; só se usam se o traço da imagem lá chegar.
+    lisa: linha ondulada, como uma curva de nível, em que só um bico muito fechado é uma quina.
     """
     p = np.asarray(pontos, float)
     if validos is not None and validos.sum() > max(6, 0.25 * len(p)):
@@ -305,7 +311,7 @@ def ajustar_linha(pontos, mm, validos=None, tolerancia_mm=0.03, fechado=False, t
         return [(*p[0], 0), (*p[-1], 0)]
     if fechado and np.linalg.norm(p[0] - p[-1]) > 1e-6:
         p = np.vstack([p, p[:1]])
-    cantos = _cantos(p, mm, fechado, tinta)
+    cantos = _cantos(p, mm, fechado, tinta, 100 if lisa else 38)
     if len(sugeridos):
         cantos = _juntar_sugeridos(cantos, p, sugeridos, mm, fechado, tinta)
     if fechado:
@@ -335,7 +341,7 @@ def ajustar_linha(pontos, mm, validos=None, tolerancia_mm=0.03, fechado=False, t
     saida = []
     for k, (troco, reta) in enumerate(trocos):
         troco = np.vstack([posicoes[k], troco[1:-1], posicoes[k + 1]])
-        saida += [(*troco[0], 0)] if reta else _seccao(troco, mm, tolerancia_mm * mm)
+        saida += [(*troco[0], 0)] if reta else _seccao(troco, mm, tolerancia_mm * mm, lisa)
     saida.append((*posicoes[-1], 0))
     return _sem_trocos_minimos(saida, mm)
 
