@@ -106,3 +106,67 @@ def _melhor(mascara, regiao, modelos, mm):
                     break
                 melhor = novo
     return melhor
+
+
+def extrair_triangulos(rgb, mm):
+    """Triângulos pretos cheios, como os das passagens inferiores: (anéis, máscara)."""
+    preto = (rgb.max(axis=2) < 110).astype(np.uint8)
+    lado = max(3, int(round(0.24 * mm)))
+    grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
+    escuro = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 200, 0, 1)
+    ocupado = np.zeros(preto.shape, bool)
+    triangulos = []
+    for regiao in regionprops(label(grosso, connectivity=1)):
+        if not 0.08 < regiao.area / mm ** 2 < 0.5:
+            continue
+        y0, x0, y1, x1 = regiao.bbox
+        if min(y0, x0) < 4 or y1 > preto.shape[0] - 4 or x1 > preto.shape[1] - 4:
+            continue
+        yy, xx = np.nonzero(regiao.image)
+        pontos = np.column_stack([xx + x0, yy + y0]).astype(np.float32)
+        area, cantos = cv2.minEnclosingTriangle(pontos)
+        if cantos is None or regiao.area < 0.72 * area:
+            continue
+        cantos = _afinar_triangulo(escuro, cantos.reshape(3, 2).astype(float))
+        if cantos is None:
+            continue
+        triangulos.append([(float(x), float(y), 0) for x, y in cantos])
+        tela = np.zeros((y1 - y0 + 8, x1 - x0 + 8), np.uint8)
+        cv2.fillPoly(tela, [np.round(cantos - (x0 - 4, y0 - 4)).astype(np.int32)], 1)
+        ocupado[y0 - 4:y1 + 4, x0 - 4:x1 + 4] |= cv2.dilate(tela, np.ones((3, 3), np.uint8)) > 0
+    return triangulos, ocupado
+
+
+def _afinar_triangulo(escuro, cantos):
+    """Leva os cantos para onde o triângulo desenhado coincide com a imagem; None se não coincidir."""
+    a = np.floor(cantos.min(0)).astype(int) - 5
+    b = np.ceil(cantos.max(0)).astype(int) + 6
+    if a.min() < 0 or b[0] > escuro.shape[1] or b[1] > escuro.shape[0]:
+        return None
+    janela = escuro[a[1]:b[1], a[0]:b[0]]
+
+    def desenhar(c):
+        tela = np.zeros((janela.shape[0] * 4, janela.shape[1] * 4), np.uint8)
+        cv2.fillPoly(tela, [np.round(((c - a + 0.5) * 4 - 0.5) * 16).astype(np.int32)], 255, shift=4)
+        return cv2.resize(tela, janela.shape[::-1], interpolation=cv2.INTER_AREA) / 255
+
+    zona = cv2.dilate((desenhar(cantos) > 0.1).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+
+    def erro(c):
+        return float(np.abs(desenhar(c) - janela)[zona].sum())
+    melhor = erro(cantos)
+    for passo in (1.0, 0.5, 0.25):
+        mudou = True
+        while mudou:
+            mudou = False
+            for i in range(3):
+                for d in ((passo, 0), (-passo, 0), (0, passo), (0, -passo)):
+                    novo = cantos.copy()
+                    novo[i] += d
+                    e = erro(novo)
+                    if e < melhor - 0.05:
+                        cantos, melhor, mudou = novo, e, True
+    lados = np.linalg.norm(cantos - np.roll(cantos, 1, axis=0), axis=1)
+    cheio = desenhar(cantos).sum()
+    # O símbolo é equilátero; um meio ponto de muro também lembra um triângulo, mas achatado.
+    return cantos if melhor < 0.2 * cheio and lados.min() > 0.85 * lados.max() else None

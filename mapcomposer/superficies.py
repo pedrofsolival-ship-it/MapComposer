@@ -18,7 +18,7 @@ ORDEM = [
     ("roxo", "714"), ("edificio", None), ("cobertura", None), ("pavimento_transito", "501.11"),
     ("pavimento", "501.5"), ("azul", "301.1"), ("area_interdita", "520"), ("verde_60", "408"),
     ("verde_30", "406"), ("terreno_aberto", "401"), ("terreno_aberto_irregular", "403"),
-    ("branco", None),
+    ("branco", "405"),
 ]
 
 
@@ -30,7 +30,7 @@ def dividir(base, mm, minimo_mm2=0.12):
     for nome, _ in ORDEM:
         mancha = cv2.morphologyEx((base == INDICE[nome]).astype(np.uint8), cv2.MORPH_OPEN, nucleo)
         etiquetas = label(mancha, connectivity=1)
-        grandes = np.bincount(etiquetas.ravel()) >= (minimo if nome != "branco" else 6 * minimo)
+        grandes = np.bincount(etiquetas.ravel()) >= (minimo if nome != "branco" else 0.6 * minimo)
         grandes[0] = False
         mapa[grandes[etiquetas]] = INDICE[nome]
     return preencher(mapa, mapa == 255)
@@ -45,7 +45,8 @@ def extrair_superficies(mapa, mm, sobreposicao_mm=0.15, tolerancia_mm=0.045, tin
     for nome, simbolo in ORDEM:
         propria = mapa == INDICE[nome]
         if simbolo and propria.any():
-            mascara = propria | ((cv2.dilate(propria.astype(np.uint8), disco) > 0) & acima)
+            # O branco imprime-se por cima das outras cores: não pode passar dos seus limites.
+            mascara = propria if nome == "branco" else propria | ((cv2.dilate(propria.astype(np.uint8), disco) > 0) & acima)
             objetos += [(simbolo, p) for p in _poligonos(mascara, mm, tolerancia_mm, tinta)]
         acima |= propria
     return objetos[::-1]

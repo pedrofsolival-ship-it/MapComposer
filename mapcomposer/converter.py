@@ -12,7 +12,7 @@ from .cores import INDICE, classificar, preencher, procurar_tinta, retirar_sobre
 from .formas import achatar
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
-from .pontos import extrair_pontos
+from .pontos import extrair_pontos, extrair_triangulos
 from .superficies import dividir, extrair_superficies
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
@@ -44,6 +44,7 @@ def reconhecer(rgb, ppp):
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
     pontos, sob_pontos = extrair_pontos(rgb, mm)
+    triangulos, sob_triangulos = extrair_triangulos(rgb, mm)
     _limpar_sob_pontos(base, pontos, mm)
     com_coberturas = completar_coberturas(base, ocupado, mm)
     coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True,
@@ -53,6 +54,7 @@ def reconhecer(rgb, ppp):
                             classes_visiveis=classes, rgb=rgb)
     edificios = extrair_areas(base, "edificio", mm, esquadria=True,
                               tinta=tinta, classes_visiveis=classes, rgb=rgb)
+    ocupado = ocupado | sob_triangulos
     sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
     muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
 
@@ -70,6 +72,7 @@ def reconhecer(rgb, ppp):
     objetos += [("522", "area", p) for p in coberturas]
     objetos += [("521", "area", p) for p in edificios]
     objetos += [("714", "area", p) for p in extrair_roxas(rgb, base, mm)]
+    objetos += [(omap.TRIANGULO, "area", [t]) for t in triangulos]
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     objetos += [("515", "linha", [l]) for l in muros]
@@ -161,9 +164,14 @@ def _encostar(aneis, vizinhos, alcance):
 def _cheios(poligonos, forma):
     tela = np.zeros(forma, np.uint8)
     for aneis in poligonos:
-        local = np.zeros(forma, np.uint8)
-        cv2.fillPoly(local, [np.round(np.array(achatar(a)) * 16).astype(np.int32) for a in aneis], 1, shift=4)
-        tela |= local
+        aneis = [np.array(achatar(a)) for a in aneis]
+        todos = np.vstack(aneis)
+        x0, y0 = np.maximum(np.floor(todos.min(0)).astype(int) - 1, 0)
+        x1, y1 = np.maximum(np.ceil(todos.max(0)).astype(int) + 2, (x0 + 1, y0 + 1))
+        janela = tela[y0:y1, x0:x1]
+        local = np.zeros(janela.shape, np.uint8)
+        cv2.fillPoly(local, [np.round((a - (x0, y0)) * 16).astype(np.int32) for a in aneis], 1, shift=4)
+        janela |= local
     return tela > 0
 
 

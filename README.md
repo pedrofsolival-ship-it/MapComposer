@@ -6,14 +6,14 @@ Converte a imagem de um mapa de orientação num mapa vetorial editável, com os
 
 Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece estes símbolos:
 
-| Código | Símbolo |
+| Grupo | Códigos |
 | --- | --- |
-| 401 | Terreno aberto |
-| 515 | Muro intransponível |
-| 521 | Edifício |
-| 522 | Cobertura |
-| 522.1 | Pilar (quadrado preto dentro de uma cobertura cinzenta) |
-| 522.2 | Pilar alongado (símbolo auxiliar, fora da norma, com o aspeto do muro) |
+| Áreas | 301.1, 401, 403, 405, 406, 408, 501.5, 501.11, 520, 521, 522, 714 |
+| Linhas | 101, 102, 103, 306, 501.1, 506, 513.1, 513.2, 515, 601.5 |
+| Pontos | 101.1, 311, 313, 417, 418, 522.1, 526, 530, 531 |
+| Auxiliares, fora da norma | 512.9 (triângulo de passagem inferior), 513.7 a 513.9 (muro sem pontos e os seus pontos), 522.2 (pilar alongado) |
+
+As faixas brancas das passagens inferiores ficam como área branca (405).
 
 ## Utilização
 
@@ -36,10 +36,13 @@ Com o ficheiro OCAD original (versão 12 ou 2018) do mesmo mapa:
 python -m mapcomposer.avaliar mapa.omap original.ocd --ppp 500 --desvio X Y --recorte X Y LARGURA ALTURA
 ```
 
+`mapcomposer.desenhar` desenha o `.omap` com os símbolos dele e mede os píxeis que diferem da imagem (`diferenca`).
+
 ## Limitações conhecidas
 
 - As cores estão definidas para uma exportação do OCAD; outras paletas ainda não são reconhecidas.
 - Traços pretos grossos de outros símbolos podem ser tomados por muros.
+- Alguns arcos curtos ainda ficam com lados retos, e degraus pequenos dos muros podem ficar alisados.
 - O que está tapado por outros símbolos só é reconstituído sob linhas finas e árvores.
 - Reentrâncias e quinas com menos de cerca de 0,2 mm na imagem podem perder-se.
 

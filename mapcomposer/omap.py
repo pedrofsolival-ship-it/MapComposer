@@ -10,7 +10,9 @@ import xml.etree.ElementTree as ET
 NS = "http://openorienteering.org/apps/mapper/xml/v2"
 PILAR_ALONGADO = "522.2"  # não existe na norma: criado a partir do muro (515)
 MURO_LISO, PONTO_DE_MURO, MEIO_PONTO_DE_MURO = "513.7", "513.8", "513.9"  # idem, a partir de 513.1 e 513.2
+TRIANGULO = "512.9"  # idem, a partir do interior dos edifícios (521.3)
 AUXILIARES = {
+    TRIANGULO: ("521.3", "Underpass, triangle", "Triângulo preto de uma passagem inferior."),
     PILAR_ALONGADO: ("515", "Pillar, elongated", "Pilar alongado sob uma cobertura."),
     MURO_LISO: ("513.1", "Passable wall, without dots", "Muro transponível sem os pontos."),
     PONTO_DE_MURO: ("513.1", "Passable wall, dot", "Ponto de um muro transponível."),
@@ -118,6 +120,9 @@ def _criar_auxiliar(raiz, codigo):
         novo.remove(linha)
         novo.insert(posicao, meio.find(_n("symbol")).find(_n("point_symbol")))
         novo.find(_n("point_symbol")).set("rotatable", "true")
+    elif codigo == TRIANGULO:
+        muro = next(s for s in lista if s.get("code") == "515")
+        novo.find(_n("area_symbol")).set("inner_color", muro.find(_n("line_symbol")).get("color"))
     for icone in novo.findall(_n("icon")):
         novo.remove(icone)
     novo.set("id", str(max(int(s.get("id")) for s in lista) + 1))
