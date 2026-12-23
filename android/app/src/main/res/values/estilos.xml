@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="principal">#1F5F3A</color>
+    <color name="principal_escuro">#17482C</color>
+    <color name="texto">#1D211E</color>
+
+    <style name="Tema" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/principal</item>
+        <item name="android:colorPrimaryDark">@color/principal_escuro</item>
+        <item name="android:colorAccent">@color/principal</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+
+    <style name="BotaoMapa">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:background">@drawable/botao_mapa</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:elevation">3dp</item>
+    </style>
+</resources>
