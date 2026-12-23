@@ -59,7 +59,7 @@ python -m mapcomposer.avaliar mapa.omap original.ocd --ppp 500 --desvio X Y --re
 
 ## Limitações conhecidas
 
-- Só foram testadas duas exportações. As tramas de pontos e de riscas são reconhecidas pela distância regular entre elementos; zonas muito pequenas podem falhar.
+- Foram testadas oito imagens de cinco exportações diferentes. As tramas de pontos e de riscas são reconhecidas pela distância regular entre elementos; zonas muito pequenas podem falhar.
 - Em imagens de baixa resolução, os pormenores com menos de cerca de 0,3 mm (coberturas pequenas, degraus de escadas) podem perder-se ou ficar deformados.
 - Traços pretos grossos de outros símbolos podem ser tomados por muros.
 - Alguns arcos curtos ainda ficam com lados retos, e degraus pequenos dos muros podem ficar alisados.

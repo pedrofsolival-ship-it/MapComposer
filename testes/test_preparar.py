@@ -4,7 +4,7 @@ from test_simbolos import FINO, PPP, codigos, reduzir, tela, traco
 
 from mapcomposer.converter import reconhecer
 from mapcomposer.cores import PALETA
-from mapcomposer.preparar import adaptar_cores, ampliar, precisa_de_adaptacao, preparar
+from mapcomposer.preparar import adaptar_cores, ampliar, limpar_jpeg, precisa_de_adaptacao, preparar, tem_ruido_de_jpeg
 
 
 def outra_exportacao(img):
@@ -75,3 +75,18 @@ def test_verde_escurecido_pelo_avivamento_sobre_fundo_escuro():
     cv2.circle(img, (20, 30), 1, (255, 255, 255), -1)
     adaptada, _ = adaptar_cores(img)
     assert (adaptada[30, 17] == PALETA["verde"]).all()
+
+
+def test_ruido_de_jpeg_e_retirado_sem_perder_os_tracos():
+    img = tela("pavimento")
+    img[100 * FINO:300 * FINO, 100 * FINO:300 * FINO] = PALETA["edificio"]
+    for i in range(12):
+        traco(img, [(0, 15 + 33 * i), (400, 25 + 33 * i)], "castanho" if i % 2 else "preto", 2.0)
+    img = reduzir(img)
+    assert not tem_ruido_de_jpeg(img)
+    com_ruido = cv2.imdecode(cv2.imencode(".jpg", img[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 60])[1], 1)[:, :, ::-1]
+    com_ruido = np.ascontiguousarray(com_ruido)
+    assert tem_ruido_de_jpeg(com_ruido)
+    limpa = limpar_jpeg(com_ruido)
+    erro = [(np.abs(i.astype(int) - img).max(axis=2) > 8).mean() for i in (com_ruido, limpa)]
+    assert erro[1] < 0.5 * erro[0]

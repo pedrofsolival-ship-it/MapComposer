@@ -11,6 +11,7 @@ from .cores import PALETA
 PPP_DE_TRABALHO = 495  # resolução para que as medidas do reconhecimento foram afinadas
 # Cores que só aparecem em traços finos ou sobrepostas a outras: medidas noutras exportações.
 VARIANTES = {(54, 134, 0): "verde", (68, 169, 76): "verde", (198, 113, 43): "castanho", (0, 159, 214): "azul"}
+TINTAS_FINAS = ((198, 113, 43), (54, 134, 0), (0, 159, 214))  # castanho, verde e azul, como nas variantes
 
 
 def preparar(rgb, ppp, recorte=None):
@@ -19,6 +20,8 @@ def preparar(rgb, ppp, recorte=None):
     As imagens que já têm as cores e a resolução de trabalho ficam como estão. O recorte faz-se
     depois de acertar as cores, que se medem na imagem inteira.
     """
+    if tem_ruido_de_jpeg(rgb):
+        rgb = limpar_jpeg(rgb)
     estranha, sem_par = precisa_de_adaptacao(rgb), []
     if estranha:
         rgb, sem_par = adaptar_cores(rgb)
@@ -31,6 +34,50 @@ def preparar(rgb, ppp, recorte=None):
     if novo != ppp:
         rgb = reforcar_tracos(rgb, novo / 25.4)
     return rgb, novo, sem_par
+
+
+def tem_ruido_de_jpeg(rgb):
+    """A compressão JPEG deixa ondas fracas em volta dos traços; uma imagem PNG só tem passagens bruscas."""
+    q = np.ones((3, 3), np.uint8)
+    salto = (cv2.dilate(rgb, q).astype(np.int16) - cv2.erode(rgb, q)).max(axis=2)
+    return ((salto > 2) & (salto < 15)).mean() > 0.08
+
+
+def limpar_jpeg(rgb):
+    """Devolve as áreas à sua cor lisa e os traços à cor da tinta, que a compressão espalha à volta."""
+    cores = cores_lisas(cv2.medianBlur(rgb, 5), 400)[0][:14]
+    suave = cv2.bilateralFilter(rgb, 5, 30, 1.5).astype(np.float32)
+    saida, erro = suave.copy(), np.full(rgb.shape[:2], 1e9, np.float32)
+    for cor, _ in cores:
+        d = np.abs(suave - np.array(cor, np.float32)).max(axis=2)
+        certo = (d < erro) & (d < 26)
+        saida[certo] = cor
+        erro = np.where(certo, d, erro)
+    # Num traço preto fino a cor é a do lado, mas a claridade está certa.
+    claridade = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    r, g, b = (saida[:, :, i] for i in range(3))
+    preto = (claridade < 95) & ~((r - b > 75) | (g - r > 25) | (b - r > 45))
+    saida[preto] = np.maximum(claridade - 15, 0)[preto][:, None]
+    # Os grãos soltos são da área onde estão.
+    lisa = erro < 26
+    _, etiquetas, medidas, _ = cv2.connectedComponentsWithStats((~lisa).astype(np.uint8), connectivity=8)
+    grao = ~lisa & (medidas[etiquetas, 4] <= 5)
+    y, x = distance_transform_edt(~lisa, return_distances=False, return_indices=True)
+    fundo = saida[y, x]
+    saida[grao] = fundo[grao]
+    # Cada píxel de um traço é uma mistura do fundo com uma tinta: procura-se a que o explica melhor.
+    diferenca, tintas = suave - fundo, [(0, 0, 0), *TINTAS_FINAS, (255, 255, 255)]
+    restos, partes = [], []
+    for tinta in tintas:
+        v = np.array(tinta, np.float32) - fundo
+        parte = np.clip((diferenca * v).sum(axis=2) / np.maximum((v * v).sum(axis=2), 1), 0, 1)
+        resto = np.abs(diferenca - parte[:, :, None] * v).max(axis=2)
+        restos.append(np.where(np.abs(v).max(axis=2) < 40, 255, resto))
+        partes.append(parte)
+    melhor = np.argmin(restos, axis=0)
+    for k, minimo in enumerate((0.2, 0.3, 0.3), 1):
+        saida[~lisa & ~grao & (melhor == k) & (partes[k] > minimo) & (restos[k] < 36)] = tintas[k]
+    return saida.round().astype(np.uint8)
 
 
 def cores_lisas(rgb, minimo=30):
