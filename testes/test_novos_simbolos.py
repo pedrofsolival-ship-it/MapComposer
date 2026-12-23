@@ -210,3 +210,14 @@ def test_sebe_estreita_e_uma_linha_e_a_arvore_ao_lado_mantem_se():
     assert sum(np.linalg.norm(np.diff([p[:2] for p in s], axis=0), axis=1).sum() for s in sebes) > 330
     assert codigos(objetos).count("418") == 1
     assert len(do_codigo(objetos, "401")) == 1
+
+
+def test_x_verde_nao_e_um_par_de_sebes():
+    img = tela("terreno_aberto_irregular")
+    a = 0.512 * PPP / 25.4
+    for cor, largura in (("branco", 7.0), ("verde", 4.0)):
+        for s in (1, -1):
+            traco(img, [(200 - a, 200 - s * a), (200 + a, 200 + s * a)], cor, largura)
+    vistos = codigos(reconhecer(reduzir(img), PPP))
+    assert vistos.count("419") == 1
+    assert "410.1" not in vistos

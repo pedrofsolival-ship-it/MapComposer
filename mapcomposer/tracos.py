@@ -440,6 +440,8 @@ def extrair_sebes(rgb, mm):
             comprido = _comprimento(pontos)
             if comprido < 3 * mm and np.linalg.norm(pontos[0] - pontos[-1]) < 0.6 * comprido:
                 continue  # a volta de uma árvore
+            if comprido < 1.9 * mm and _cruzada(pontos, cor, mm):
+                continue  # um x verde (419)
             if comprido > 1.1 * mm:
                 achadas.append(ajustar_linha(pontos, mm, validos))
                 pontas += [pontos[0], pontos[-1]]
@@ -463,6 +465,18 @@ def extrair_sebes(rgb, mm):
         limpa = limpa.copy()
         limpa[certo] = np.array(list(PALETA.values()), np.uint8)[fundo[certo]]
     return linhas, limpa
+
+
+def _cruzada(pontos, cor, mm):
+    """Verdadeiro se outro traço da mesma cor atravessar a linha perto do meio."""
+    u = pontos[-1] - pontos[0]
+    n = np.array([-u[1], u[0]]) / max(np.linalg.norm(u), 1e-9)
+    for k in np.linspace(0.3, 0.7, 9):
+        p = pontos[int(k * (len(pontos) - 1))]
+        lados = [np.round(p + s * d * mm * n).astype(int) for s in (-1, 1) for d in (0.25, 0.4)]
+        if all(0 <= x < cor.shape[1] and 0 <= y < cor.shape[0] and cor[y, x] for x, y in lados):
+            return True
+    return False
 
 
 def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
