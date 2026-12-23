@@ -139,11 +139,12 @@ def test_a_ponta_de_uma_linha_desenha_se_cortada_a_direito(graus):
     assert -1.5 < ao_longo.min() and ao_longo.max() < 51.5
 
 
-def test_muro_de_linha_media_em_ziguezague_nao_se_parte_nas_quinas():
+@pytest.mark.parametrize("largura", [0.25, 0.27])
+def test_muro_de_linha_media_em_ziguezague_nao_se_parte_nas_quinas(largura):
     img = tela("terreno_aberto")
     p = [(290, 90), (245, 145), (235, 137), (195, 182), (204, 192), (110, 310)]
-    traco(img, p, "preto", 0.25 * MM)
-    r = [a[0] for c, _, a in reconhecer(reduzir(img), PPP) if c in MUROS or c == omap.MURALHA]
-    assert len(r) == 1
-    q = np.array(achatar(r[0]))
-    assert all(np.linalg.norm(q - v, axis=1).min() < 2.5 for v in p[1:-1])
+    traco(img, p, "preto", largura * MM)
+    r = [(c, a[0]) for c, _, a in reconhecer(reduzir(img), PPP) if c in MUROS]
+    assert len(r) == 1 and r[0][0] in (omap.MURO_LISO, "515")  # nem partido nem com pontos nas quinas
+    q = np.array(achatar(r[0][1]))
+    assert all(np.linalg.norm(q - v, axis=1).min() < 0.2 * MM for v in p[1:-1])

@@ -242,7 +242,8 @@ def _muros_transponiveis(objetos, escuro, mm):
         medidas = [c.pe(p) for c in cadeias]
         k = min(range(len(cadeias)), key=lambda i: abs(medidas[i][1]), default=None)
         if k is not None and abs(medidas[k][1]) < 0.32 * mm:
-            dos_pontos[k].append(medidas[k][0])
+            if not _so_uma_quina(p, cadeias[k], medidas[k][0], escuro, mm):
+                dos_pontos[k].append(medidas[k][0])
             continue
         linha = _seguir_do_ponto(p, escuro, mm)
         if linha is None:
@@ -260,6 +261,14 @@ def _muros_transponiveis(objetos, escuro, mm):
         saida.append(muro)
     saida += [("513.2", "linha", [c]) for c in pequenos]
     return resto + saida
+
+
+def _so_uma_quina(p, linha, s, escuro, mm):
+    """Numa quina viva o traço alarga sem haver ponto: à volta de um ponto, ou de meio, haveria mais preto."""
+    if all(abs(c - s) > 0.3 * mm for c in linha.cantos(65)):
+        return False
+    volta = np.radians(np.arange(0, 360, 10))
+    return np.mean([_tinta(escuro, p + 0.25 * mm * np.array([np.cos(a), np.sin(a)])) > 0.5 for a in volta]) < 0.58
 
 
 def _ponta_fina(linha, grossas, escuro, mm):
