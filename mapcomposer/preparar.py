@@ -99,6 +99,9 @@ def adaptar_cores(rgb):
     # O avivamento altera os traços coloridos, que não têm zonas lisas: ficam com a cor certa.
     for nome in set(VARIANTES.values()):
         novas[np.abs(novas - np.array(PALETA[nome])).max(axis=1) < 42] = PALETA[nome]
+    # Uma curva de nível impressa sobre o verde fica quase preta, mas avermelhada.
+    r, g, b = unicas.T.astype(float)
+    novas[(r > 30) & (r < 170) & (g < 0.56 * r) & (b < 0.3 * r)] = PALETA["castanho"]
     return np.clip(np.round(novas), 0, 255).astype(np.uint8)[inverso.reshape(-1)].reshape(rgb.shape), sem_par
 
 
@@ -177,14 +180,22 @@ def reforcar_tracos(rgb, mm):
     contraste = np.clip(1 - claridade / np.maximum(vizinha, 1), 0, 1)
     escuro = np.where((contraste > 0.4) & ~lisa, np.maximum(escuro, contraste), escuro)
     escuro[contraste < 0.08] = 0  # passagem de uma cor clara para outra mais escura
+    # Uma curva de nível sobre o verde de uma árvore é escura, mas continua castanha.
+    verde = np.abs(cor - np.array(PALETA["verde"], np.float32)).max(axis=2) < 60
+    perto = cv2.dilate(verde.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    acastanhado = perto & (cor[:, :, 0] - cor[:, :, 2] > 18) & (cor[:, :, 0] >= cor[:, :, 1] - 6)
+    escuro[acastanhado] = 0
     # Uma faixa cinzenta estreita também não tem zona lisa, mas não é um traço.
     cinzento = np.abs(cor - np.array(PALETA["edificio"], np.float32)).max(axis=2) < 16
     escuro[cinzento & (cv2.blur(cinzento.astype(np.float32), (3, 3)) > 0.5)] = 0
-    escuro[claridade < 60] = 1
+    escuro[(claridade < 60) & ~acastanhado] = 1
     lado = max(3, int(round(0.13 * mm)) | 1)
     maximo = cv2.dilate(escuro, np.ones((lado, lado), np.uint8))
     fraco = (escuro > 0) & (maximo > 0.45) & (maximo < 0.98)
     novo = np.where(fraco, np.minimum(escuro / np.maximum(maximo, 0.01), 1), escuro)
     saida = np.where(fraco[:, :, None], fundo * (1 - novo[:, :, None]), cor).round().astype(np.uint8)
-    saida[(saida.max(axis=2) < 75) & ~lisa] = 0
+    # Numa faixa amarela estreita entre dois traços, o avivamento altera a cor mas não o tom.
+    r, g, b = (saida[:, :, i].astype(np.float32) for i in range(3))
+    saida[(r > 200) & (g > 0.72 * r) & (g < 0.9 * r) & (b < 105) & ~lisa] = PALETA["terreno_aberto"]
+    saida[(saida.max(axis=2) < 75) & ~lisa & ~acastanhado] = 0
     return saida

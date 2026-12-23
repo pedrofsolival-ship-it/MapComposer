@@ -18,7 +18,7 @@ from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos, extrair_triangulos
 from .preparar import preparar
 from .significado import dar_significado
-from .superficies import dividir, extrair_sebes, extrair_superficies
+from .superficies import dividir, extrair_faixas, extrair_superficies
 from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
@@ -60,6 +60,8 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     _limpar_sob_pontos(base, pontos, mm)
     escadas = extrair_escadas(rgb, mm, sob_triangulos)
     unir_sob_escadas(base, escadas, mm)
+    # Os restos de um ponto cinzento atrás de uma árvore não são um edifício.
+    base = _sem_restos(base, discos, mm)
     com_coberturas = completar_coberturas(base, ocupado, mm)
     coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True, detalhe_mm=0.09,
                                tinta=tinta, largura_mm=0.1, classes_visiveis=classes, rgb=rgb)
@@ -83,15 +85,20 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     if not vazio.all():
         vizinho = preencher(mapa, vazio)
         mapa = np.where(vazio & ~tapado, vizinho, mapa)
+    amarelas, faixa = extrair_faixas(classes, discos, mm, "terreno_aberto", _cheios(abertos, mapa.shape))
+    mapa = np.where(faixa, INDICE["terreno_aberto"], mapa).astype(np.uint8)
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
     objetos += [(s, "area", p) for s, p in tramas]
-    objetos += [("410", "area", p) for p in extrair_sebes(classes, discos, mm)]
+    objetos += [("410", "area", p) for p in extrair_faixas(classes, discos, mm)[0]]
     objetos += remendos
-    objetos += [("401", "area", p) for p in abertos]
+    objetos += [("401", "area", p) for p in abertos + amarelas]
     objetos += [("522", "area", p) for p in coberturas]
     objetos += [("521", "area", p) for p in edificios]
     objetos += [("714", "area", p) for p in extrair_roxas(rgb, base, mm)]
+    # O miolo de uma cruz também lembra um triângulo.
+    triangulos = [t for t in triangulos if all(np.hypot(*(np.mean(t, axis=0)[:2] - (x, y))) > 0.7 * mm
+                                            for s, x, y, _ in pontos if s == "531")]
     objetos += [(omap.TRIANGULO, "area", [t]) for t in triangulos]
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
@@ -142,6 +149,17 @@ def _reunir_arvores(inteiras, encaixadas, mm):
         inteiras = [a for a in inteiras if a not in iguais]
         novas.append((simbolo, x, y))
     return inteiras + novas, novas
+
+
+def _sem_restos(base, discos, mm):
+    """Retira das classes os bocadinhos de edifício que estão quase todos debaixo de árvores."""
+    edificio = (base == INDICE["edificio"]).astype(np.uint8)
+    n, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(edificio, connectivity=4)
+    sob = np.bincount(etiquetas[discos], minlength=n)
+    restos = (medidas[:, 4] < 0.6 * mm * mm) & (sob > 0.35 * medidas[:, 4])
+    restos[0] = False
+    tirar = restos[etiquetas]
+    return np.where(tirar, preencher(base, tirar | (base == INDICE["preto"])), base) if tirar.any() else base
 
 
 def _discos(arvores, forma, mm):

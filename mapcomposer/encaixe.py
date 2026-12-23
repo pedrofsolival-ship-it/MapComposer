@@ -178,7 +178,7 @@ def procurar_vegetacao(rgb, mm):
     cheio, visto = s.media(verde, _reduzir(r < 0.07))
     # O ponto do meio é uma mistura de verde e branco, nunca a cor do terreno.
     frio = ((rgb[:, :, 2].astype(np.float32) - rgb[:, :, 0]) > -20).astype(np.float32)
-    s.filtrar((visto >= 0.3) & (cheio < 0.93) & (s.media(frio, _reduzir(r < 0.07))[0] > 0.6))
+    s.filtrar((visto >= 0.3) & (cheio < 0.93) & (cheio < s.nota - 0.08) & (s.media(frio, _reduzir(r < 0.07))[0] > 0.6))
     nota = s.mapa()
     for _, p, q in _picos(nota, 0.75, 0.45 * mm):
         if all(np.hypot(p - u, q - v) > (0.75 if c != "418" else 0.4) * mm for c, u, v, _ in achados):

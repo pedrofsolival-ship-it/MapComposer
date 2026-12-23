@@ -90,7 +90,7 @@ def _pontos_redondos(rgb, mm, ocupado):
         if not 0.1 < r.area / mm ** 2 < 0.21 or r.eccentricity > 0.55 or r.solidity < 0.88:
             continue
         lados = cv2.minAreaRect(r.coords[:, ::-1].astype(np.float32))[1]
-        if r.area > 0.9 * (lados[0] + 1) * (lados[1] + 1):
+        if not 0.64 < r.area / ((lados[0] + 1) * (lados[1] + 1)) < 0.9:
             continue
         y0, x0, y1, x1 = r.bbox
         janela = np.s_[max(y0 - 2, 0):y1 + 2, max(x0 - 2, 0):x1 + 2]

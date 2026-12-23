@@ -76,18 +76,23 @@ def _poligonos(mascara, mm, tolerancia_mm, tinta):
     return poligonos
 
 
-def extrair_sebes(classes, discos, mm):
-    """Faixas verdes estreitas e compridas (410), que não são árvores."""
-    verde = (classes == INDICE["verde"]) & ~discos
+def extrair_faixas(classes, discos, mm, nome="verde", representado=None):
+    """Faixas estreitas e compridas de uma cor (sebes, canteiros), que não são árvores nem estão já representadas.
+
+    Devolve (polígonos, máscara).
+    """
+    verde = (classes == INDICE[nome]) & ~discos
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.5 * mm) | 1,) * 2)
     largas = cv2.dilate(cv2.morphologyEx(verde.astype(np.uint8), cv2.MORPH_OPEN, disco), np.ones((5, 5), np.uint8)) > 0
-    estreito = cv2.morphologyEx((verde & ~largas).astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-    etiquetas = label(estreito, connectivity=2)
+    etiquetas = label(verde & ~largas, connectivity=2)
     mascara = np.zeros(classes.shape, bool)
     for r in regionprops(etiquetas):
-        if r.area > 0.12 * mm * mm and r.axis_major_length > max(0.9 * mm, 3 * r.axis_minor_length):
-            mascara[etiquetas == r.label] = True
+        if r.area > max(0.12 * mm * mm, 1.7 * r.axis_major_length) and r.axis_major_length > max(0.9 * mm, 3 * r.axis_minor_length):
+            esta = etiquetas == r.label
+            if representado is None or representado[esta].mean() < 0.6:
+                mascara[esta] = True
     # Um traço preto por cima não a parte, e a faixa prolonga-se até meio do contorno.
     escuro = classes == INDICE["preto"]
     alargada = cv2.dilate(mascara.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    return _poligonos(mascara | (alargada & escuro), mm, 0.045, None) if mascara.any() else []
+    mascara |= alargada & escuro
+    return (_poligonos(mascara, mm, 0.045, None) if mascara.any() else []), mascara

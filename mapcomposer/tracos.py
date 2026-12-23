@@ -74,6 +74,9 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
         if 2 * np.median([raio[q] for q in c]) < 0.5 * medida and medida > 0.15 * mm:
             continue  # orla de um traço que já está desenhado
         classe = _classes_de_largura((esquerda + direita) / mm, mm, fina_mm)
+        if len(pontos) < 1.3 * mm:  # junto à base, a medida apanha o traço de onde o risco sai
+            cheio = 2 * np.median([raio[q] for q in c]) / mm
+            classe = np.minimum(classe, 0 if cheio < fina_mm - 0.03 else 1 if cheio < 0.27 else 2)
         trocos = _trocos(classe)
         for a, b in trocos:
             corte = slice(a, min(b + 1, len(centrados)))
