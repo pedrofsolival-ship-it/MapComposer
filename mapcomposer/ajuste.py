@@ -1,10 +1,15 @@
 """Ajuste fino das formas ao traço preto da imagem."""
 
+from itertools import product
+
 import cv2
 import numpy as np
 
 from .cores import INDICE
+from .curvas import _curvas, _ponta
 from .formas import CURVA, achatar
+
+RECUOS = (0.35, 0.8)  # mm, do princípio de uma curva à quina que ela substitui
 
 
 def fundo_visivel(classes):
@@ -67,58 +72,224 @@ def encostar_quinas(linha, traco, fundo, mm, largura_mm=0.4, alcance_mm=0.35, fe
     return linha
 
 
-def preferir(candidatos, contorno, escuridao, ignorar, mm, largura_mm, fechado):
-    """Dos vários ajustes da mesma linha, o que desenhado mais se parece com a imagem.
+class Comparador:
+    """Mede quanto uma linha, desenhada com a sua espessura, difere da imagem.
 
     contorno: pontos densos de partida. escuridao: 0 a 1 por píxel. ignorar: píxeis que
     pertencem a outros símbolos.
     """
-    folga = int(largura_mm * mm) + 4
-    a = np.maximum(np.floor(contorno.min(0)).astype(int) - folga, 0)
-    b = np.minimum(np.ceil(contorno.max(0)).astype(int) + folga + 1, escuridao.shape[::-1])
-    janela = (slice(a[1], b[1]), slice(a[0], b[0]))
-    pista = np.zeros((b[1] - a[1], b[0] - a[0]), np.uint8)
-    cv2.polylines(pista, [np.round(contorno - a).astype(np.int32)], fechado, 1, int(largura_mm * mm + 0.3 * mm))
-    conta = (pista > 0) & ~ignorar[janela]
 
-    def erro(linha):
-        # Uma quina escondida por outro símbolo não conta no erro, mas não se pode cortar.
-        ida, volta = _afastamento(np.array(achatar(linha), float), contorno, fechado)
-        if volta > 0.25 * mm or ida > 0.5 * mm:  # os píxeis comem as pontas agudas: mais folga
-            return 1e9
-        tela = np.zeros((pista.shape[0] * 4, pista.shape[1] * 4), np.uint8)
+    def __init__(self, contorno, escuridao, ignorar, mm, largura_mm, fechado):
+        self.contorno, self.mm, self.largura, self.fechado = contorno, mm, largura_mm * mm, fechado
+        folga = int(self.largura) + 4
+        self.canto = a = np.maximum(np.floor(contorno.min(0)).astype(int) - folga, 0)
+        b = np.minimum(np.ceil(contorno.max(0)).astype(int) + folga + 1, escuridao.shape[::-1])
+        janela = (slice(a[1], b[1]), slice(a[0], b[0]))
+        pista = np.zeros((b[1] - a[1], b[0] - a[0]), np.uint8)
+        cv2.polylines(pista, [np.round(contorno - a).astype(np.int32)], fechado, 1,
+                      int(self.largura + 0.3 * mm))
+        self.conta = (pista > 0) & ~ignorar[janela]
+        self.escuridao = escuridao[janela]
+
+    def diferencas(self, linha, zona=None):
+        """Diferença por píxel, só na faixa em redor da linha. zona: (x0, y0, x1, y1), relativa ao canto."""
+        x0, y0, x1, y1 = zona or (0, 0, *self.conta.shape[::-1])
+        altura, largura, canto = y1 - y0, x1 - x0, self.canto + (x0, y0)
+        tela = np.zeros((altura * 4, largura * 4), np.uint8)
         p = np.array(achatar(linha), float)
-        p = np.vstack([p[-1:], p, p[:2]]) if fechado else np.vstack([p[:1], p, p[-1:]])
-        for q, r, t in zip(p, p[1:], p[2:]):
+        p = np.vstack([p[-1:], p, p[:2]]) if self.fechado else np.vstack([p[:1], p, p[-1:]])
+        vistos = range(len(p) - 2)
+        if zona:
+            folga = 1.5 * self.largura + 2
+            menor, maior = np.minimum(p[:-1], p[1:]) - folga, np.maximum(p[:-1], p[1:]) + folga
+            perto = ((maior >= canto) & (menor <= canto + (largura, altura))).all(1)
+            vistos = np.nonzero(perto[:-1] | perto[1:])[0]
+        for k in vistos:
+            q, r, t = p[k:k + 3]
             if np.linalg.norm(r - q) < 1e-6 or np.linalg.norm(t - r) < 1e-6:
                 r = r + 1e-3
-            for poligono in _traco_em_bico(q, r, t, largura_mm * mm):
-                cv2.fillPoly(tela, [np.round(((poligono - a + 0.5) * 4 - 0.5) * 16).astype(np.int32)], 255, shift=4)
-        cheio = cv2.resize(tela, pista.shape[::-1], interpolation=cv2.INTER_AREA) / 255
-        return float(np.abs(cheio - escuridao[janela])[conta].sum())
-    def lados(linha):
-        return len(linha) - 2 * sum(bool(p[2] & CURVA) for p in linha)
-    # Um ajuste com mais lados tem de compensar essa complicação.
-    simples = lados(candidatos[0])
-    erros = [erro(c) * (1 + 0.02 * max(lados(c) - simples, 0)) for c in candidatos]
-    # O primeiro só cede a uma melhoria clara.
-    melhor = int(np.argmin(erros))
-    return candidatos[melhor if erros[melhor] < 0.96 * erros[0] else 0]
+            for poligono in _traco_em_bico(q, r, t, self.largura):
+                cv2.fillPoly(tela, [np.round(((poligono - canto + 0.5) * 4 - 0.5) * 16).astype(np.int32)],
+                             255, shift=4)
+        cheio = cv2.resize(tela, (largura, altura), interpolation=cv2.INTER_AREA) / 255
+        corte = (slice(y0, y1), slice(x0, x1))
+        return np.abs(cheio - self.escuridao[corte]) * self.conta[corte]
+
+    def aceitavel(self, linha):
+        # Uma quina escondida por outro símbolo não conta no erro, mas não se pode cortar.
+        ida, volta = _afastamento(np.array(achatar(linha), float), self.contorno, self.fechado)
+        return volta <= 0.25 * self.mm and ida <= 0.5 * self.mm  # os píxeis comem as pontas agudas: mais folga
+
+    def preferir(self, candidatos):
+        """Dos vários ajustes da mesma linha, o que desenhado mais se parece com a imagem."""
+        def lados(linha):
+            return len(linha) - 2 * sum(bool(p[2] & CURVA) for p in linha)
+        # Um ajuste com mais lados tem de compensar essa complicação.
+        simples = lados(candidatos[0])
+        erros = [float(self.diferencas(c).sum()) * (1 + 0.02 * max(lados(c) - simples, 0))
+                 if self.aceitavel(c) else 1e9 for c in candidatos]
+        # O primeiro só cede a uma melhoria clara.
+        melhor = int(np.argmin(erros))
+        return candidatos[melhor if erros[melhor] < 0.96 * erros[0] else 0]
+
+    def arredondar(self, linha, eixo, ganho_min=12.0):
+        """Troca quinas seguidas (uma a quatro) por curvas, onde o desenho fica mais parecido com a imagem.
+
+        eixo: pontos no meio do traço, pelos quais passam as curvas novas.
+        """
+        linha = [(float(p[0]), float(p[1]), p[2]) for p in linha]
+        linha = self._arredondar(linha, eixo, ganho_min)
+        if self.fechado:
+            # As quinas repartidas entre o fim e o princípio do anel veem-se noutra ordem.
+            meio = len(linha) // 2
+            while meio and any(p[2] & CURVA for p in linha[max(meio - 2, 0):meio]):
+                meio -= 1
+            linha = self._arredondar(linha[meio:] + linha[:meio], eixo, ganho_min)
+        return linha
+
+    def _arredondar(self, linha, eixo, ganho_min):
+        i = 0 if self.fechado else 1
+        while i < len(linha):
+            melhor = None
+            for quantas in (1, 2, 3, 4):
+                cheio = self._bico_cheio(linha, i) if quantas == 1 else None
+                if cheio:
+                    continue
+                trocas = _curvar(linha, eixo, i, quantas, self.fechado, self.mm)
+                if not trocas:
+                    continue
+                # Quinas seguidas para o mesmo lado são um arco mal cortado: basta não ficar pior.
+                minimo = 0.5 if trocas[0].em_arco else ganho_min
+                if cheio is False:
+                    minimo = ganho_min / 2
+                zona = self._zona(trocas)
+                antes = np.maximum(self.diferencas(linha, zona) - 0.2, 0).sum()
+                for nova in trocas:
+                    ganho = antes - np.maximum(self.diferencas(nova, zona) - 0.2, 0).sum() - 1.5 * (nova.curvas - 1)
+                    if ganho > minimo and (melhor is None or ganho > melhor[0]):
+                        melhor = ganho, nova
+            if melhor:
+                linha = melhor[1]
+            i += 1
+        return linha
+
+    def _bico_cheio(self, linha, i):
+        """Se o traço da imagem chega ao bico da quina i; None se o ângulo for pequeno para o saber."""
+        a, b, c = (np.array(linha[k % len(linha)][:2]) for k in (i - 1, i, i + 1))
+        u, w = ((q - p) / max(np.linalg.norm(q - p), 1e-9) for p, q in ((a, b), (b, c)))
+        fora = u - w
+        bico = self.largura / 2 / np.sqrt(max((1 + u @ w) / 2, 0.1))
+        if bico < 0.6 * self.largura:
+            return None
+        x, y = np.round(b + fora / max(np.linalg.norm(fora), 1e-9) * max(0.75 * bico - 0.5, 0) - self.canto).astype(int)
+        altura, largura = self.escuridao.shape
+        return not (0 <= x < largura and 0 <= y < altura) or self.escuridao[y, x] > 0.5
+
+    def _zona(self, trocas):
+        """Retângulo que contém tudo o que muda."""
+        pontos = np.array([p[:2] for t in trocas for p in t.mexidos])
+        a = np.maximum(np.floor(pontos.min(0) - self.canto - self.largura).astype(int) - 2, 0)
+        b = np.minimum(np.ceil(pontos.max(0) - self.canto + self.largura).astype(int) + 3, self.conta.shape[::-1])
+        b = np.maximum(b, a + 1)
+        return int(a[0]), int(a[1]), int(b[0]), int(b[1])
+
+
+class _Troca(list):
+    """Linha com curvas novas; `mexidos` são os pontos antigos e novos dessa parte."""
+
+
+def _curvar(linha, eixo, i, quantas, fechado, mm):
+    """Linhas em que as `quantas` quinas a partir de i dão lugar a uma curva pelo eixo do traço."""
+    n = len(linha)
+    if i + quantas > n or fechado and n < quantas + 2 or not fechado and i + quantas >= n:
+        return []
+    indices = [(i + k) % n for k in range(-1, quantas + 1)]
+    def curva_em(k):
+        return (fechado or 0 <= k < n) and bool(linha[k % n][2] & CURVA)
+    fim = i + quantas - 1
+    # As quinas têm de ser vértices, ligados entre si por lados retos.
+    if any(curva_em(i - 1 - k) for k in range(2)) or any(curva_em(k) for k in range(i, fim)):
+        return []
+    reto_antes, reto_depois = not curva_em(i - 3), not curva_em(fim)
+    if quantas == 1 and not (reto_antes and reto_depois):
+        return []
+    a, b, c, d = (np.array(linha[k][:2]) for k in (indices[0], indices[1], indices[-2], indices[-1]))
+    antes, depois = np.linalg.norm(b - a), np.linalg.norm(d - c)
+    if quantas > 1 and np.linalg.norm(c - b) > 2.5 * mm or min(antes, depois) < 1:
+        return []
+    u, w = (b - a) / antes, (d - c) / depois
+    cantos = np.array([linha[k][:2] for k in indices])
+    lados = np.diff(cantos, axis=0)
+    voltas = np.degrees([np.arctan2(m[0] * v[1] - m[1] * v[0], m @ v) for m, v in zip(lados, lados[1:])])
+    if np.abs(voltas).min() < 10:
+        return []
+    em_arco = quantas > 1 and (np.sign(voltas) == np.sign(voltas[0])).all() and \
+        10 < np.abs(voltas).min() and np.abs(voltas).max() < 65 and \
+        np.linalg.norm(lados[1:-1], axis=1).max() < 0.9 * mm
+    if quantas > 1 and not em_arco:
+        return []
+    linhas = []
+    # Cada ponta da curva fica num ponto do lado reto ou, com direção livre, na quina seguinte.
+    if reto_antes:
+        inicios = [(b - u * min(r * mm, 0.9 * antes), u) for r in RECUOS if r == RECUOS[0] or r * mm < antes]
+        inicios += [(a, None)] if i > 0 and antes < 1.2 * mm else []
+    else:
+        inicios = [(b, u)]
+    if reto_depois:
+        fins = [(c + w * min(r * mm, 0.9 * depois), w) for r in RECUOS if r == RECUOS[0] or r * mm < depois]
+        fins += [(d, None)] if i + quantas < n and depois < 1.2 * mm else []
+    else:
+        fins = [(c, w)]
+    for (p, t0), (q, t1) in product(inicios, fins):
+        ia, ib = (int(((eixo - x) ** 2).sum(1).argmin()) for x in (p, q))
+        troco = np.vstack([eixo[ia:], eixo[:ib + 1]]) if fechado and ib < ia else eixo[ia:ib + 1]
+        if len(troco) < 6:
+            continue
+        comprido = np.linalg.norm(np.diff(troco, axis=0), axis=1).sum()
+        if comprido > 1.6 * (np.linalg.norm(p - b) + np.linalg.norm(b - c) + np.linalg.norm(c - q)):
+            continue
+        if _distancias(troco, cantos).max() < 0.7:
+            continue  # as quinas já passam pelo eixo do traço
+        troco = np.vstack([p, troco[1:-1], q])
+        curvas = _curvas(troco, _ponta(troco, True, mm)[1] if t0 is None else t0,
+                         _ponta(troco, False, mm)[1] if t1 is None else t1, 0.04 * mm, 6)
+        if len(curvas) > 3:
+            continue
+        novos = []
+        for z in curvas:
+            novos += [(*z[0], CURVA), (*z[1], 0), (*z[2], 0)]
+        antigos = linha[:i]
+        novos[0] = (*p, linha[i][2] | CURVA)
+        if t0 is None:
+            novos[0] = (*a, linha[i - 1][2] | CURVA)
+            antigos = linha[:i - 1]
+        if t1 is not None:
+            novos.append((*q, 0 if reto_depois else linha[fim][2]))
+        nova = _Troca(antigos + novos + linha[i + quantas:])
+        nova.mexidos = [a, b, c, d, *(linha[k][:2] for k in indices), *(z[:2] for z in novos)]
+        nova.curvas, nova.em_arco = len(curvas), em_arco
+        linhas.append(nova)
+    return linhas
+
+
+def _distancias(pontos, linha):
+    """Distância de cada ponto à linha de segmentos."""
+    vetores = np.diff(linha, axis=0)
+    tamanhos = np.maximum((vetores ** 2).sum(1), 1e-9)
+    saida = []
+    for k in range(0, len(pontos), 400):
+        d = pontos[k:k + 400, None] - linha[None, :-1]
+        t = np.clip((d * vetores).sum(2) / tamanhos, 0, 1)
+        saida.append(((d - t[..., None] * vetores) ** 2).sum(2).min(1) ** 0.5)
+    return np.concatenate(saida)
 
 
 def _afastamento(linha, contorno, fechado):
     """Maior distância da linha aos pontos densos do contorno, e destes à linha."""
     if fechado:
         linha = np.vstack([linha, linha[:1]])
-    vetores = np.diff(linha, axis=0)
-    tamanhos = np.maximum((vetores ** 2).sum(1), 1e-9)
-    pior = 0.0
-    for k in range(0, len(contorno), 400):
-        d = contorno[k:k + 400, None] - linha[None, :-1]
-        t = np.clip((d * vetores).sum(2) / tamanhos, 0, 1)
-        pior = max(pior, float(((d - t[..., None] * vetores) ** 2).sum(2).min(1).max()))
     ida = max(float(((contorno - p) ** 2).sum(1).min()) for p in linha)
-    return ida ** 0.5, pior ** 0.5
+    return ida ** 0.5, float(_distancias(contorno, linha).max())
 
 
 def _coberto(pontos, fundo, mm):

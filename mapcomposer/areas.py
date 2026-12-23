@@ -5,7 +5,7 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from skimage.measure import find_contours, label, regionprops
 
-from .ajuste import encostar_quinas, fundo_visivel, preferir, retirar_quinas_a_mais
+from .ajuste import Comparador, encostar_quinas, fundo_visivel, retirar_quinas_a_mais
 from .cores import INDICE
 from .curvas import ajustar_linha, centrar, quinas_vivas, tinta_no_ponto
 from .formas import area, regularizar, sem_colineares
@@ -80,8 +80,10 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                 validos &= ~alheio[yx[:, 0], yx[:, 1]]
                 outro = ajustar_linha(centrados, mm, validos, fechado=True, tinta=no_traco,
                                       sugeridos=quinas_vivas(anel, True))[:-1]
+                comparador = Comparador(pontos, escuridao, alheio, mm, largura_mm, True)
                 if len(outro) >= 3:
-                    anel = preferir([anel, outro], pontos, escuridao, alheio, mm, largura_mm, True)
+                    anel = comparador.preferir([anel, outro])
+                anel = comparador.arredondar(anel, centrados)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
         if aneis:

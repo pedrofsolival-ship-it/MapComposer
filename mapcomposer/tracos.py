@@ -6,7 +6,7 @@ from scipy.ndimage import distance_transform_edt, median_filter
 from skimage.measure import find_contours, label, regionprops
 from skimage.morphology import skeletonize
 
-from .ajuste import preferir
+from .ajuste import Comparador
 from .cores import INDICE, PALETA
 from .curvas import ajustar_linha, centrar, tinta_no_ponto
 from .formas import CURVA, achatar, area, regularizar
@@ -77,7 +77,8 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25):
             if inteiro and fechado and len(outra) >= 3:
                 outra = [*outra, (*outra[0][:2], 0)]
             if len(outra) >= 2:
-                linha = preferir([linha, outra], troco, escuridao, sem_certeza, mm, larga, False)
+                comparador = Comparador(troco, escuridao, sem_certeza, mm, larga, False)
+                linha = comparador.arredondar(comparador.preferir([linha, outra]), troco)
             if classe[a] != 1:
                 linhas.append((SIMBOLO_POR_LARGURA[classe[a]], "linha", linha))
             else:
