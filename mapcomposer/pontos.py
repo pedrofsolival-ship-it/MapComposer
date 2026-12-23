@@ -240,10 +240,8 @@ def _melhor(tinta, regiao, modelos, mm):
     lado = int(2.4 * mm)
     cy, cx = (y0 + y1 - 1) / 2, (x0 + x1 - 1) / 2
     oy, ox = int(round(cy - lado / 2)), int(round(cx - lado / 2))
-    proprio = np.zeros(tinta.shape, bool)
-    proprio[y0:y1, x0:x1] = regiao.image
-    alto = np.pad(tinta * proprio, lado)
-    janela = alto[oy + lado:oy + 2 * lado, ox + lado:ox + 2 * lado]
+    janela = np.zeros((lado, lado), tinta.dtype)  # a mancha tem menos de 2 mm: cabe na janela
+    janela[y0 - oy:y1 - oy, x0 - ox:x1 - ox] = tinta[y0:y1, x0:x1] * regiao.image
     melhor = (0, None, 0, 0, 0)
     for nome, partes in modelos.items():
         passo = SIMETRIA[nome]

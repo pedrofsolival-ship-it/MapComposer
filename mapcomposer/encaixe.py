@@ -119,7 +119,10 @@ def _picos(nota, minimo, raio):
 
 def _centro(nota, x, y):
     """Máximo da nota com precisão inferior ao píxel."""
-    z = np.pad(nota, 2)[y:y + 5, x:x + 5]
+    z = np.zeros((5, 5), nota.dtype)
+    recorte = nota[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3]
+    dy, dx = max(2 - y, 0), max(2 - x, 0)
+    z[dy:dy + recorte.shape[0], dx:dx + recorte.shape[1]] = recorte
     p = np.maximum(z - (z.max() - 0.12), 0)
     if not p.any():
         return float(x), float(y)
