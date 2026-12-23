@@ -12,7 +12,7 @@ PILAR_ALONGADO = "522.2"  # não existe na norma: criado a partir do muro (515)
 MURO_LISO, PONTO_DE_MURO, MEIO_PONTO_DE_MURO = "513.7", "513.8", "513.9"  # idem, a partir de 513.1 e 513.2
 TRIANGULO = "512.9"  # idem, a partir do interior dos edifícios (521.3)
 AUXILIARES = {
-    TRIANGULO: ("521.3", "Underpass, triangle", "Triângulo preto de uma passagem inferior."),
+    TRIANGULO: ("521.3", "Bridge or tunnel entrance (ISSprOM 2019-2: 512.1)", "Triângulo da entrada de uma ponte ou de um túnel."),
     PILAR_ALONGADO: ("515", "Pillar, elongated", "Pilar alongado sob uma cobertura."),
     MURO_LISO: ("513.1", "Passable wall, without dots", "Muro transponível sem os pontos."),
     PONTO_DE_MURO: ("513.1", "Passable wall, dot", "Ponto de um muro transponível."),
@@ -200,12 +200,12 @@ def ler(ficheiro):
     return objetos
 
 
-def ler_coordenadas(texto):
-    """Divide o texto das coordenadas de um objeto em anéis de (x, y, marca)."""
+def ler_coordenadas(texto, marcas=1):
+    """Divide o texto das coordenadas de um objeto em anéis de (x, y, marca); `marcas`: as que ficam."""
     aneis, atual = [], []
     for item in re.findall(r"[^;]+", texto or ""):
         v = [int(n) for n in item.split()]
-        atual.append((v[0], v[1], v[2] & 1 if len(v) > 2 else 0))
+        atual.append((v[0], v[1], v[2] & marcas if len(v) > 2 else 0))
         if len(v) > 2 and v[2] & 16:
             aneis.append(atual)
             atual = []

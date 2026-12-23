@@ -15,6 +15,7 @@ from .formas import achatar
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
 from .pontos import extrair_pontos, extrair_triangulos
+from .significado import dar_significado
 from .superficies import dividir, extrair_superficies
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
@@ -111,6 +112,7 @@ def reconhecer(rgb, ppp):
     objetos += [("306", "linha", [l]) for l in agua]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
+    objetos = dar_significado(objetos, rgb, mm)
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
 
 

@@ -11,7 +11,7 @@ from .cores import INDICE, PALETA
 from .curvas import ajustar_linha, centrar, tinta_no_ponto
 from .formas import CURVA, achatar, area, regularizar
 from .linhas import juntar, prolongar, tracar
-from .omap import MEIO_PONTO_DE_MURO, MURO_LISO, PONTO_DE_MURO
+from .omap import MURO_LISO, PONTO_DE_MURO
 
 SIMBOLO_POR_LARGURA = ("501.1", MURO_LISO, "515")
 CURVAS_DE_NIVEL = ((0.18, "103"), (0.255, "101"), (9, "102"))  # largura máxima em mm
@@ -86,7 +86,8 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25):
     tracejados, medias = _juntar_tracejados(medias, mm)
     linhas += tracejados
     for linha, _, saliencias in medias:
-        linhas += _muro_passavel(linha, saliencias, mm)
+        linhas.append((MURO_LISO, "linha", linha))
+        linhas += [(PONTO_DE_MURO, "ponto", [(*p, 0)]) for p in saliencias]
     return linhas
 
 
@@ -175,7 +176,7 @@ def _classes_de_largura(larguras, mm):
 
 
 def _saliencias(pontos, esquerda, direita, mm):
-    """Pontos ou meios pontos em cima da linha: [(posição, lado)]. Lado 0: ambos."""
+    """Posições dos pontos ou meios pontos em cima da linha."""
     larga = (np.maximum(esquerda, direita) > 0.19 * mm).astype(int)
     achadas = []
     for a, b in _trocos(larga):
@@ -184,53 +185,8 @@ def _saliencias(pontos, esquerda, direita, mm):
         e, d = esquerda[a:b].max() / mm, direita[a:b].max() / mm
         if max(e, d) < 0.22:
             continue
-        lado = 0 if min(e, d) > 0.21 else (1 if d > e else -1)
-        achadas.append(((pontos[a] + pontos[b - 1]) / 2, lado))
+        achadas.append((pontos[a] + pontos[b - 1]) / 2)
     return achadas
-
-
-def _muro_passavel(linha, saliencias, mm):
-    """Usa o símbolo da norma se os pontos caírem onde ele os desenha; senão, desenha-os à parte."""
-    if not saliencias:
-        return [(MURO_LISO, "linha", linha)]
-    lados = [l for _, l in saliencias]
-    simbolo, fim, passo = ("513.1", 1.875, 3.75) if lados.count(0) * 2 >= len(lados) else ("513.2", 0.85, 1.9)
-    if simbolo == "513.2" and sum(lados) < 0:  # os meios pontos ficam à direita do sentido da linha
-        linha = _inverter(linha)
-        saliencias = [(p, -l) for p, l in saliencias][::-1]
-    pontos = np.array(achatar(linha))
-    vetores = np.diff(pontos, axis=0)
-    tamanhos = np.maximum(np.linalg.norm(vetores, axis=1), 1e-9)
-    acumulado = np.concatenate([[0], np.cumsum(tamanhos)])
-    colocadas = []
-    for p, lado in saliencias:
-        t = np.clip(((p - pontos[:-1]) * vetores).sum(1) / tamanhos ** 2, 0, 1)
-        pe = pontos[:-1] + vetores * t[:, None]
-        i = int(np.linalg.norm(pe - p, axis=1).argmin())
-        colocadas.append((acumulado[i] + t[i] * tamanhos[i], pe[i], np.arctan2(*vetores[i][::-1]), lado))
-    util = acumulado[-1] - 2 * fim * mm
-    n = max(1, round(util / (passo * mm)))
-    previstas = [fim * mm + util * i / n for i in range(n + 1)] if util > 0 else []
-    if len(previstas) == len(colocadas) and all(
-            abs(p - c[0]) < 0.12 * mm for p, c in zip(previstas, colocadas)):
-        return [(simbolo, "linha", linha)]
-    return [(MURO_LISO, "linha", linha)] + [
-        (PONTO_DE_MURO if lado == 0 else MEIO_PONTO_DE_MURO, "ponto",
-         [(*pe, float(angulo) + (np.pi if lado < 0 else 0))]) for _, pe, angulo, lado in colocadas]
-
-
-def _inverter(linha):
-    """A mesma linha percorrida ao contrário, com as marcas de curva no novo início."""
-    saida, i = [], 0
-    trocos = []
-    while i < len(linha) - 1:
-        passo = 3 if linha[i][2] & CURVA else 1
-        trocos.append(linha[i:i + passo + 1])
-        i += passo
-    for t in trocos[::-1]:
-        t = t[::-1]
-        saida += [(*t[0][:2], CURVA if len(t) == 4 else 0)] + [(*p[:2], 0) for p in t[1:-1]]
-    return saida + [(*linha[0][:2], 0)]
 
 
 def _juntar_tracejados(medias, mm):

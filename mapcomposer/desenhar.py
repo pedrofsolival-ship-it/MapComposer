@@ -14,6 +14,7 @@ from .ajuste import _traco_em_bico
 from .cores import PALETA
 from .formas import achatar
 from .omap import NS, ler_coordenadas
+from .significado import TRACO, posicoes
 
 FINO = 4  # subdivisões de cada píxel
 
@@ -129,7 +130,7 @@ class Desenho:
         t = np.linspace(0, 2 * np.pi, 48, endpoint=False)
         self.poligono(cor, [np.column_stack([centro[0] + raio * np.cos(t), centro[1] + raio * np.sin(t)])])
 
-    def linha(self, simbolo, pontos, fechado):
+    def linha(self, simbolo, pontos, fechado, divisoes=()):
         s = simbolo.find(_n("line_symbol"))
         pontos = np.asarray(pontos, float)
         tracos = self.tracejar(pontos, s)
@@ -149,9 +150,14 @@ class Desenho:
             fim = _num(s, "end_length")
             lados = np.linalg.norm(np.diff(pontos, axis=0), axis=1)
             total, acumulado = lados.sum(), np.concatenate([[0], np.cumsum(lados)])
-            n = max(1, round((total - 2 * fim) / passo)) if passo else 1
-            for j in range(n + 1):
-                d = fim + (total - 2 * fim) * j / n
+            if fim and passo:
+                limites = [0, *divisoes, total]
+                sempre = s.get("show_at_least_one_symbol") == "true"
+                lugares = [a + d for a, b in zip(limites, limites[1:]) for d in posicoes(b - a, fim, passo, sempre)]
+            else:
+                n = max(1, round(total / passo)) if passo else 1
+                lugares = [total * j / n for j in range(n + 1)]
+            for d in lugares:
                 i = min(max(np.searchsorted(acumulado, d, "right") - 1, 0), len(lados) - 1)
                 u = (pontos[i + 1] - pontos[i]) / max(lados[i], 1e-9)
                 self.ponto(meio.find(_n("symbol")), pontos[i] + u * (d - acumulado[i]), np.arctan2(u[1], u[0]))
@@ -175,13 +181,13 @@ class Desenho:
                                 for x, y in achatar(p)]) for p in partes]
             self.objeto(e.find(_n("symbol")), partes, angulo)
 
-    def objeto(self, simbolo, partes, angulo=0.0):
+    def objeto(self, simbolo, partes, angulo=0.0, divisoes=()):
         tipo = simbolo.get("type")
         if tipo == "1":
             self.ponto(simbolo, partes[0][0], angulo)
         elif tipo == "2":
             for p in partes:
-                self.linha(simbolo, p, np.linalg.norm(p[0] - p[-1]) < 1 and len(p) > 3)
+                self.linha(simbolo, p, np.linalg.norm(p[0] - p[-1]) < 1 and len(p) > 3, divisoes)
         elif tipo == "4":
             self.poligono(_num(simbolo.find(_n("area_symbol")), "inner_color", -1), partes)
         elif tipo == "16":
@@ -196,13 +202,20 @@ class Desenho:
                 simbolo = self.simbolos.get(o.get("symbol"))
                 if simbolo is None:
                     continue
-                partes = [np.array(achatar(p), float) for p in ler_coordenadas(o.find(_n("coords")).text)]
-                self.objeto(simbolo, partes, -float(o.get("rotation", 0)))
+                aneis = ler_coordenadas(o.find(_n("coords")).text, 1 | TRACO)
+                partes = [np.array(achatar(p), float) for p in aneis]
+                self.objeto(simbolo, partes, -float(o.get("rotation", 0)), _divisoes(aneis[0]))
         tela = np.empty((self.altura * FINO, self.largura * FINO, 3), np.uint8)
         tela[:] = fundo
         for cor in sorted(self.camadas, reverse=True):
             tela[self.camadas[cor] > 0] = self.cores[cor]
         return cv2.resize(tela, (self.largura, self.altura), interpolation=cv2.INTER_AREA)
+
+
+def _divisoes(anel):
+    """Distâncias, desde o início da linha, dos pontos de traço."""
+    return [np.linalg.norm(np.diff(np.array(achatar(anel[:i + 1]), float), axis=0), axis=1).sum()
+            for i, p in enumerate(anel) if p[2] & TRACO]
 
 
 def _deslocar(pontos, d):
