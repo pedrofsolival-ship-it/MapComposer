@@ -259,5 +259,6 @@ def test_traco_curto_entre_dois_edificios_fica_desenhado():
     for y0, y1 in ((80, 190), (199, 300)):
         contorno(img, [(100, y0), (260, y0), (260, y1), (100, y1), (100, y0)], 2.7)
     traco(img, [(260, 185), (260, 204)], "preto", 2.7)
+    traco(img, [(266, 40), (266, 360)], "preto", 2)  # o passeio ao lado não faz dele um risco
     curtos = [np.array([p[:2] for p in a[0]]) for c, t, a in reconhecer(reduzir(img), PPP) if c == "501.1" and t == "linha"]
     assert any(np.abs(p[:, 0] - 260).max() < 1.5 and abs(np.ptp(p[:, 1]) - 9) < 2 for p in curtos)

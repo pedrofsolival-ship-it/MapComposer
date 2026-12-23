@@ -134,8 +134,8 @@ def fechar_vaos(rgb, poligonos, desenhado, mm, alcance_mm=(0.3, 0.9)):
         if n < alcance_mm[0] * mm:
             continue
         x, y = np.round(np.clip(quinas[i] + (quinas[j] - quinas[i]) * np.linspace(0, 1, int(2 * n))[:, None], 0, limites)).astype(int).T
-        meio = slice(len(x) // 3, len(x) - len(x) // 3)
-        if escuro[y, x].mean() > 0.9 and desenhado[y[meio], x[meio]].mean() < 0.5:
+        meio = len(x) // 2
+        if escuro[y, x].mean() > 0.9 and not desenhado[y[meio], x[meio]]:
             candidatos.append((n, i, j))
     usadas, linhas = set(), []
     for _, i, j in sorted(candidatos):

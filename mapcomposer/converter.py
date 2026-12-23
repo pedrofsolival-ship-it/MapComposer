@@ -130,7 +130,6 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
                             ([(t, False) for e in escadas for t in tracos_da_escada(e, mm)], 0.10)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
     vaos = fechar_vaos(rgb, edificios + coberturas, desenhado, mm)
-    objetos += [("501.1", "linha", [l]) for l in vaos]
     desenhado = desenhado | mascara_de_linhas([(l, False) for l in vaos], classes.shape, 0.18 * mm)
     bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm,
                             fina_mm=0.155 if (ppp_de_origem or ppp) > 400 else 0.18, sob_arvores=discos)
@@ -151,6 +150,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
+    objetos += [("501.1", "linha", [l]) for l in vaos]  # só agora, para não passarem por riscos de um muro
     objetos = [n for o in objetos for n in _abrir_contorno(o, rgb, classes, mm)]
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
 
