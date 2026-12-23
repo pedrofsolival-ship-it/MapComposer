@@ -115,9 +115,12 @@ class Comparador:
         corte = (slice(y0, y1), slice(x0, x1))
         return np.abs(cheio - self.escuridao[corte]) * self.conta[corte]
 
-    def aceitavel(self, linha):
+    def _desvios(self, linha):
+        return _afastamento(np.array(achatar(linha), float), self.contorno, self.fechado)
+
+    def _aceitavel(self, desvios):
         # Uma quina escondida por outro símbolo não conta no erro, mas não se pode cortar.
-        ida, volta = _afastamento(np.array(achatar(linha), float), self.contorno, self.fechado)
+        ida, volta = desvios
         return volta <= 0.25 * self.mm and ida <= 0.5 * self.mm  # os píxeis comem as pontas agudas: mais folga
 
     def preferir(self, candidatos):
@@ -126,10 +129,15 @@ class Comparador:
             return len(linha) - 2 * sum(bool(p[2] & CURVA) for p in linha)
         # Um ajuste com mais lados tem de compensar essa complicação.
         simples = lados(candidatos[0])
+        desvios = [self._desvios(c) for c in candidatos]
+        # E cortar um recorte do contorno também custa, mesmo que o resto fique melhor.
         erros = [float(self.diferencas(c).sum()) * (1 + 0.02 * max(lados(c) - simples, 0))
-                 if self.aceitavel(c) else 1e9 for c in candidatos]
-        # O primeiro só cede a uma melhoria clara.
+                 * (1 + 2 * max(d[1] / self.mm - 0.12, 0))
+                 if self._aceitavel(d) else 1e9 * (1 + max(d)) for c, d in zip(candidatos, desvios)]
         melhor = int(np.argmin(erros))
+        if not self._aceitavel(desvios[0]):
+            return candidatos[melhor]  # o menos mau, se nenhum servir
+        # O primeiro só cede a uma melhoria clara.
         return candidatos[melhor if erros[melhor] < 0.96 * erros[0] else 0]
 
     def arredondar(self, linha, eixo, ganho_min=12.0):

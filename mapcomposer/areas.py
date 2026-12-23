@@ -81,8 +81,8 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
                 outro = ajustar_linha(centrados, mm, validos, fechado=True, tinta=no_traco,
                                       sugeridos=quinas_vivas(anel, True))[:-1]
                 comparador = Comparador(pontos, escuridao, alheio, mm, largura_mm, True)
-                if len(outro) >= 3:
-                    anel = comparador.preferir([anel, outro])
+                fiel = regularizar(pontos, mm, tolerancia_mm=0.04, tinta=tinta) if nome != "terreno_aberto" else []
+                anel = comparador.preferir([anel] + [c for c in (outro, fiel) if len(c) >= 3])
                 anel = comparador.arredondar(anel, centrados)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)

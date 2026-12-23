@@ -18,6 +18,7 @@ AUXILIARES = {
     PONTO_DE_MURO: ("513.1", "Passable wall, dot", "Ponto de um muro transponível."),
     MEIO_PONTO_DE_MURO: ("513.2", "Passable retained wall, dot", "Meio ponto de um muro de suporte."),
 }
+ESCADA = "532."  # seguido da largura em centésimos de milímetro; derivado de 532.7
 FECHO = 2 | 16  # ponto de fecho e fim de anel
 
 
@@ -45,6 +46,8 @@ def escrever(modelo, destino, objetos, ppp, escala):
     for codigo in AUXILIARES:
         if codigo in usados:
             _criar_auxiliar(raiz, codigo)
+    for codigo in sorted(c for c in usados if e_escada(c)):
+        _criar_escada(raiz, codigo)
     ids = {s.get("code"): s.get("id") for s in raiz.iter(_n("symbol")) if s.get("id") is not None}
     em_falta = sorted({codigo for codigo, _, _ in objetos} - ids.keys())
     if em_falta:
@@ -135,6 +138,48 @@ def _criar_auxiliar(raiz, codigo):
     descricao = novo.find(_n("description"))
     if descricao is not None:
         descricao.text = texto + " Símbolo auxiliar, fora da norma."
+    simbolos.append(novo)
+    simbolos.set("count", str(len(lista) + 1))
+
+
+def codigo_da_escada(largura_mm):
+    """Símbolo da escada com esta largura entre os eixos dos bordos, arredondada a 0,05 mm."""
+    return f"{ESCADA}{5 * round(largura_mm * 20):03d}"
+
+
+def e_escada(codigo):
+    return codigo.startswith(ESCADA) and len(codigo) == len(ESCADA) + 3
+
+
+def _criar_escada(raiz, codigo):
+    """Acrescenta uma escada com a largura indicada no código, sem fundo próprio."""
+    simbolos = next(raiz.iter(_n("symbols")))
+    lista = simbolos.findall(_n("symbol"))
+    if any(s.get("code") == codigo for s in lista):
+        return
+    origem = next((s for s in lista if s.get("code") == "532.7"), None)
+    if origem is None:
+        raise ValueError("Símbolos inexistentes no modelo: 532.7")
+    novo = copy.deepcopy(origem)
+    largura = int(codigo[len(ESCADA):]) * 10  # milésimos de milímetro
+    linha = novo.find(_n("line_symbol"))
+    linha.set("color", "-1")
+    linha.set("line_width", str(largura - 100))
+    linha.set("minimum_mid_symbol_count", "0")
+    for borda in linha.iter(_n("border")):
+        borda.set("width", "100")
+        borda.set("shift", "0")
+    degrau = next(linha.find(_n("mid_symbol")).iter(_n("coords")))
+    degrau.text = f"0 {largura // 2};0 {-largura // 2};"
+    for icone in novo.findall(_n("icon")):
+        novo.remove(icone)
+    novo.set("id", str(max(int(s.get("id")) for s in lista) + 1))
+    novo.set("code", codigo)
+    texto = f"{largura / 1000:.2f}"
+    novo.set("name", f"Stairway, {texto} mm wide")
+    descricao = novo.find(_n("description"))
+    if descricao is not None:
+        descricao.text = f"Escada com {texto.replace('.', ',')} mm de largura. Símbolo derivado do 532 da norma."
     simbolos.append(novo)
     simbolos.set("count", str(len(lista) + 1))
 

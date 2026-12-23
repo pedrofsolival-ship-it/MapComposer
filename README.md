@@ -11,9 +11,11 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | Áreas | 301.1, 401, 403, 405, 406, 408, 501.5, 501.11, 520, 521, 522, 714 |
 | Linhas | 101, 102, 103, 306, 501.1, 506, 513.1, 513.2, 515, 601.5 |
 | Pontos | 101.1, 311, 313, 417, 418, 522.1, 526, 530, 531 |
-| Auxiliares, fora da norma | 512.9 (triângulo de passagem inferior), 513.7 a 513.9 (muro sem pontos e os seus pontos), 522.2 (pilar alongado) |
+| Auxiliares, fora da norma | 512.9 (triângulo de passagem inferior), 513.7 a 513.9 (muro sem pontos e os seus pontos), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
 As faixas brancas das passagens inferiores ficam como área branca (405).
+
+Cada escada fica num só objeto linear, com os bordos e os degraus desenhados pelo símbolo. Se a distância entre degraus não for a do símbolo (0,5 mm), fica em linhas soltas (501.1).
 
 ## Utilização
 

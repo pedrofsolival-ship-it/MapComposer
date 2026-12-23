@@ -5,10 +5,12 @@ from collections import Counter
 
 import cv2
 import numpy as np
+from skimage.measure import find_contours
 
 from . import omap
 from .areas import extrair_areas
 from .cores import INDICE, classificar, preencher, procurar_tinta, retirar_sobrepostos
+from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
 from .formas import achatar
 from .linhas import extrair_muros
 from .pilares import completar_coberturas, extrair_pilares
@@ -46,6 +48,8 @@ def reconhecer(rgb, ppp):
     pontos, sob_pontos = extrair_pontos(rgb, mm)
     triangulos, sob_triangulos = extrair_triangulos(rgb, mm)
     _limpar_sob_pontos(base, pontos, mm)
+    escadas = extrair_escadas(rgb, mm, sob_triangulos)
+    unir_sob_escadas(base, escadas, mm)
     com_coberturas = completar_coberturas(base, ocupado, mm)
     coberturas = extrair_areas(com_coberturas, "cobertura", mm, minimo_mm2=0.1, esquadria=True,
                                tinta=tinta, largura_mm=0.1, classes_visiveis=classes, rgb=rgb)
@@ -63,11 +67,15 @@ def reconhecer(rgb, ppp):
     # O que nenhum edifício, cobertura ou terreno aberto chegou a tapar fica com a cor do lado.
     tapado = _cheios(edificios + coberturas + abertos, mapa.shape)
     vazio = np.isin(mapa, [INDICE[n] for n in ("edificio", "cobertura", "terreno_aberto")])
+    remendos = []
+    for nome, simbolo in (("edificio", "521.3"), ("cobertura", "522.3")):
+        remendos += [(simbolo, "area", [p]) for p in _falhas((com_coberturas == INDICE[nome]) & ~tapado, mm)]
     if not vazio.all():
         vizinho = preencher(mapa, vazio)
         mapa = np.where(vazio & ~tapado, vizinho, mapa)
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
+    objetos += remendos
     objetos += [("401", "area", p) for p in abertos]
     objetos += [("522", "area", p) for p in coberturas]
     objetos += [("521", "area", p) for p in edificios]
@@ -76,12 +84,18 @@ def reconhecer(rgb, ppp):
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     objetos += [("515", "linha", [l]) for l in muros]
+    for e in escadas:
+        if segue_a_norma(e, mm):
+            objetos.append((omap.codigo_da_escada(e[2]), "linha", [linha_da_escada(e, mm)]))
+        else:
+            objetos += [("501.1", "linha", [t]) for t in tracos_da_escada(e, mm)]
 
     # Linhas finas: só as que nenhum dos símbolos anteriores já desenha.
     desenhado = ocupado > 0
     for linhas, largura in (([(a, True) for p in edificios for a in p], 0.14),
                             ([(a, True) for p in coberturas for a in p], 0.10),
-                            ([(l, False) for l in muros], 0.40)):
+                            ([(l, False) for l in muros], 0.40),
+                            ([(t, False) for e in escadas for t in tracos_da_escada(e, mm)], 0.10)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
     bordos = extrair_bordos(rgb, desenhado | sob_pontos, mm)
     objetos += [(s, tipo, [l]) for s, tipo, l in bordos]
@@ -173,6 +187,24 @@ def _cheios(poligonos, forma):
         cv2.fillPoly(local, [np.round((a - (x0, y0)) * 16).astype(np.int32) for a in aneis], 1, shift=4)
         janela |= local
     return tela > 0
+
+
+def _falhas(visivel, mm, minimo_mm2=0.02):
+    """Contornos dos bocados de cor que ficaram à vista entre dois polígonos."""
+    limpa = cv2.morphologyEx(visivel.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    _, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(limpa, connectivity=4)
+    saida = []
+    for i in np.nonzero(medidas[:, 4] >= minimo_mm2 * mm * mm)[0]:
+        x, y, w, h, _ = medidas[i]
+        if i == 0 or min(x, y) == 0 or x + w == visivel.shape[1] or y + h == visivel.shape[0]:
+            continue
+        # Prolonga-se um píxel, para baixo do traço preto que o cerca.
+        mancha = cv2.dilate(np.pad((etiquetas[y:y + h, x:x + w] == i).astype(np.uint8), 2), np.ones((3, 3), np.uint8))
+        contorno = max(find_contours(mancha.astype(float), 0.5), key=len)
+        pontos = cv2.approxPolyDP(contorno[:-1, ::-1].astype(np.float32), 0.6, True)[:, 0]
+        if len(pontos) >= 3:
+            saida.append([(float(a) + x - 2, float(b) + y - 2, 0) for a, b in pontos])
+    return saida
 
 
 def _limpar_sob_pontos(base, pontos, mm):
