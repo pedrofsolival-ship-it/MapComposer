@@ -59,3 +59,10 @@ def test_circulo_encostado_a_uma_linha():
 def test_ampliar_nao_mexe_na_resolucao_de_trabalho():
     img = reduzir(tela())
     assert ampliar(img, PPP)[0] is img
+
+
+def test_vegetacao_intransponivel_nao_e_arvore():
+    img = tela()
+    img[100 * FINO:300 * FINO, 100 * FINO:113 * FINO] = PALETA["verde"]
+    r = codigos(reconhecer(reduzir(img), PPP))
+    assert "410" in r and "418" not in r

@@ -20,6 +20,7 @@ PALETA = {
     "castanho": (207, 116, 24),
     "azul": (0, 174, 239),
     "azul_agua": (0, 192, 243),
+    "azul_30": (185, 223, 242),
     "verde": (32, 180, 87),
     "verde_60": (142, 205, 147),
     "verde_30": (194, 228, 200),
@@ -80,11 +81,13 @@ def retirar_sobrepostos(classes, mm):
 
     mm: píxeis por milímetro.
     """
-    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.75 * mm) | 1,) * 2)
 
     def finos(nomes):
         # Manchas largas da mesma cor são áreas do mapa e não se retiram.
         mascara = np.isin(classes, [INDICE[n] for n in nomes])
+        # As árvores são anéis com cerca de 0,3 mm; uma sebe verde pode ter pouco mais de 0,5 mm.
+        lado = 0.5 if nomes == ("verde",) else 0.75
+        disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(lado * mm) | 1,) * 2)
         largas = cv2.morphologyEx(mascara.astype(np.uint8), cv2.MORPH_OPEN, disco)
         # A abertura corta os cantos das manchas: devolvem-se os píxeis encostados.
         return mascara & ~(cv2.dilate(largas, np.ones((5, 5), np.uint8)) > 0)

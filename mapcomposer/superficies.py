@@ -16,7 +16,7 @@ from .formas import area, regularizar
 # Da cor impressa por cima para a de baixo, com o símbolo da área.
 ORDEM = [
     ("roxo", "714"), ("edificio", None), ("cobertura", None), ("pavimento_transito", "501.11"),
-    ("pavimento", "501.5"), ("azul", "301.1"), ("area_interdita", "520"), ("verde_60", "408"),
+    ("pavimento", "501.5"), ("azul", "301.1"), ("azul_30", "302.1"), ("area_interdita", "520"), ("verde", "410"), ("verde_60", "408"),
     ("verde_30", "406"), ("terreno_aberto", "401"), ("terreno_aberto_irregular", "403"),
     ("branco", "405"),
 ]

@@ -111,10 +111,18 @@ def reconhecer(rgb, ppp):
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos)
     objetos += [("601.5", "linha", [l]) for l in norte]
     objetos += [("306", "linha", [l]) for l in agua]
-    objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in extrair_arvores(classes, mm, rgb)]
+    arvores = extrair_arvores(classes, mm, rgb)
+    objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
+    # Os restos de uma árvore não são vegetação intransponível.
+    objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _e_resto_de_arvore(anel, arvores, mm):
+    p = np.array(achatar(anel))
+    return any(np.hypot(p[:, 0] - x, p[:, 1] - y).max() < 0.8 * mm for _, x, y in arvores)
 
 
 def _encostar(aneis, vizinhos, alcance):

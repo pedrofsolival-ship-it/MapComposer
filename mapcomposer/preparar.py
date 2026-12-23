@@ -57,6 +57,20 @@ def corresponder(cores, limite=36):
     return saida
 
 
+def corresponder_a_parecida(cores, limite=60):
+    """Para as cores sem par: a cor de área mais próxima na paleta."""
+    areas = [n for n in PALETA if n not in ("preto", "castanho", "cinzento_35", "roxo_escuro", "azul_agua")]
+    saida = {}
+    for cor, _ in cores:
+        nome = min(areas, key=lambda n: np.linalg.norm(np.subtract(PALETA[n], cor)))
+        # Entre dois amarelos conta o tom: o pavimento é mais acastanhado.
+        if cor[0] > 245 and cor[2] < 150:
+            nome = "terreno_aberto"
+        if np.linalg.norm(np.subtract(PALETA[nome], cor)) < limite:
+            saida[cor] = nome
+    return saida
+
+
 def precisa_de_adaptacao(rgb):
     """Verdadeiro se alguma cor frequente da imagem se afastar da paleta conhecida."""
     cores, _ = cores_lisas(rgb)
@@ -72,6 +86,8 @@ def adaptar_cores(rgb):
     sem_par = [(c, n) for c, n in cores if c not in pares and not any(
         np.abs(np.subtract(c, v)).max() < 20 for v in VARIANTES)]
     rgb = _retirar_halos(rgb, lisa)
+    # Uma cor de área sem par fica com a mais parecida, e é assinalada; as muito diferentes não se tocam.
+    pares.update(corresponder_a_parecida(sem_par))
     ancoras = {**{c: PALETA[n] for c, n in pares.items()}, **{c: PALETA[n] for c, n in VARIANTES.items()}}
     de = np.array(list(ancoras), float)
     mudanca = np.array(list(ancoras.values()), float) - de
