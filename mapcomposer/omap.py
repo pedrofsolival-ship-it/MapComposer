@@ -4,6 +4,7 @@ Usa como modelo um conjunto de símbolos .omap, do qual conserva cores e símbol
 """
 
 import copy
+import math
 import re
 import xml.etree.ElementTree as ET
 
@@ -13,7 +14,9 @@ MURO_LISO, PONTO_DE_MURO, MEIO_PONTO_DE_MURO = "513.7", "513.8", "513.9"  # idem
 TRIANGULO = "512.9"  # idem, a partir do interior dos edifícios (521.3)
 PONTOS_CINZENTOS = "501.30"  # idem, a partir do pavimento com árvores dispersas (501.3)
 PONTO_REDONDO = "204.9"  # idem, a partir da pedra (204), mais pequeno
+MURALHA = "515.9"  # idem, a partir do muro (515), com a espessura medida nas muralhas
 AUXILIARES = {
+    MURALHA: ("515", "Impassable wall, thick (0.70 mm)", "Muralha intransponível, desenhada com 0,70 mm."),
     PONTO_REDONDO: ("204", "Small round object, meaning to be confirmed", "Ponto preto redondo, de significado por confirmar."),
     PONTOS_CINZENTOS: ("501.3", "Paved area with gray dots", "Pavimento com uma trama de pontos cinzentos."),
     TRIANGULO: ("521.3", "Bridge or tunnel entrance (ISSprOM 2019-2: 512.1)", "Triângulo da entrada de uma ponte ou de um túnel."),
@@ -23,6 +26,7 @@ AUXILIARES = {
     MEIO_PONTO_DE_MURO: ("513.2", "Passable retained wall, dot", "Meio ponto de um muro de suporte."),
 }
 ESCADA = "532."  # seguido da largura em centésimos de milímetro; derivado de 532.7
+PASSAGEM = "512.8"  # seguido da inclinação das riscas, em múltiplos de 5 graus; derivado de 709
 FECHO = 2 | 16  # ponto de fecho e fim de anel
 
 
@@ -52,6 +56,8 @@ def escrever(modelo, destino, objetos, ppp, escala):
             _criar_auxiliar(raiz, codigo)
     for codigo in sorted(c for c in usados if e_escada(c)):
         _criar_escada(raiz, codigo)
+    for codigo in sorted(c for c in usados if c.startswith(PASSAGEM) and len(c) == len(PASSAGEM) + 2):
+        _criar_passagem(raiz, codigo)
     ids = {s.get("code"): s.get("id") for s in raiz.iter(_n("symbol")) if s.get("id") is not None}
     em_falta = sorted({codigo for codigo, _, _ in objetos} - ids.keys())
     if em_falta:
@@ -139,6 +145,8 @@ def _criar_auxiliar(raiz, codigo):
         novo.remove(linha)
         novo.insert(posicao, meio.find(_n("symbol")).find(_n("point_symbol")))
         novo.find(_n("point_symbol")).set("rotatable", "true")
+    elif codigo == MURALHA:
+        linha.set("line_width", "700")
     elif codigo == PONTO_REDONDO:
         novo.find(_n("point_symbol")).set("inner_radius", "240")
     elif codigo == PONTOS_CINZENTOS:
@@ -166,6 +174,41 @@ def codigo_da_escada(largura_mm):
 
 def e_escada(codigo):
     return codigo.startswith(ESCADA) and len(codigo) == len(ESCADA) + 3
+
+
+def codigo_da_passagem(graus):
+    """Símbolo da faixa de riscas brancas com esta inclinação (y para baixo), arredondada a 5 graus."""
+    return f"{PASSAGEM}{round(graus / 5) % 36:02d}"
+
+
+def _criar_passagem(raiz, codigo):
+    """Acrescenta uma área de riscas brancas com a inclinação indicada no código."""
+    simbolos = next(raiz.iter(_n("symbols")))
+    lista = simbolos.findall(_n("symbol"))
+    origem = next((s for s in lista if s.get("code") == "709"), None)
+    if origem is None:
+        raise ValueError("Símbolos inexistentes no modelo: 709")
+    novo = copy.deepcopy(origem)
+    graus = 5 * int(codigo[len(PASSAGEM):])
+    area = novo.find(_n("area_symbol"))
+    area.set("min_area", "0")
+    riscas = area.findall(_n("pattern"))
+    for r in riscas[1:]:
+        area.remove(r)
+    area.set("patterns", "1")
+    branco = next(c.get("priority") for c in raiz.iter(_n("color")) if c.get("name") == "White for railway")
+    for nome, valor in (("angle", f"{math.radians(-graus % 180):.6f}"), ("line_spacing", "710"), ("line_width", "360"), ("color", branco)):
+        riscas[0].set(nome, valor)
+    for icone in novo.findall(_n("icon")):
+        novo.remove(icone)
+    novo.set("id", str(max(int(s.get("id")) for s in lista) + 1))
+    novo.set("code", codigo)
+    novo.set("name", f"Two-level passage, white stripes at {-graus % 180} degrees")
+    descricao = novo.find(_n("description"))
+    if descricao is not None:
+        descricao.text = "Faixa de riscas brancas de uma passagem a dois níveis. Símbolo auxiliar, fora da norma."
+    simbolos.append(novo)
+    simbolos.set("count", str(len(lista) + 1))
 
 
 def _criar_escada(raiz, codigo):

@@ -177,7 +177,7 @@ def procurar_vegetacao(rgb, mm):
     lados = ((1, 1), (-1, 1), (-1, -1), (1, -1))
     vaos = ((1, 0), (0, 1), (-1, 0), (0, -1))
     s = _Sitios((perto > 0.12) & (perto < 0.8) & ((verde > 0.7) | (livre == 0)), livre, meio)
-    s.pintados(verde, [_reduzir(_traco(x, y, 0, 0, a * p, a * q, 0.2)) for p, q in lados], 0.7, 0.6)
+    s.pintados(verde, [_reduzir(_traco(x, y, 0, 0, a * p, a * q, 0.2)) for p, q in lados], 0.55, 0.6)
     s.limpos(verde, [_reduzir(_traco(x, y, 0.32 * p, 0.32 * q, 0.6 * p, 0.6 * q, 0.2)) for p, q in vaos], 0.3, 0)
     nota = s.mapa()
     achados += [("419", *_centro(nota, p, q), 0.0) for _, p, q in _picos(nota, 0.75, 0.6 * mm)]

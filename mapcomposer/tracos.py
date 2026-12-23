@@ -13,6 +13,7 @@ from .curvas import ajustar_linha, centrar, tinta_no_ponto
 from .formas import CURVA, achatar, area, regularizar
 from .linhas import juntar, prolongar, tracar
 from .omap import MURO_LISO, PONTO_DE_MURO
+from .taludes import separar_taludes
 
 SIMBOLO_POR_LARGURA = ("501.1", MURO_LISO, "515")
 CURVAS_DE_NIVEL = ((0.18, "103"), (0.255, "101"), (9, "102"))  # largura máxima em mm
@@ -57,8 +58,8 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
     verde = cv2.dilate(_parecido(rgb, "verde", 70).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     # O amarelo do terreno aberto não está longe do castanho, mas não tapa nada.
     castanho = _parecido(rgb, "castanho", 80) & ~_parecido(rgb, "terreno_aberto", 30)
-    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | castanho | (rgb.max(axis=2) < 130)
-    caminhos = _continuar(caminhos, tapado, mm)
+    tapado = desenhado | verde | _parecido(rgb, "azul", 70) | (rgb.max(axis=2) < 130)
+    caminhos = _continuar(caminhos, tapado, mm, castanho)
     tinta = tinta_no_ponto(rgb, PALETA["preto"])
     escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
     sem_certeza = desenhado | _parecido(rgb, "verde") | _parecido(rgb, "azul") | _parecido(rgb, "castanho")
@@ -83,7 +84,11 @@ def extrair_bordos(rgb, desenhado, mm, minimo_mm=0.25, fina_mm=0.155, sob_arvore
         medida = np.median(esquerda + direita)
         if 2 * np.median([raio[q] for q in c]) < 0.5 * medida and medida > 0.15 * mm:
             continue  # orla de um traço que já está desenhado
-        classe = _classes_de_largura((esquerda + direita) / mm, mm, fina_mm)
+        larguras = (esquerda + direita) / mm
+        sobre = np.array([junto[q] for q in c])  # onde passa por um traço já desenhado mede-se esse traço
+        if sobre.any() and (~sobre).sum() >= 0.3 * mm:
+            larguras = np.where(sobre, np.median(larguras[~sobre]), larguras)
+        classe = _classes_de_largura(larguras, mm, fina_mm)
         if len(pontos) < 1.3 * mm:  # junto à base, a medida apanha o traço de onde o risco sai
             cheio = 2 * np.median([raio[q] for q in c]) / mm
             classe = np.minimum(classe, 0 if cheio < fina_mm - 0.03 else 1 if cheio < 0.27 else 2)
@@ -284,7 +289,10 @@ def _juntar_tracejados(medias, mm):
                 apara = int(0.15 * mm)
                 cadeia = np.vstack([cadeia[:-apara], q[apara:]])
             cadeia = cadeia[::-1]
-        if len(membros) >= 3:
+        tamanhos = [_comprimento(medias[j][1]) for j in membros]
+        # Só dois traços: têm de ser iguais e ter a medida da norma (1,5 mm).
+        par = len(membros) == 2 and max(tamanhos) < 1.2 * min(tamanhos) and 1.2 * mm < min(tamanhos) and max(tamanhos) < 1.8 * mm
+        if len(membros) >= 3 or par:
             series.append((membros, cadeia))
         else:
             usados -= set(membros) - {i}
@@ -312,7 +320,7 @@ def _ate_ao_traco(pontos, ocupado, mm, alcance_mm=0.2):
     return np.array(pontos, np.float32)
 
 
-def _continuar(caminhos, tapado, mm, a_vista_mm=0.24, tapado_mm=1.0, angulo_max=25):
+def _continuar(caminhos, tapado, mm, castanho, a_vista_mm=0.24, tapado_mm=1.0, angulo_max=25):
     """Une linhas interrompidas por um símbolo que lhes passa por cima ou por um píxel em falta."""
     caminhos = [c for c in caminhos if len(c) > 1]
     pontas = []
@@ -339,7 +347,9 @@ def _continuar(caminhos, tapado, mm, a_vista_mm=0.24, tapado_mm=1.0, angulo_max=
             continue
         # As pontas dos próprios traços não contam como algo que tapa o intervalo.
         margem = min(0.15 * mm / n, 0.4)
-        meio = [tapado[tuple(np.round(p + d * k).astype(int))] for k in np.linspace(margem, 1 - margem, 7)]
+        meio = np.array([np.round(p + d * k).astype(int) for k in np.linspace(margem, 1 - margem, 7)]).T
+        # As curvas de nível passam por baixo do preto: só confundem num intervalo curto.
+        meio = tapado[tuple(meio)] | (castanho[tuple(meio)] & (n < 0.35 * mm))
         if n > a_vista_mm * mm and np.mean(meio) < 0.7:
             continue
         candidatos.append((n + desvio / 5, a, b))
@@ -424,7 +434,8 @@ def extrair_linhas_de_cor(rgb, nome, mm, minimo_mm=0.5, ignorar=None, sob_arvore
     # Uma mistura de duas cores vizinhas nunca chega à cor cheia.
     cheia = cv2.dilate(_parecido(rgb, nome, 14).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     cor &= cheia
-    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.5 * mm) | 1,) * 2)
+    # Um talude alto, com os seus riscos, é mais largo do que qualquer linha azul.
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int((0.6 if nome == "castanho" else 0.5) * mm) | 1,) * 2)
     largo = cv2.dilate(cv2.morphologyEx(cor.astype(np.uint8), cv2.MORPH_OPEN, disco), np.ones((5, 5), np.uint8)) > 0
     cor &= ~largo
     cor = _sem_pequenos(cor, 0.02 * mm * mm + 4)
@@ -518,6 +529,8 @@ def extrair_curvas_de_nivel(rgb, mm, sob_arvores=None):
     """Curvas de nível (com o símbolo segundo a largura) e traços de declive."""
     linhas, declives = [], []
     todas = extrair_linhas_de_cor(rgb, "castanho", mm, minimo_mm=0.4, sob_arvores=sob_arvores)
+    taludes, todas = separar_taludes(todas, mm)
+    linhas += [(s, ajustar_linha(p, mm, v)) for s, p, v in taludes]
     compridas = [np.array(p) for p, _, _ in todas if _comprimento(p) > 1.2 * mm]
     for pontos, validos, largura in todas:
         comprido = _comprimento(pontos)

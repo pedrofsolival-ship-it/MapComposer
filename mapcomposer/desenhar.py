@@ -246,7 +246,7 @@ class Desenho:
 
 def _divisoes(anel):
     """Distâncias, desde o início da linha, dos pontos de traço."""
-    return [np.linalg.norm(np.diff(np.array(achatar(anel[:i + 1]), float), axis=0), axis=1).sum()
+    return [np.linalg.norm(np.diff(np.array(achatar([*anel[:i], (*p[:2], 0)]), float), axis=0), axis=1).sum()
             for i, p in enumerate(anel) if p[2] & TRACO]
 
 

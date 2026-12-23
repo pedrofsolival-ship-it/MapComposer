@@ -2,14 +2,17 @@
 
 import cv2
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import binary_erosion, binary_fill_holes, distance_transform_edt
+from skimage.measure import label, regionprops
 from skimage.morphology import skeletonize
 
 from .cores import INDICE
 from .ajuste import Comparador, encostar_quinas, fundo_visivel
 from .curvas import ajustar_linha, centrar, quinas_vivas, tinta_no_ponto
-from .formas import regularizar
+from .formas import CURVA, achatar, regularizar
 
+MURO_ESPESSO_MM = 0.70  # muralhas: medido em mapas com muros de duas espessuras (0,40 e 0,70 mm)
+ESPESSO_MM = 0.58  # largura a partir da qual um muro é uma muralha
 VIZINHOS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
 
@@ -18,12 +21,13 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
     preto = (classes == INDICE["preto"]).astype(np.uint8)
     if rgb is not None:  # a classificação junta dois traços vizinhos; os meios-tons separam-nos
         preto &= rgb.max(axis=2) < 165
+    aneis = _aneis_redondos(preto, mm)
     lado = max(3, int(round(largura_min_mm * mm)))
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado))
     grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, disco)
     raio = distance_transform_edt(np.pad(grosso, 1))[1:-1, 1:-1]
     caminhos = tracar(skeletonize(grosso > 0))
-    caminhos = juntar(podar(caminhos, raio), raio)
+    caminhos = [t for c in juntar(podar(caminhos, raio), raio) for t in _dividir_por_espessura(c, raio, mm)]
 
     # A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
     traco = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
@@ -32,28 +36,109 @@ def extrair_muros(classes, mm, largura_min_mm=0.3, comprimento_min_mm=0.8, tinta
         escuridao = np.clip(1 - rgb.max(axis=2).astype(np.float32) / 145, 0, 1)
         no_bico = tinta_no_ponto(rgb, (0, 0, 0), 0.2 * mm)
         alheio = ~fundo & (preto == 0)
-    linhas = []
-    for caminho in caminhos:
+    linhas = aneis
+    for caminho, soltas in caminhos:
         pontos = np.array(caminho, np.float32)[:, ::-1]
         fechado = len(pontos) > 3 and np.abs(pontos[0] - pontos[-1]).max() <= 1
+        if fechado:
+            pontos = _comecar_num_lado(pontos, int(0.8 * mm))
         if not fechado:
-            pontos = prolongar(pontos, raio)
+            todos = prolongar(pontos, raio)
+            pontos = np.vstack([(todos if soltas[0] else pontos)[:1], pontos[1:-1], (todos if soltas[1] else pontos)[-1:]])
         comprimento = np.linalg.norm(np.diff(pontos, axis=0), axis=1).sum()
         if comprimento < comprimento_min_mm * mm:
             continue
         # Um ponto de muro é mais largo do que um muro e quase tão comprido como largo.
-        if comprimento < 1.3 * mm and max(raio[int(y), int(x)] for y, x in caminho) > 0.26 * mm:
+        if all(soltas) and comprimento < 1.3 * mm and max(raio[int(y), int(x)] for y, x in caminho) > 0.26 * mm:
             continue
         linha = regularizar(pontos, mm, fechado=False, tinta=tinta)
-        linha = encostar_quinas(linha, traco, fundo, mm)
+        largura = MURO_ESPESSO_MM if _espesso([raio[p] for p in caminho], mm) else 0.4
+        linha = encostar_quinas(linha, traco, fundo, mm, largura)
         if rgb is not None and len(pontos) > 12:
             centrados, _, _, validos = centrar(pontos, rgb, (0, 0, 0))
             outra = ajustar_linha(centrados, mm, validos, fechado=fechado, tinta=no_bico,
                                   sugeridos=quinas_vivas(linha, False))
-            comparador = Comparador(pontos, escuridao, alheio, mm, 0.4, False)
+            comparador = Comparador(pontos, escuridao, alheio, mm, largura, False)
             linha = comparador.arredondar(comparador.preferir([linha, outra]), centrados)
         linhas.append(linha)
     return linhas
+
+
+def _comecar_num_lado(pontos, alcance):
+    """Roda uma linha fechada para que não comece numa quina, que assim ficaria por acertar."""
+    volta = pontos[:-1]
+    if len(volta) < 4 * alcance:
+        return pontos
+    corda = np.linalg.norm(np.roll(volta, -alcance, axis=0) - np.roll(volta, alcance, axis=0), axis=1)
+    i = int(corda.argmax())
+    return np.vstack([volta[i:], volta[:i], volta[i:i + 1]])
+
+
+def _largura(raio):
+    """Largura de um traço, em píxeis, pela distância do seu eixo ao primeiro píxel de fora."""
+    return 2 * raio - 1
+
+
+def _espesso(raios, mm):
+    return _largura(np.median(raios)) > ESPESSO_MM * mm
+
+
+def _aneis_redondos(preto, mm, folga=0.09):
+    """Muros em circunferência, como os de uma torre: linhas fechadas em quatro curvas (apaga-os da máscara)."""
+    circulos = []
+    for r in regionprops(label(preto, connectivity=2)):
+        altura, largura = r.bbox[2] - r.bbox[0], r.bbox[3] - r.bbox[1]
+        if not 1.2 * mm < max(altura, largura) < 5 * mm or min(altura, largura) < 0.85 * max(altura, largura):
+            continue
+        volta = binary_fill_holes(r.image)
+        buraco = volta & ~r.image
+        dentro, fora = np.sqrt(buraco.sum() / np.pi), np.sqrt(volta.sum() / np.pi)
+        if not 0.24 * mm < fora - dentro < 0.6 * mm or dentro < 0.35 * mm:
+            continue
+        centro = np.argwhere(volta).mean(axis=0)
+        orlas = [np.linalg.norm(np.argwhere(m & ~binary_erosion(np.pad(m, 1))[1:-1, 1:-1]) - centro, axis=1)
+                 for m in (volta, buraco)]
+        if any(np.ptp(np.percentile(d, (4, 96))) > 2 * folga * fora + 1 for d in orlas):
+            continue
+        x, y = centro[1] + r.bbox[1], centro[0] + r.bbox[0]
+        raio, linha = (dentro + fora) / 2, []
+        for a in range(4):
+            u = np.round([np.cos(a * np.pi / 2), np.sin(a * np.pi / 2)])
+            v = np.array([-u[1], u[0]])
+            for p, tipo in ((u, CURVA), (u + 0.5523 * v, 0), (v + 0.5523 * u, 0)):
+                linha.append((float(x + raio * p[0]), float(y + raio * p[1]), tipo))
+        circulos.append(linha + [(*linha[0][:2], 0)])
+        preto[r.slice][r.image] = 0
+    return circulos
+
+
+def _dividir_por_espessura(caminho, raio, mm, minimo_mm=1.2):
+    """Separa os troços de muralha espessa: [(caminho, (a ponta inicial é livre, a final é livre))]."""
+    espesso = np.array([_largura(raio[p]) > ESPESSO_MM * mm for p in caminho])
+    limites = [0, *(np.nonzero(np.diff(espesso.astype(int)))[0] + 1), len(caminho)]
+    # Um cruzamento ou uma quina alargam o traço num espaço curto: não mudam a espessura.
+    while len(limites) > 2:
+        tamanhos = np.diff(limites)
+        i = int(tamanhos.argmin())
+        if tamanhos[i] >= minimo_mm * mm:
+            break
+        limites = [l for k, l in enumerate(limites) if k in (0, len(limites) - 1) or k not in (i, i + 1)]
+    return [(caminho[a:b + 1], (a == 0, b == len(caminho))) for a, b in zip(limites, limites[1:])]
+
+
+def muros_espessos(linhas, classes, mm):
+    """Diz, para cada linha de muro, se o traço preto que ela segue é o de uma muralha espessa."""
+    raio = distance_transform_edt(np.pad(classes == INDICE["preto"], 1))[1:-1, 1:-1]
+    # O eixo pode passar a um píxel do centro do traço.
+    raio = cv2.dilate(raio.astype(np.float32), np.ones((3, 3), np.uint8))
+    saida = []
+    for linha in linhas:
+        p = np.array(achatar(linha), float)[:, :2]
+        t = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+        s = np.linspace(0, t[-1], max(int(t[-1]), 3))
+        x, y = (np.clip(np.round(np.interp(s, t, p[:, k])).astype(int), 0, classes.shape[1 - k] - 1) for k in (0, 1))
+        saida.append(bool(t[-1] > 1.2 * mm and _espesso(raio[y, x], mm)))
+    return saida
 
 
 def tracar(esqueleto):

@@ -47,13 +47,17 @@ def _xadrez(rgb, mm):
     # Os vãos têm até 1,05 mm: fecham-se, e só ficam as zonas mais largas do que uma risca.
     margem = int(1.5 * mm)
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(1.3 * mm) | 1,) * 2)
-    zona = cv2.morphologyEx(np.pad(riscas, margem), cv2.MORPH_CLOSE, disco)
+    # Um muro por cima da trama não a interrompe.
+    preto = (rgb.max(axis=2) < 110) & (cv2.dilate(riscas, np.ones((int(0.5 * mm) | 1,) * 2, np.uint8)) > 0)
+    zona = cv2.morphologyEx(np.pad(riscas | preto, margem), cv2.MORPH_CLOSE, disco)
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(mm) | 1,) * 2)
     zona = cv2.morphologyEx(zona, cv2.MORPH_OPEN, disco)[margem:-margem, margem:-margem]
     etiquetas = label(zona, connectivity=1)
     claro = (quanto > 25) & (riscas == 0)
-    for r in regionprops(etiquetas, intensity_image=np.dstack([riscas, claro])):
+    for r in regionprops(etiquetas, intensity_image=np.dstack([riscas, claro, preto])):
         # Uma área roxa cheia não é uma trama, mesmo com contorno escuro.
-        cheio, palido = r.intensity_mean
+        cheio, palido, tapado = r.intensity_mean
+        cheio, palido = cheio / max(1 - tapado, 0.2), palido / max(1 - tapado, 0.2)
         if r.area < 1.5 * mm * mm or not 0.15 < cheio < 0.7 or palido > 0.3:
             zona[etiquetas == r.label] = 0
     if not zona.any():

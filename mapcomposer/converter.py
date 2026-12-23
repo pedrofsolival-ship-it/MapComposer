@@ -13,12 +13,16 @@ from .cores import INDICE, absorver_orlas, classificar, preencher, procurar_tint
 from .encaixe import procurar_vegetacao
 from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
 from .formas import achatar
-from .linhas import extrair_muros
+from .linhas import MURO_ESPESSO_MM, extrair_muros, muros_espessos
+from .pantanos import extrair_pantanos
+from .passagens import extrair_passagens
 from .pilares import coberturas_pequenas, completar_coberturas, extrair_pilares
+from .pontilhados import extrair_pontilhados
 from .pontos import extrair_pontos, extrair_triangulos
 from .preparar import preparar
 from .significado import dar_significado
 from .superficies import dividir, extrair_faixas, extrair_superficies
+from .tanques import extrair_tanques
 from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_elevacoes, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas, extrair_sebes, fechar_vaos,
@@ -48,7 +52,11 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     ppp_de_origem: resolução antes de ampliar, que limita o rigor das espessuras.
     """
     mm = ppp / 25.4
+    pantanos, rgb = extrair_pantanos(rgb, mm)
     tramas, rgb = extrair_tramas(rgb, mm)
+    pontilhados, rgb = extrair_pontilhados(rgb, mm)
+    passagens, rgb = extrair_passagens(rgb, mm)
+    tanques, rgb = extrair_tanques(rgb, mm)
     sebes, rgb = extrair_sebes(rgb, mm)
     classes = absorver_orlas(classificar(rgb))
     arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
@@ -75,6 +83,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     ocupado = ocupado | sob_triangulos
     sem_pilares = _sem_simbolos(np.where(ocupado, INDICE["cobertura"], classes), pontos, sob_pontos, mm)
     muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
+    espessos = muros_espessos(muros, sem_pilares, mm)
 
     coberturas = [_encostar(p, edificios, 0.17 * mm) for p in coberturas]
     coberturas += [[a] for a in coberturas_pequenas(classes, _cheios(coberturas, classes.shape), mm)]
@@ -101,8 +110,9 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     mapa = np.where(faixa, INDICE["area_interdita"], mapa).astype(np.uint8)
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
-    objetos += [(s, "area", p) for s, p in tramas]
-    objetos += [(s, "linha", [l]) for s, l in sebes]
+    objetos += [(s, "area", p) for s, p in tramas + pantanos + passagens]
+    objetos += [(s, "linha", [l]) for s, l in sebes + pontilhados]
+    objetos += [("302.6", "linha", [l]) for l in tanques]
     objetos += [("410", "area", p) for p in extrair_faixas(classes, discos, mm, compridas=False)[0]]
     objetos += remendos
     objetos += [("401", "area", p) for p in abertos + amarelas]
@@ -112,7 +122,7 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     # O miolo de uma cruz também lembra um triângulo.
     triangulos = [t for t in triangulos if all(np.hypot(*(np.mean(t, axis=0)[:2] - (x, y))) > 0.7 * mm
                                             for s, x, y, _ in pontos if s == "531")]
-    objetos += [(omap.TRIANGULO, "area", [t]) for t in triangulos]
+    objetos += [_triangulo(t, mm) for t in triangulos]
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     objetos += [("515", "linha", [l]) for l in muros]
@@ -126,7 +136,8 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     desenhado = ocupado > 0
     for linhas, largura in (([(a, True) for p in edificios for a in p], 0.14),
                             ([(a, True) for p in coberturas for a in p], 0.10),
-                            ([(l, False) for l in muros], 0.40),
+                            ([(l, False) for l, e in zip(muros, espessos) if not e], 0.40),
+                            ([(l, False) for l, e in zip(muros, espessos) if e], MURO_ESPESSO_MM + 0.04),
                             ([(t, False) for e in escadas for t in tracos_da_escada(e, mm)], 0.10)):
         desenhado = desenhado | mascara_de_linhas(linhas, classes.shape, (largura + 0.08) * mm)
     vaos = fechar_vaos(rgb, edificios + coberturas, desenhado, mm)
@@ -144,15 +155,41 @@ def reconhecer(rgb, ppp, ppp_de_origem=None):
     objetos += [("109", "ponto", [[(x, y, 0)]]) for x, y in extrair_elevacoes(rgb, mm)]
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos, discos)
     objetos += [("601.5", "linha", [l]) for l in norte]
-    objetos += [("306", "linha", [l]) for l in _fora_da_agua(agua, classes)]
+    objetos += [(_curso_de_agua(l, rgb, mm), "linha", [l]) for l in _fora_da_agua(agua, classes)]
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
     # Os restos de uma árvore não são vegetação intransponível.
     objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
     objetos += [("501.1", "linha", [l]) for l in vaos]  # só agora, para não passarem por riscos de um muro
+    grossas = [o[2][0] for o in objetos if o[0] == "515"]
+    muralhas = {id(l) for l, e in zip(grossas, muros_espessos(grossas, sem_pilares, mm)) if e}
+    objetos = [(omap.MURALHA, *o[1:]) if o[0] == "515" and id(o[2][0]) in muralhas else o for o in objetos]
     objetos = [n for o in objetos for n in _abrir_contorno(o, rgb, classes, mm)]
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _triangulo(cantos, mm):
+    """Um triângulo com 1,2 mm de lado é um grupo de blocos de pedra (207); os menores são entradas de passagens."""
+    p = np.array([c[:2] for c in cantos])
+    lado = np.linalg.norm(p - np.roll(p, 1, axis=0), axis=1).mean()
+    if 1.05 * mm < lado < 1.35 * mm:
+        return "207", "ponto", [[(*p.mean(axis=0), 0)]]
+    return omap.TRIANGULO, "area", [cantos]
+
+
+def _curso_de_agua(linha, rgb, mm):
+    """305 se a linha azul não tiver intervalos; 306, tracejada, se os tiver ou não houver como saber."""
+    p = np.array(achatar(linha))
+    n = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    if n.sum() < 2.3 * mm:  # mais do que um traço (1,87 mm) e um intervalo (0,37 mm)
+        return "306"
+    s = np.concatenate([[0], np.cumsum(n)])
+    t = np.arange(2, s[-1] - 2)
+    x, y = (np.clip(np.interp(t, s, p[:, k]).round().astype(int), 0, rgb.shape[1 - k] - 1) for k in (0, 1))
+    cor = rgb[y, x].astype(int)
+    vazio = (cor[:, 2] - cor[:, 0] < 60) & (cor.max(axis=1) > 150)
+    return "306" if vazio.mean() > 0.04 else "305"
 
 
 def _fora_da_agua(linhas, classes):

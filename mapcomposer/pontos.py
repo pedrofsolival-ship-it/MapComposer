@@ -81,6 +81,7 @@ def extrair_pontos(rgb, mm, minimo=0.64, rocha=None):
             _juntar([("531", *p) for p in procurar_cruzes(rgb, mm)], modelos, mm, encontrados, ocupado)
             _procurar_encostados(np.where(ocupado, 0, tinta).astype(np.float32), modelos, mm, encontrados, ocupado)
             encontrados += _pontos_redondos(rgb, mm, ocupado)
+            encontrados += _pedras_soltas(rgb, mm, ocupado)
         else:
             _juntar([("313", *p) for p in procurar_agua(rgb, mm)], modelos, mm, encontrados, ocupado,
                     por_cima=rgb.max(axis=2) < 110)
@@ -178,6 +179,29 @@ def _pontos_redondos(rgb, mm, ocupado):
     return achados
 
 
+def _pedras_soltas(rgb, mm, ocupado):
+    """Pontos pretos com 0,2 a 0,25 mm e terreno a toda a volta: solo pedregoso (210.3) (altera a máscara)."""
+    claridade = rgb.max(axis=2).astype(np.float32)
+    escuro = (claridade < 130) & ~ocupado
+    achados = []
+    for r in regionprops(label(escuro, connectivity=2)):
+        y0, x0, y1, x1 = r.bbox
+        if not 0.025 < r.area / mm ** 2 < 0.075 or max(y1 - y0, x1 - x0) > 1.35 * min(y1 - y0, x1 - x0) or r.solidity < 0.85:
+            continue
+        m = max(2, int(round(0.1 * mm)))
+        janela = np.s_[max(y0 - m, 0):y1 + m, max(x0 - m, 0):x1 + m]
+        volta = np.ones(claridade[janela].shape, bool)
+        volta[1:-1, 1:-1] = False
+        cores = rgb[janela][volta].astype(int)
+        if claridade[janela].shape != (y1 - y0 + 2 * m, x1 - x0 + 2 * m) or np.ptp(np.sort(cores, axis=0)[len(cores) // 8:], axis=0).max() > 40:
+            continue  # preso a outro traço, ou cortado pela margem
+        peso = np.clip(1 - claridade[janela] / np.median(claridade[janela][volta]), 0, 1)
+        yy, xx = np.mgrid[janela]
+        achados.append(("210.3", float((xx * peso).sum() / peso.sum()), float((yy * peso).sum() / peso.sum()), 0.0))
+        ocupado[janela] = True
+    return achados
+
+
 def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8, por_cima=None):
     """Acrescenta os símbolos que ainda não estavam (altera as listas recebidas).
 
@@ -271,7 +295,10 @@ def _melhor(tinta, regiao, modelos, mm):
 
 
 def extrair_triangulos(rgb, mm):
-    """Triângulos pretos cheios, como os das passagens inferiores: (anéis, máscara)."""
+    """Triângulos pretos cheios, como os das passagens inferiores: (anéis, máscara).
+
+    Os maiores, com 1,2 mm de lado, são grupos de blocos de pedra (207): o `converter` separa-os.
+    """
     preto = (rgb.max(axis=2) < 110).astype(np.uint8)
     lado = max(3, int(round(0.24 * mm)))
     grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
@@ -279,7 +306,7 @@ def extrair_triangulos(rgb, mm):
     ocupado = np.zeros(preto.shape, bool)
     triangulos = []
     for regiao in regionprops(label(grosso, connectivity=1)):
-        if not 0.08 < regiao.area / mm ** 2 < 0.5:
+        if not 0.08 < regiao.area / mm ** 2 < 0.75:
             continue
         y0, x0, y1, x1 = regiao.bbox
         if min(y0, x0) < 4 or y1 > preto.shape[0] - 4 or x1 > preto.shape[1] - 4:

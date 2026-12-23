@@ -8,13 +8,13 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 
 | Grupo | Códigos |
 | --- | --- |
-| Áreas | 214, 301.1, 301.3, 302.1, 401, 403, 405, 406, 408, 410, 501.5, 501.11, 520, 521, 522, 714 |
+| Áreas | 214, 301.1, 301.3, 302.1, 307.1, 308, 401, 403, 405, 406, 408, 410, 501.5, 501.11, 520, 521, 522, 714 |
 | Áreas com trama | 213, 402, 404, 407, 409, 412.1, 501.3, 709 |
-| Linhas | 101, 102, 103, 201, 202.1, 301.6, 306, 408.3, 410.1, 501.1, 506, 513.1, 513.2, 515, 516, 518, 601.5 |
-| Pontos | 101.1, 109, 208.1, 208.2, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
-| Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 501.30 (pavimento com pontos cinzentos), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
+| Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 512.2, 513.1, 513.2, 515, 516, 518, 601.5 |
+| Pontos | 101.1, 109, 207, 208.1, 208.2, 210.3, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
+| Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 501.30 (pavimento com pontos cinzentos), 512.8xx (faixa de riscas brancas de uma passagem a dois níveis; xx é a inclinação em múltiplos de 5 graus, derivado do 709), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 515.9 (muralha com 0,70 mm, mais espessa do que o 515), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
-As faixas brancas das passagens inferiores ficam como área branca (405).
+As passagens a dois níveis ficam com os bordos em 512.2, as entradas em 512.9 e as riscas brancas numa área 512.8xx. A posição de cada risca dentro da área é a do símbolo.
 
 Cada escada fica num só objeto linear, com os bordos e os degraus desenhados pelo símbolo. Se a distância entre degraus não for a do símbolo (0,5 mm), fica em linhas soltas (501.1).
 
@@ -23,6 +23,7 @@ Os muros e as vedações ficam com o símbolo que o seu desenho tem na norma:
 | Na imagem | Símbolo |
 | --- | --- |
 | Traço grosso | 515, muro intransponível |
+| Traço muito grosso, com cerca de 0,70 mm | 515.9, auxiliar: muralha |
 | Traço grosso com riscos perpendiculares de um lado | 201, escarpa intransponível (202.1 se o traço for médio) |
 | Traço grosso com pares de riscos inclinados | 518, vedação intransponível |
 | Traço médio com pontos inteiros | 513.1, muro transponível |

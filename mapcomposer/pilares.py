@@ -1,4 +1,4 @@
-"""Reconhecimento de pilares: blocos pretos dentro de uma cobertura cinzenta.
+"""Reconhecimento de pilares: blocos pretos numa cobertura cinzenta ou isolados.
 
 Um bloco preto com cobertura a toda a volta não é um muro. Os quadrados são pilares
 (522.1); os alongados não cabem nesse símbolo pontual, de tamanho fixo, e ficam num
@@ -61,7 +61,9 @@ def extrair_pilares(rgb, classes, mm, lado_max_mm=0.75, comprimento_max_mm=2.0):
         volta = volta[volta != INDICE["edificio"]]
         coberto = (volta == INDICE["cobertura"]).mean() if len(volta) else 0
         quadrado = max(a, b) < 1.6 * min(a, b)
-        if quadrado and max(a, b) <= lado_max_mm * mm and coberto > 0.35:
+        # Um bloco quadrado sem traço nenhum a tocar-lhe também é um pilar, seja qual for o chão.
+        solto = not preto[janela][(cv2.dilate(dentro, np.ones((5, 5), np.uint8)) > 0) & (dentro == 0)].any()
+        if quadrado and max(a, b) <= lado_max_mm * mm and (coberto > 0.35 or solto):
             ajuste = _ajustar_quadrado(escuro, cx, cy, LADO_MM * mm)
             if ajuste is None:
                 continue  # redondo ou de outro tamanho: não é um pilar
