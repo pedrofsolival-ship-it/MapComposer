@@ -248,10 +248,13 @@ def procurar_cruzes(rgb, mm):
 def procurar_agua(rgb, mm):
     """Asteriscos azuis (313) tapados em parte: [(x, y, ângulo)]."""
     azul = tinta_da_cor(rgb, "azul", 40, 110)
-    # As áreas de água são muito mais largas do que os braços do símbolo.
+    # As áreas de água são mais largas do que os braços do símbolo e maiores do que o centro dele.
     disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(0.45 * mm) | 1,) * 2)
-    areas = cv2.morphologyEx((azul > 0.5).astype(np.uint8), cv2.MORPH_OPEN, disco)
-    azul[cv2.dilate(areas, np.ones((7, 7), np.uint8)) > 0] = 0
+    largas = cv2.morphologyEx((azul > 0.5).astype(np.uint8), cv2.MORPH_OPEN, disco)
+    _, etiquetas, medidas, _ = cv2.connectedComponentsWithStats(largas)
+    grandes = medidas[:, 4] > mm * mm
+    grandes[0] = False
+    azul[cv2.dilate(grandes[etiquetas].astype(np.uint8), np.ones((7, 7), np.uint8)) > 0] = 0
     if min(rgb.shape[:2]) < 2 * mm or azul.max() < 0.9:
         return []
     livre = (~_tapado(rgb, "preto", "verde")).astype(np.float32)
