@@ -91,7 +91,7 @@ def main():
         obtidos.setdefault(float(codigo), []).append(
             [[(x * o.ppp / 25400, y * o.ppp / 25400) for x, y in achatar(anel)] for anel in aneis])
 
-    for codigo, nome in ((521, "edifícios"), (401, "terreno aberto")):
+    for codigo, nome in ((521, "edifícios"), (401, "terreno aberto"), (522, "coberturas")):
         print(codigo, nome, comparar_areas(originais.get(codigo, []), obtidos.get(codigo, []),
                                            (altura, largura)),
               "quinas", comparar_quinas(originais.get(codigo, []), obtidos.get(codigo, []),

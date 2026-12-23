@@ -11,6 +11,7 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | 401 | Terreno aberto |
 | 515 | Muro intransponível |
 | 521 | Edifício |
+| 522 | Cobertura |
 | 522.1 | Pilar (quadrado preto dentro de uma cobertura cinzenta) |
 | 522.2 | Pilar alongado (símbolo auxiliar, fora da norma, com o aspeto do muro) |
 

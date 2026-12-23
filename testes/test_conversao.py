@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from mapcomposer.linhas import _traco_em_bico
+from mapcomposer.ajuste import _traco_em_bico
 from mapcomposer import ocd, omap
 from mapcomposer.avaliar import comparar_areas, comparar_linhas, desenhar
 from mapcomposer.converter import abrir_imagem, reconhecer
@@ -29,7 +29,7 @@ def tela():
 
 def edificio(img, p, q):
     cv2.rectangle(img, p, q, PALETA["edificio"], -1)
-    cv2.rectangle(img, p, q, (0, 0, 0), 3)
+    cv2.rectangle(img, p, q, (0, 0, 0), 2)  # três píxeis: 0,15 mm
 
 
 def do_codigo(objetos, codigo):
@@ -43,8 +43,9 @@ def test_edificio_atravessado_por_curva_de_nivel():
     r = do_codigo(reconhecer(img, PPP), "521")
     assert len(r) == 1
     c = comparar_areas([[[(100, 100), (220, 100), (220, 180), (100, 180)]]], r, (400, 400))
-    # O contorno desenhado ocupa parte da área, daí a margem na cobertura.
-    assert c["cobertura"] > 0.92 and c["precisao"] > 0.99
+    # Meio píxel de desvio num edifício de 120 por 80 píxeis já dá 0,99.
+    assert c["cobertura"] > 0.985 and c["precisao"] > 0.985
+    assert [len(a) for a in r[0]] == [4]
 
 
 def test_edificio_com_patio_conserva_o_buraco():
@@ -299,3 +300,44 @@ def test_muro_arredondado_na_imagem_continua_curvo():
     (r,) = [aneis for c, _, aneis in reconhecer(img, PPP) if c == "515"]
     assert any(q[2] for q in r[0])
     assert max(abs(np.hypot(x - 200, y - 200) - 40) for x, y in achatar(r[0]) if x > 202 and y > 202) < 2
+
+
+def test_pilar_alongado_segue_a_posicao_da_imagem():
+    grande = np.full((1600, 1600), 255, np.uint8)  # desenhado a 8x para ter meios-tons
+    centro, medidas, angulo = (101.3, 98.7), (28.8, 7.8), -37.6
+    cantos = (cv2.boxPoints((centro, medidas, angulo)) + 0.5) * 8 - 0.5
+    cv2.fillPoly(grande, [cantos.round().astype(np.int32)], 0)
+    luz = cv2.resize(grande, (200, 200), interpolation=cv2.INTER_AREA)[:, :, None] / 255
+    img = (np.array(PALETA["cobertura"]) * luz).round().astype(np.uint8)
+    (r,) = [aneis for c, _, aneis in reconhecer(img, PPP) if c == "522.2"]
+    p, q = (np.array(v[:2]) for v in r[0])
+    assert np.hypot(*((p + q) / 2 - centro)) < 0.15
+    assert abs(np.hypot(*(q - p)) - 28.8) < 0.3
+    d = np.degrees(np.arctan2(*(q - p)[::-1]))
+    assert abs((d - angulo + 90) % 180 - 90) < 0.4
+
+
+def test_recorte_estreito_num_edificio_fica_exato():
+    """Um recorte com lados de 0,25 a 0,75 mm, como nos edifícios do mapa."""
+    forma = np.array([(141.0, 47.7), (51.6, 195.0), (54.3, 198.7), (66.4, 190.6), (71.3, 198.1),
+                      (60.2, 207.6), (87.0, 250.0), (240.0, 250.0)])
+    grande = np.full((2400, 2400, 3), PALETA["cobertura"], np.uint8)  # 8x, para ter meios-tons
+    cantos = ((forma + 0.5) * 8 - 0.5).round().astype(np.int32)
+    cv2.fillPoly(grande, [cantos], PALETA["edificio"])
+    for a, p, b in zip(np.roll(cantos, 1, axis=0), cantos, np.roll(cantos, -1, axis=0)):
+        for poligono in _traco_em_bico(a, p, b, 2.73 * 8):
+            cv2.fillPoly(grande, [poligono.round().astype(np.int32)], (0, 0, 0))
+    img = cv2.resize(grande, (300, 300), interpolation=cv2.INTER_AREA)
+    (r,) = do_codigo(reconhecer(img, PPP), "521")
+    assert len(r[0]) == len(forma)
+    for p in forma:
+        assert min(np.hypot(q[0] - p[0], q[1] - p[1]) for q in r[0]) < 1.5
+
+
+def test_cobertura_continua_por_baixo_dos_pilares():
+    img = tela()
+    cv2.rectangle(img, (50, 50), (350, 250), PALETA["cobertura"], -1)
+    cv2.rectangle(img, (50, 50), (350, 250), (0, 0, 0), 2)
+    bloco(img, (250, 120), (24, 7), 40)
+    (r,) = do_codigo(reconhecer(img, PPP), "522")
+    assert len(r) == 1 and len(r[0]) == 4

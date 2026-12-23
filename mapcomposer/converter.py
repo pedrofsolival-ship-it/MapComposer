@@ -9,7 +9,7 @@ from . import omap
 from .areas import extrair_areas
 from .cores import INDICE, classificar, procurar_tinta, retirar_sobrepostos
 from .linhas import extrair_muros
-from .pilares import extrair_pilares
+from .pilares import completar_coberturas, extrair_pilares
 
 
 def abrir_imagem(caminho, recorte=None):
@@ -36,11 +36,16 @@ def reconhecer(rgb, ppp):
     base = retirar_sobrepostos(classes, mm)
     tinta = procurar_tinta(classes)
     abertos = extrair_areas(base, "terreno_aberto", mm, tapar_mm2=1.5, alisar_mm=0.4,
-                            tolerancia_mm=0.1, esquadria=True, tinta=tinta)
+                            tolerancia_mm=0.1, esquadria=True, tinta=tinta,
+                            classes_visiveis=classes)
     objetos = [("401", "area", p) for p in abertos]
     objetos += [("521", "area", p) for p in extrair_areas(base, "edificio", mm, esquadria=True,
-                                                            tinta=tinta)]
+                                                            tinta=tinta, classes_visiveis=classes)]
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
+    # A cobertura fica na lista antes dos edifícios.
+    objetos = [("522", "area", p) for p in extrair_areas(
+        completar_coberturas(base, ocupado, mm), "cobertura", mm, minimo_mm2=0.25, esquadria=True,
+        tinta=tinta, largura_mm=0.1, classes_visiveis=classes)] + objetos
     objetos += [("522.1", "ponto", [[p]]) for p in quadrados]
     objetos += [(omap.PILAR_ALONGADO, "linha", [l]) for l in alongados]
     sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
@@ -59,7 +64,7 @@ def main():
     o = a.parse_args()
     objetos = reconhecer(abrir_imagem(o.imagem, o.recorte), o.ppp)
     omap.escrever(o.simbolos, o.destino, objetos, o.ppp, o.escala)
-    for codigo, nome in (("521", "edifícios"), ("401", "terreno aberto"), ("515", "muros"),
+    for codigo, nome in (("521", "edifícios"), ("401", "terreno aberto"), ("522", "coberturas"), ("515", "muros"),
                          ("522.1", "pilares"), (omap.PILAR_ALONGADO, "pilares alongados")):
         print(f"{codigo} {nome}: {sum(c == codigo for c, _, _ in objetos)}")
 

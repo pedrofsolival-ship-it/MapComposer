@@ -5,16 +5,21 @@ import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt
 from skimage.measure import find_contours, label, regionprops
 
+from .ajuste import encostar_quinas, fundo_visivel, retirar_quinas_a_mais
 from .cores import INDICE
-from .formas import area, regularizar
+from .formas import area, regularizar, sem_colineares
 
 
 def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
-                  tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055, tinta=None):
+                  tapar_mm2=0.0, alisar_mm=0.0, esquadria=False, tolerancia_mm=0.055, tinta=None,
+                  largura_mm=0.14,
+                  classes_visiveis=None):
     """Devolve polígonos (listas de anéis de `formas`, em píxeis, o exterior primeiro).
 
     mm: píxeis por milímetro. contorno_mm: metade da linha preta que cerca a área.
     tapar_mm2: buracos até esta dimensão são símbolos sobrepostos e são tapados.
+    largura_mm: espessura do contorno desenhado na imagem.
+    classes_visiveis: classes antes de retirar os símbolos sobrepostos.
     alisar_mm: raio dos símbolos pretos encostados à margem que não a devem recortar.
     """
     mascara = classes == INDICE[nome]
@@ -35,6 +40,13 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
         (classes == INDICE["preto"]) | (mascara & (nucleo == 0)))
     etiquetas = np.where(alargar, etiquetas[lin, col], etiquetas)
 
+    preto = (classes == INDICE["preto"]).astype(np.uint8)
+    # Um muro encostado à área não é o contorno dela: não a deve atrair.
+    lado = int(round(0.3 * mm))
+    grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN,
+                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
+    fino = preto & ~cv2.dilate(grosso, np.ones((5, 5), np.uint8))
+    fundo = fundo_visivel(classes_visiveis if classes_visiveis is not None else classes)
     poligonos = []
     for regiao in regionprops(etiquetas):
         if regiao.area < minimo_mm2 * mm * mm:
@@ -51,6 +63,10 @@ def extrair_areas(classes, nome, mm, minimo_mm2=0.12, contorno_mm=0.08,
             pontos = contorno[:-1, ::-1] + (x0 - 1, y0 - 1)
             anel = regularizar(pontos, mm, esquadria=esquadria,
                                 tolerancia_mm=tolerancia_mm, tinta=tinta)
+            anel = encostar_quinas(anel, fino, fundo, mm, largura_mm, 0.25, fechado=True,
+                                   coberto_min=0.7)
+            anel = retirar_quinas_a_mais(anel, fino, fundo, mm, largura_mm)
+            anel = sem_colineares(anel, mm, True)
             if len(anel) >= 3 and area(anel) > 0.03 * mm * mm:
                 aneis.append(anel)
         if aneis:

@@ -38,7 +38,7 @@ def regularizar(pontos, mm, fechado=True, esquadria=False, tolerancia_mm=0.055,
     retas = [None if c else r for c, r in zip(curvos, retas)]
     if esquadria:
         _por_em_esquadria(retas, lados, mm)
-    return _sem_colineares(_montar(lados, curvos, retas, mm, fechado), mm, fechado)
+    return sem_colineares(_montar(lados, curvos, retas, mm, fechado), mm, fechado)
 
 
 def achatar(anel, passos=8):
@@ -413,7 +413,7 @@ def _montar(lados, curvos, retas, mm, fechado):
     return saida
 
 
-def _sem_colineares(anel, mm, fechado):
+def sem_colineares(anel, mm, fechado):
     """Retira vértices a meio de um lado reto, que não lhe alteram a forma."""
     trocos = []  # um por vértice: (vértice, pontos de controlo da curva que dele parte)
     i = 0

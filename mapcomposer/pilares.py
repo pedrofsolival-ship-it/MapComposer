@@ -7,11 +7,13 @@ símbolo linear próprio (ver `omap.PILAR_ALONGADO`).
 
 import cv2
 import numpy as np
+from scipy.optimize import minimize
 from skimage.measure import label, regionprops
 
 from .cores import INDICE, PALETA
 
 LADO_MM = 0.5  # lado do símbolo 522.1
+LARGURA_MM = 0.4  # largura do pilar alongado
 
 
 def extrair_pilares(rgb, classes, mm, lado_max_mm=0.75, comprimento_max_mm=2.0):
@@ -65,15 +67,50 @@ def extrair_pilares(rgb, classes, mm, lado_max_mm=0.75, comprimento_max_mm=2.0):
                 continue  # redondo ou de outro tamanho: não é um pilar
             quadrados.append(ajuste)
         elif not quadrado and coberto > 0.9:
-            cantos = cv2.boxPoints(((cx, cy), (a, b), angulo))
-            lados = [np.linalg.norm(cantos[1] - cantos[0]), np.linalg.norm(cantos[2] - cantos[1])]
-            i = 0 if lados[0] < lados[1] else 1  # lado curto
-            alongados.append([tuple((cantos[i] + cantos[i + 1]) / 2),
-                              tuple((cantos[(i + 2) % 4] + cantos[(i + 3) % 4]) / 2)])
+            if a < b:
+                a, b, angulo = b, a, angulo + 90
+            x, y, angulo, comprido = _ajustar_retangulo(
+                escuro, cx, cy, np.radians(angulo), a, LARGURA_MM * mm, livre=True)
+            meio = np.array([np.cos(angulo), np.sin(angulo)]) * comprido / 2
+            alongados.append([(x - meio[0], y - meio[1]), (x + meio[0], y + meio[1])])
         else:
             continue
         ocupado[janela] |= dentro > 0
     return quadrados, alongados, ocupado
+
+
+def completar_coberturas(classes, ocupado, mm):
+    """Classes em que a cobertura continua por baixo dos pilares e muros que tem em cima."""
+    raio = int(np.ceil(0.36 * mm))  # tapa os pilares e os muros, dos dois lados
+    disco = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * raio + 1,) * 2)
+
+    def fechar(mascara):
+        return cv2.morphologyEx(np.pad(mascara, raio), cv2.MORPH_CLOSE, disco)[raio:-raio, raio:-raio] > 0
+
+    # Primeiro os pilares, que podem deixar só uma nesga de cobertura até ao contorno.
+    pilares = ocupado & fechar((classes == INDICE["cobertura"]).astype(np.uint8))
+    classes = np.where(pilares, INDICE["cobertura"], classes)
+    saida = classes.copy()
+    nucleo = np.ones((3, 3), np.uint8)
+    cobertura = (classes == INDICE["cobertura"]).astype(np.uint8)
+    limpa = cv2.morphologyEx(cobertura, cv2.MORPH_OPEN, nucleo)
+    # Entre a cobertura e um traço preto há meios-tons com a cor de outros cinzentos:
+    # do lado da cobertura contam como traço; do lado de fora, não lhe pertencem.
+    junto = cv2.dilate(limpa, nucleo) > 0
+    meios_tons = cobertura > limpa
+    for nome in ("edificio", "cinzento_35"):
+        cor = (classes == INDICE[nome]).astype(np.uint8)
+        meios_tons |= cor > cv2.morphologyEx(cor, cv2.MORPH_OPEN, nucleo)
+    saida[meios_tons & junto] = INDICE["preto"]
+    saida[(cobertura > limpa) & ~junto] = INDICE["area_interdita"]
+
+    # Só por baixo de traços grossos: os finos são os contornos e separam as coberturas.
+    preto = (saida == INDICE["preto"]).astype(np.uint8)
+    lado = int(round(0.3 * mm))
+    grosso = cv2.morphologyEx(preto, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
+    grosso = cv2.dilate(grosso, np.ones((5, 5), np.uint8)) & preto
+    saida[fechar(limpa) & (grosso > 0)] = INDICE["cobertura"]
+    return saida
 
 
 def _ajustar_quadrado(escuro, cx, cy, lado):
@@ -100,4 +137,38 @@ def _ajustar_quadrado(escuro, cx, cy, lado):
     contraste = melhor - min(por_angulo)[0]  # um círculo é igual em todos os ângulos
     if melhor < 0.8 or contraste < 0.06 or cheio(x, y, angulo, 1.35 * lado) > 0.75:
         return None
-    return x, y, float(np.radians(angulo))
+    x, y, angulo, _ = _ajustar_retangulo(escuro, x, y, np.radians(angulo), lado, lado)
+    return x, y, angulo
+
+
+def _ajustar_retangulo(escuro, cx, cy, angulo, comprido, largo, livre=False):
+    """Acerta posição e ângulo (e comprimento, se livre) pelos tons da imagem.
+
+    Compara a parte de cada píxel que o retângulo cobre com o escuro desse píxel, o que
+    dá uma precisão melhor do que um píxel.
+    """
+    meio = int(np.ceil(comprido / 2)) + 4
+    x0, y0 = int(round(cx)) - meio, int(round(cy)) - meio
+    ya, yb = max(y0, 0), min(y0 + 2 * meio + 1, escuro.shape[0])
+    xa, xb = max(x0, 0), min(x0 + 2 * meio + 1, escuro.shape[1])
+    janela = escuro[ya:yb, xa:xb]
+    yy, xx = np.mgrid[ya:yb, xa:xb].astype(float)
+
+    def coberto(v):
+        c, s = np.cos(v[2] / 20), np.sin(v[2] / 20)
+        dx, dy = xx - v[0], yy - v[1]
+        rampa = [np.clip(lado / 2 - np.abs(d) + 0.5, 0, 1)
+                 for d, lado in ((dx * c + dy * s, v[3] if livre else comprido), (dy * c - dx * s, largo))]
+        return rampa[0] * rampa[1]
+
+    inicio = [cx, cy, angulo * 20] + ([comprido] if livre else [])
+    # Só conta a vizinhança do bloco: o contorno da cobertura pode passar perto.
+    peso = cv2.dilate((coberto(inicio) > 0).astype(np.uint8), np.ones((3, 3), np.uint8))
+
+    def erro(v):
+        return float((peso * np.abs(coberto(v) - janela)).sum())
+    v = minimize(erro, inicio, method="Nelder-Mead",
+                 options={"xatol": 0.02, "fatol": 0.01, "initial_simplex": [inicio] + [
+                     [q + (0.7 if i == j else 0) for i, q in enumerate(inicio)]
+                     for j in range(len(inicio))]}).x
+    return float(v[0]), float(v[1]), float(v[2] / 20), float(v[3]) if livre else comprido
