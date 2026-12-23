@@ -5,6 +5,7 @@ import numpy as np
 from skimage.measure import label, regionprops
 
 from .cores import PALETA
+from .encaixe import procurar_agua, procurar_cruzes
 
 # Desenho de cada símbolo em mm: círculos (raio, cheio) e segmentos (x1, y1, x2, y2, largura).
 _ESTRELA = [(0, -0.6), (0.571, -0.185), (0.353, 0.485), (-0.353, 0.485), (-0.571, -0.185)]
@@ -71,8 +72,27 @@ def extrair_pontos(rgb, mm, minimo=0.64):
             cv2.circle(tela, (int(round(x)), int(round(y))), raio, 1, -1)
             ocupado |= (tela > 0) & (juntos > 0)
         if cor == "preto":
+            _juntar([("531", *p) for p in procurar_cruzes(rgb, mm)], modelos, mm, encontrados, ocupado)
             _procurar_encostados(np.where(ocupado, 0, tinta).astype(np.float32), modelos, mm, encontrados, ocupado)
+        else:
+            _juntar([("313", *p) for p in procurar_agua(rgb, mm)], modelos, mm, encontrados, ocupado)
     return encontrados, ocupado
+
+
+def _juntar(novos, modelos, mm, encontrados, ocupado, margem=0.8):
+    """Acrescenta os símbolos que ainda não estavam (altera as listas recebidas)."""
+    lado = int(round(1.7 * mm)) | 1
+    meio = lado // 2
+    for nome, x, y, a in novos:
+        if any(np.hypot(x - p, y - q) < (0.55 if nome == outro else margem) * mm for outro, p, q, _ in encontrados):
+            continue
+        encontrados.append((nome, x, y, a))
+        cx, cy = int(round(x)), int(round(y))
+        y0, x0 = max(cy - meio, 0), max(cx - meio, 0)
+        desenho = _desenhar(modelos[nome], mm, lado, (meio + x - cx, meio + y - cy), a) > 0.2
+        desenho = cv2.dilate(desenho.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        zona = ocupado[y0:cy + meio + 1, x0:cx + meio + 1]
+        zona |= desenho[y0 - cy + meio:, x0 - cx + meio:][:zona.shape[0], :zona.shape[1]]
 
 
 def _procurar_encostados(tinta, modelos, mm, encontrados, ocupado):
@@ -84,17 +104,12 @@ def _procurar_encostados(tinta, modelos, mm, encontrados, ocupado):
     candidatos = []
     yy, xx = np.mgrid[:lado, :lado] - meio
     disco = np.hypot(xx, yy) <= 0.6 * mm
-    for nome, angulos in (("530", (0,)), ("531", range(0, 90, 10))):
+    for nome, angulos in (("530", (0,)),):
         for a in angulos:
             modelo = _desenhar(modelos[nome], mm, lado, (meio, meio), np.radians(a)).astype(np.float32)
             fora = (disco & (cv2.dilate(modelo, np.ones((3, 3))) < 0.2)).astype(np.float32)
             dentro = np.where(modelo > 0.6, modelo, 0)
             cheio, claro = (cv2.filter2D(tinta, -1, m / m.sum(), borderType=cv2.BORDER_REPLICATE) for m in (dentro, fora))
-            if nome == "531":  # os quatro braços têm de lá estar, até às pontas
-                giro = np.mod(np.arctan2(yy, xx) - a, 2 * np.pi)
-                for k in range(4):
-                    ponta = np.where((giro // (np.pi / 2) == k) & (np.hypot(xx, yy) > 0.4 * mm), dentro, 0)
-                    cheio = np.minimum(cheio, cv2.filter2D(tinta, -1, ponta / ponta.sum()))
             if nome == "530":  # o interior do aro tem de estar vazio
                 buraco = (np.hypot(xx, yy) < 0.18 * mm).astype(np.float32)
                 claro = np.maximum(claro, cv2.filter2D(tinta, -1, buraco / buraco.sum()))

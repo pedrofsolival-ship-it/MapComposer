@@ -1,7 +1,7 @@
 """Desenha um ficheiro .omap como imagem, para o comparar com o mapa de partida.
 
 Lê as definições dos símbolos no próprio ficheiro: larguras, traços, cores e a ordem em
-que as cores se sobrepõem. Não desenha textos nem padrões de áreas.
+que as cores se sobrepõem. Não desenha textos.
 """
 
 import argparse
@@ -21,7 +21,7 @@ FINO = 4  # subdivisões de cada píxel
 # Cores do conjunto ISSprOM do Mapper que têm correspondência medida na imagem.
 CORES = {
     "Black 100%": "preto", "Black 50%": "edificio", "Black 20%": "cobertura",
-    "Green 100%": "verde", "Green 100% for area features": "verde", "Blue 30%": "azul_30", "Green 60%": "verde_60", "Green 30%": "verde_30",
+    "Green 100%": "verde", "Green 100% for area features": "verde", "Green 100% for undergrowth": "verde", "Blue 30%": "azul_30", "Green 60%": "verde_60", "Green 30%": "verde_30",
     "Blue 100%": "azul", "Blue 100% for area features": "azul", "Brown 100%": "castanho",
     "Lower brown 50%": "pavimento_transito", "Lower brown 30%": "pavimento",
     "Green 50%/Yellow 100%": "area_interdita", "Yellow 100%": "terreno_aberto",
@@ -40,7 +40,8 @@ def _num(elemento, nome, omissao=0):
 
 
 class Desenho:
-    def __init__(self, ficheiro, ppp, tamanho):
+    def __init__(self, ficheiro, ppp, tamanho, padroes=True):
+        self.padroes = padroes
         self.raiz = ET.parse(ficheiro).getroot()
         self.k = ppp / 25400 * FINO
         self.largura, self.altura = tamanho
@@ -181,6 +182,35 @@ class Desenho:
                                 for x, y in achatar(p)]) for p in partes]
             self.objeto(e.find(_n("symbol")), partes, angulo)
 
+    def padrao(self, padrao, partes):
+        """Linhas (tipo 1) ou pontos (tipo 2) repetidos, recortados pela área."""
+        ponto = padrao.find(_n("symbol"))
+        s = None if ponto is None else ponto.find(_n("point_symbol"))
+        cor = _num(padrao, "color", -1) if s is None else _num(s, "inner_color", -1)
+        passo, entre = _num(padrao, "line_spacing"), _num(padrao, "point_distance")
+        if cor < 0 or not passo:
+            return
+        todos = [np.round((np.asarray(a, float) * self.k + (FINO - 1) / 2) * 16).astype(np.int32) for a in partes]
+        tudo = np.vstack(todos) // 16
+        tela = self.camada(cor)
+        x0, y0 = np.maximum(tudo.min(0) - 2, 0)
+        x1, y1 = np.minimum(tudo.max(0) + 3, tela.shape[::-1])
+        if x1 <= x0 or y1 <= y0:
+            return
+        area = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(area, [a - np.array([x0, y0]) * 16 for a in todos], 255, shift=4)
+        angulo = -float(padrao.get("angle", 0))
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32) / self.k
+        u = xx * np.cos(angulo) + yy * np.sin(angulo)
+        v = -xx * np.sin(angulo) + yy * np.cos(angulo) - _num(padrao, "line_offset")
+        dv = np.abs(np.mod(v + passo / 2, passo) - passo / 2)
+        if s is None:
+            tinta = dv <= _num(padrao, "line_width") / 2
+        else:
+            du = np.mod(u - _num(padrao, "offset_along_line") + entre / 2, entre) - entre / 2
+            tinta = np.hypot(du, dv) <= _num(s, "inner_radius")
+        tela[y0:y1, x0:x1] |= np.where(tinta, area, 0).astype(np.uint8)
+
     def objeto(self, simbolo, partes, angulo=0.0, divisoes=()):
         tipo = simbolo.get("type")
         if tipo == "1":
@@ -190,6 +220,8 @@ class Desenho:
                 self.linha(simbolo, p, np.linalg.norm(p[0] - p[-1]) < 1 and len(p) > 3, divisoes)
         elif tipo == "4":
             self.poligono(_num(simbolo.find(_n("area_symbol")), "inner_color", -1), partes)
+            for padrao in simbolo.find(_n("area_symbol")).findall(_n("pattern")) if self.padroes else ():
+                self.padrao(padrao, partes)
         elif tipo == "16":
             for parte in simbolo.iter(_n("part")):
                 sub = self.simbolos.get(parte.get("symbol")) if parte.get("symbol") else parte.find(_n("symbol"))

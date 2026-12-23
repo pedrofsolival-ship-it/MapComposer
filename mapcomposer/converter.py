@@ -10,6 +10,7 @@ from skimage.measure import find_contours
 from . import omap
 from .areas import extrair_areas
 from .cores import INDICE, classificar, preencher, procurar_tinta, retirar_sobrepostos
+from .encaixe import procurar_vegetacao
 from .escadas import extrair_escadas, linha_da_escada, segue_a_norma, tracos_da_escada, unir_sob_escadas
 from .formas import achatar
 from .linhas import extrair_muros
@@ -18,6 +19,7 @@ from .pontos import extrair_pontos, extrair_triangulos
 from .preparar import preparar
 from .significado import dar_significado
 from .superficies import dividir, extrair_superficies
+from .tramas import extrair_tramas
 from .tracos import (extrair_arvores, extrair_bordos, extrair_curvas_de_nivel, extrair_linhas_norte,
                      extrair_pontos_de_muro, extrair_roxas,
                      mascara_de_linhas)
@@ -43,8 +45,10 @@ def abrir_imagem(caminho, recorte=None):
 def reconhecer(rgb, ppp):
     """Devolve os objetos reconhecidos: (código, tipo, anéis em píxeis)."""
     mm = ppp / 25.4
+    tramas, rgb = extrair_tramas(rgb, mm)
     classes = classificar(rgb)
-    base = retirar_sobrepostos(classes, mm)
+    arvores, tapadas = _reunir_arvores(extrair_arvores(classes, mm, rgb), procurar_vegetacao(rgb, mm), mm)
+    base = retirar_sobrepostos(classes, mm, _discos(tapadas, classes.shape, mm))
     tinta = procurar_tinta(classes)
     quadrados, alongados, ocupado = extrair_pilares(rgb, classes, mm)
     pontos, sob_pontos = extrair_pontos(rgb, mm)
@@ -61,7 +65,7 @@ def reconhecer(rgb, ppp):
     edificios = extrair_areas(base, "edificio", mm, esquadria=True,
                               tinta=tinta, classes_visiveis=classes, rgb=rgb)
     ocupado = ocupado | sob_triangulos
-    sem_pilares = np.where(ocupado, INDICE["cobertura"], classes)
+    sem_pilares = _sem_simbolos(np.where(ocupado, INDICE["cobertura"], classes), pontos, sob_pontos, mm)
     muros = extrair_muros(sem_pilares, mm, tinta=tinta, rgb=rgb)
 
     coberturas = [_encostar(p, edificios, 0.17 * mm) for p in coberturas]
@@ -77,6 +81,7 @@ def reconhecer(rgb, ppp):
         mapa = np.where(vazio & ~tapado, vizinho, mapa)
     superficies = extrair_superficies(mapa, mm, tinta=tinta)
     objetos = [(s, "area", p) for s, p in superficies if s not in ("401", "714")]
+    objetos += [(s, "area", p) for s, p in tramas]
     objetos += remendos
     objetos += [("401", "area", p) for p in abertos]
     objetos += [("522", "area", p) for p in coberturas]
@@ -111,18 +116,105 @@ def reconhecer(rgb, ppp):
     norte, agua = extrair_linhas_norte(rgb, mm, sob_pontos)
     objetos += [("601.5", "linha", [l]) for l in norte]
     objetos += [("306", "linha", [l]) for l in agua]
-    arvores = extrair_arvores(classes, mm, rgb)
     objetos += [(s, "ponto", [[(x, y, 0)]]) for s, x, y in arvores]
     # Os restos de uma árvore não são vegetação intransponível.
     objetos = [o for o in objetos if o[0] != "410" or not _e_resto_de_arvore(o[2][0], arvores, mm)]
     objetos += [(s, "ponto", [[(x, y, a)]]) for s, x, y, a in pontos]
     objetos = dar_significado(objetos, rgb, mm)
+    objetos = [n for o in objetos for n in _abrir_contorno(o, rgb, classes, mm)]
     return [(s, t, _passar_a_margem(p, rgb.shape) if t == "area" else p) for s, t, p in objetos]
+
+
+def _reunir_arvores(inteiras, encaixadas, mm):
+    """Junta as árvores inteiras às que só se veem em parte: (todas, as que faltavam)."""
+    novas = []
+    for simbolo, x, y, _ in encaixadas:
+        iguais = [a for a in inteiras if np.hypot(a[1] - x, a[2] - y) < (0.35 if simbolo == "418" else 0.5) * mm]
+        if simbolo == "418" and iguais or any(a[0] == simbolo for a in iguais):
+            continue
+        inteiras = [a for a in inteiras if a not in iguais]
+        novas.append((simbolo, x, y))
+    return inteiras + novas, novas
+
+
+def _discos(arvores, forma, mm):
+    tela = np.zeros(forma, np.uint8)
+    for simbolo, x, y in arvores:
+        raio = {"417": 0.72, "418": 0.46, "419": 0.9}[simbolo]
+        cv2.circle(tela, (int(round(x)), int(round(y))), int(round(raio * mm)), 1, -1)
+    return tela > 0
+
+
+def _sem_simbolos(classes, pontos, sob_pontos, mm):
+    """Retira das classes o preto dos símbolos pontuais, sem cortar os muros em que tocam."""
+    preto = classes == INDICE["preto"]
+    lado = max(3, int(round(0.32 * mm)))
+    muros = cv2.morphologyEx(preto.astype(np.uint8), cv2.MORPH_OPEN,
+                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (lado, lado)))
+    for _, x, y, _ in pontos:
+        cv2.circle(muros, (int(round(x)), int(round(y))), int(round(0.45 * mm)), 0, -1)
+    tirar = sob_pontos & (muros == 0)
+    return np.where(tirar, preencher(classes, tirar | preto), classes) if tirar.any() else classes
 
 
 def _e_resto_de_arvore(anel, arvores, mm):
     p = np.array(achatar(anel))
     return any(np.hypot(p[:, 0] - x, p[:, 1] - y).max() < 0.8 * mm for _, x, y in arvores)
+
+
+def _abrir_contorno(objeto, rgb, classes, mm):
+    """Um edifício ou uma cobertura cortados pelo limite do mapa não têm contorno nesse lado."""
+    partes = {"521": ("521.3", "521.4"), "522": ("522.3", "522.4")}
+    if objeto[0] not in partes:
+        return [objeto]
+    altura, largura = classes.shape
+
+    def sem_traco(lado):
+        p = np.array(achatar(lado))[:, :2]
+        n = max(int(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()), 2)
+        if n < 0.5 * mm:
+            return False
+        t = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))])
+        s = np.linspace(0, t[-1], n)
+        x, y = np.interp(s, t, p[:, 0]), np.interp(s, t, p[:, 1])
+        u = p[-1] - p[0]
+        normal = np.array([-u[1], u[0]]) / max(np.linalg.norm(u), 1e-9)
+
+        def ver(d):
+            return (np.clip(np.round(y + d * normal[1]).astype(int), 0, altura - 1),
+                    np.clip(np.round(x + d * normal[0]).astype(int), 0, largura - 1))
+        escuro = np.min([rgb[ver(d)].max(axis=1) for d in range(-3, 4)], axis=0) < 110
+        fora = max((classes[ver(d)] == INDICE["branco"]).mean() for d in (-0.35 * mm, 0.35 * mm))
+        return escuro.mean() < 0.25 and fora > 0.7
+
+    linhas, aberto = [], False
+    for anel in objeto[2]:
+        n, i, lados = len(anel), 0, []
+        while i < n:
+            passo = 3 if len(anel[i]) > 2 and int(anel[i][2]) & 1 else 1
+            lados.append([anel[j % n] for j in range(i, i + passo + 1)])
+            i += passo
+        vazios = [sem_traco(lado[:-1] + [(*lado[-1][:2], 0)]) for lado in lados]
+        if not any(vazios):
+            linhas.append([*anel, (*anel[0][:2], 0)])
+            continue
+        aberto = True
+        inicio = vazios.index(True) + 1
+        atual = []
+        for k in range(len(lados)):
+            j = (inicio + k) % len(lados)
+            if vazios[j]:
+                if atual:
+                    linhas.append(atual)
+                atual = []
+                continue
+            atual = (atual[:-1] if atual else []) + lados[j][:-1] + [(*lados[j][-1][:2], 0)]
+        if atual:
+            linhas.append(atual)
+    if not aberto:
+        return [objeto]
+    cheio, contorno = partes[objeto[0]]
+    return [(cheio, "area", objeto[2])] + [(contorno, "linha", [l]) for l in linhas]
 
 
 def _encostar(aneis, vizinhos, alcance):

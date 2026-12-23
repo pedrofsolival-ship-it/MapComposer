@@ -76,10 +76,10 @@ def _simbolos_de_arvore(classes, verde, maximo):
     return cv2.dilate(arvores.astype(np.uint8), vizinhanca) > 0
 
 
-def retirar_sobrepostos(classes, mm):
+def retirar_sobrepostos(classes, mm, sob_arvores=None):
     """Reconstitui o que está por baixo de curvas de nível, linhas azuis e árvores.
 
-    mm: píxeis por milímetro.
+    mm: píxeis por milímetro; sob_arvores: máscara de árvores que os traços por cima dividem.
     """
 
     def finos(nomes):
@@ -94,6 +94,8 @@ def retirar_sobrepostos(classes, mm):
 
     # Sob as árvores não se prolonga o preto: um contorno alastraria a todo o símbolo.
     arvores = _simbolos_de_arvore(classes, finos(("verde",)), 1.5 * mm * mm)
+    if sob_arvores is not None:
+        arvores = arvores | sob_arvores
     preto = classes == INDICE["preto"]
     # Nem os píxeis soltos de transição, que não são cor de área nenhuma.
     quadrado = np.ones((3, 3), np.uint8)
