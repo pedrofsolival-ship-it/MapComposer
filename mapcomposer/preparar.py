@@ -95,7 +95,7 @@ def adaptar_cores(rgb):
     unicas, inverso = np.unique(rgb.reshape(-1, 3), axis=0, return_inverse=True)
     distancias = ((unicas[:, None].astype(float) - de) ** 2).sum(2)
     pesos = 1 / (distancias + 0.5) ** 2
-    novas = unicas + (pesos[:, :, None] * mudanca).sum(1) / pesos.sum(1)[:, None]
+    novas = np.clip(unicas + (pesos[:, :, None] * mudanca).sum(1) / pesos.sum(1)[:, None], 0, 255)
     # O avivamento altera os traços coloridos, que não têm zonas lisas: ficam com a cor certa.
     for nome in set(VARIANTES.values()):
         novas[np.abs(novas - np.array(PALETA[nome])).max(axis=1) < 42] = PALETA[nome]

@@ -4,7 +4,7 @@ from test_simbolos import FINO, PPP, codigos, reduzir, tela, traco
 
 from mapcomposer.converter import reconhecer
 from mapcomposer.cores import PALETA
-from mapcomposer.preparar import ampliar, precisa_de_adaptacao, preparar
+from mapcomposer.preparar import adaptar_cores, ampliar, precisa_de_adaptacao, preparar
 
 
 def outra_exportacao(img):
@@ -66,3 +66,12 @@ def test_vegetacao_intransponivel_nao_e_arvore():
     img[100 * FINO:300 * FINO, 100 * FINO:113 * FINO] = PALETA["verde"]
     r = codigos(reconhecer(reduzir(img), PPP))
     assert "410" in r and "418" not in r
+
+
+def test_verde_escurecido_pelo_avivamento_sobre_fundo_escuro():
+    img = np.full((60, 60, 3), (171, 161, 47), np.uint8)
+    img[:, 40:] = (241, 202, 164)
+    cv2.circle(img, (20, 30), 4, (0, 137, 4), -1)
+    cv2.circle(img, (20, 30), 1, (255, 255, 255), -1)
+    adaptada, _ = adaptar_cores(img)
+    assert (adaptada[30, 17] == PALETA["verde"]).all()
