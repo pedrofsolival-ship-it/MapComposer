@@ -14,6 +14,12 @@ use std::f64::consts::FRAC_PI_4;
 
 pub const CONTORNO: Ajuste = Ajuste { tolerancia: 0.25, quina: 38.0, braco: 7.0 };
 
+/// Onde um risco, prolongado para trás, encontra o eixo da linha de que sai.
+fn no_eixo(f: &Farpa, l: &[P]) -> P {
+    let em = |k: i32| som(f.base, vezes(f.direcao, -(k as f64) * 0.25));
+    (0..=20).map(em).min_by(|&a, &b| a_linha(a, l).total_cmp(&a_linha(b, l))).unwrap_or(f.base)
+}
+
 /// Pinta um disco numa máscara.
 pub fn disco(m: &mut Mascara, c: P, r: f64) {
     let k = r.ceil() as i64;
@@ -232,7 +238,13 @@ impl<'a> Conversor<'a> {
         for l in v {
             let n = l.tracos.len();
             let w = l.largura / u;
-            let codigo = if n > 1 && w < 0.14 { "103" } else if w < 0.115 { "103" } else if w < 0.195 { "101" } else { "102" };
+            // Falhas que nenhuma outra linha tapa.
+            let falhas = l.tracos.windows(2).filter(|t| {
+                let p = ponto_em(&l.l, (t[0].1 + t[1].0) / 2.0);
+                !tapa.ou(p[0].round() as i64, p[1].round() as i64, false)
+            });
+            let falhas = falhas.count();
+            let codigo = if n > 1 && w < 0.14 || falhas >= 2 && w < 0.175 { "103" } else if w < 0.115 { "103" } else if w < 0.195 { "101" } else { "102" };
             if codigo == "103" {
                 self.tracejada(codigo, &l, 2.0 * u, 0.2 * u, 1.2);
             } else {
@@ -313,6 +325,7 @@ impl<'a> Conversor<'a> {
             }
         }
         let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 8, true);
+        self.pantanos_pequenos(&mut m, &tinta);
         self.pontuais(&mut m, &tinta, Azul, &["303", "311", "312", "313"]);
         // Pontas de traços do pântano, partidos por outras linhas.
         let perto = dilatar(pantano, 12.0);
@@ -345,6 +358,29 @@ impl<'a> Conversor<'a> {
             } else {
                 self.continua(if w > 0.24 { "304" } else { "305" }, &l);
             }
+        }
+    }
+
+    /// O pântano do tamanho mínimo: quatro traços soltos, em cruz.
+    fn pantanos_pequenos(&mut self, m: &mut Mascara, tinta: &Grelha<f32>) {
+        let u = self.u;
+        let ks: Vec<_> = manchas(m, true)
+            .0
+            .into_iter()
+            .filter(|k| k.altura() <= 4 && (k.largura() as f64 - 0.9 * u).abs() < 3.5)
+            .map(|k| {
+                let c = elipse_da(&k, tinta.w).0;
+                (k, c)
+            })
+            .collect();
+        let (dx, dy) = (0.575 * u, 0.3 * u);
+        let perto = |p: P| ks.iter().position(|(_, c)| dist(*c, p) < 1.8);
+        for (_, c) in &ks {
+            let meio = [c[0], c[1] + dy];
+            let [Some(a), Some(b), Some(e), Some(d)] = [[0.0, -dy], [0.0, dy], [-dx, 0.0], [dx, 0.0]].map(|d| perto(som(meio, d))) else { continue };
+            let meio = [a, b, e, d].iter().fold([0.0, 0.0], |s, &i| som(s, vezes(ks[i].1, 0.25)));
+            self.objetos.push(Objeto::ponto("310.1", meio, 0.0));
+            [a, b, e, d].iter().flat_map(|&i| &ks[i].0.pixeis).for_each(|&p| m.v[p as usize] = false);
         }
     }
 
@@ -558,7 +594,7 @@ impl<'a> Conversor<'a> {
                     l.l.reverse();
                 }
                 farpas.retain(|f| !dentes.iter().any(|d| d.base == f.base));
-                let meus: Vec<P> = dentes.iter().map(|d| d.base).collect();
+                let meus: Vec<P> = dentes.iter().map(|d| no_eixo(d, &l.l)).collect();
                 self.com_marcas("518", poligonal(&l.l, 2.5), l.fechada, &meus);
                 continue;
             }
@@ -573,6 +609,11 @@ impl<'a> Conversor<'a> {
                 .min_by(|a, b| a.3.total_cmp(&b.3))
                 .unwrap();
             self.tracejada(c, &l, t * u, f * u, 1.2);
+        }
+        // Traços curtos que saem de um contorno, como o de uma cabina.
+        for f in farpas.iter().filter(|f| f.comprimento > 0.3 * u) {
+            let codigo = if f.largura > 5.0 { "516" } else { "520.1" };
+            self.objetos.push(Objeto::linha(codigo, vec![no(f.base), no(som(f.base, vezes(f.direcao, f.comprimento)))]));
         }
     }
 
