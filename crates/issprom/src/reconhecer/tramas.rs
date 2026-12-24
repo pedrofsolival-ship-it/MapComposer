@@ -172,13 +172,28 @@ fn passagens(o: &mut Observada) -> Vec<Trama> {
     let mut apagar = Mascara::nova(o.largura(), o.altura(), false);
     for g in 0..riscas.len() {
         let minhas: Vec<&Risca> = riscas.iter().zip(&grupo).filter(|(_, d)| **d == g).map(|(r, _)| r).collect();
-        if minhas.len() < 3 {
-            continue;
+        // Numa passagem pequena só cabem duas riscas inteiras, e nos cantos bocados de outras duas.
+        let cantos = |a: &Risca, b: &Risca| {
+            let (curta, comprida) = (a.comprido.min(b.comprido), a.comprido.max(b.comprido));
+            let d = menos(b.centro, a.centro);
+            let canto = |c: Ponto, d: Ponto| {
+                manchas.iter().find(|m| (m.area as f64) < 0.35 * curta * mm && norma(menos(m.centro, soma(c, d))) < 0.45 * mm).map(|m| m.etiqueta)
+            };
+            // Dois pontos brancos cortados por um traço também parecem riscas, mas mais curtas.
+            if curta < (0.7 * comprida).max(mm) || comprida > 3.0 * mm { None } else { Some([canto(b.centro, d)?, canto(a.centro, vezes(d, -1.0))?]) }
+        };
+        let mut nossas: HashSet<u32> = minhas.iter().map(|r| r.etiqueta).collect();
+        match minhas[..] {
+            [a, b] => match cantos(a, b) {
+                Some(c) => nossas.extend(c),
+                None => continue,
+            },
+            [] | [_] => continue,
+            _ => {}
         }
         let (c, s) = minhas.iter().fold((0.0, 0.0), |(c, s), r| (c + r.u[0] * r.u[0] - r.u[1] * r.u[1], s + 2.0 * r.u[0] * r.u[1]));
         let graus = (s.atan2(c) / 2.0).to_degrees();
-        let nossas: HashSet<u32> = minhas.iter().map(|r| r.etiqueta).collect();
-        let caixa = minhas.iter().map(|r| manchas[r.etiqueta as usize - 1].janela).reduce(|a, b| Janela { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }).unwrap();
+        let caixa = nossas.iter().map(|&e| manchas[e as usize - 1].janela).reduce(|a, b| Janela { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }).unwrap();
         let m = (1.5 * mm) as i32;
         let j = Janela { x0: (caixa.x0 - m).max(0), y0: (caixa.y0 - m).max(0), x1: (caixa.x1 + m).min(o.largura() as i32), y1: (caixa.y1 + m).min(o.altura() as i32) };
         let locais = etiquetas.recortar(j);

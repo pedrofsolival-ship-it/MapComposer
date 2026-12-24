@@ -81,18 +81,19 @@ fn escuro(c: &Rgb) -> bool {
 }
 
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
-pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
+pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     // As escadas e os contornos dos edifícios.
     let contornos = p.explicado(mapa);
-    p.campos_de_blocos(&preto, mapa);
+    p.campos_de_blocos(&preto, passagens, mapa);
     p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
+    p.sebes(superficies, mapa);
     Ok(())
 }
 
@@ -558,7 +559,7 @@ impl Procura<'_> {
         })
     }
 
-    fn campos_de_blocos(&self, preto: &Pintura, mapa: &mut Mapa) {
+    fn campos_de_blocos(&self, preto: &Pintura, passagens: &Mascara, mapa: &mut Mapa) {
         for separar in [false, true] {
             let mut livre = preto.mascara.menos(&self.explicado(mapa));
             if separar {
@@ -575,7 +576,7 @@ impl Procura<'_> {
         let ja: Vec<Objeto> = mapa.pecas.iter().flatten().filter(|p| p.tipo == Tipo::Ponto).map(|p| {
             Objeto { codigo: p.codigo.to_string(), tipo: p.tipo, aneis: p.aneis.clone(), angulo: p.angulo }
         }).collect();
-        let grupos: Vec<Vec<Peca>> = blocos::filas_de_triangulos(&livre, &preto.cobertura, &ja, self.mm).into_iter().filter_map(|o| mapa.peca_de(o).ok()).map(|p| vec![p]).collect();
+        let grupos: Vec<Vec<Peca>> = blocos::filas_de_triangulos(&livre, &preto.cobertura, &ja, passagens, self.mm).into_iter().filter_map(|o| mapa.peca_de(o).ok()).map(|p| vec![p]).collect();
         mapa.escolher(&grupos, |p| 0.2 * p.caixa.tamanho());
     }
 
@@ -1097,6 +1098,24 @@ impl Procura<'_> {
         mapa.escolher(&grupos, |_| 8.0);
         let liso = Procura { ajuste: Ajuste { angulo: 55.0, ..self.ajuste }, ..*self };
         liso.escolher(mapa, agua);
+    }
+
+    /// Sebes tão estreitas que não chegam a ser uma área.
+    fn sebes(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
+        let mm = self.mm;
+        let verde = Pintura::de(self.o, superficies, Cor::Verde);
+        // O que já está desenhado: áreas e árvores, com as orlas.
+        let ja = mapa.onde(|c| c[1] > c[0] + 40.0 && c[1] > c[2] + 25.0).dilatar(0.12 * mm);
+        let mascara = verde.mascara.menos(&ja).so_manchas(true, |m| m.area as f64 >= 0.1 * mm * mm);
+        let tapado = self.tapado(&[Cor::Preto, Cor::Castanho, Cor::Azul]).ou(&mapa.onde(escuro));
+        let lista = continuar(tracar(&mascara, &verde.cobertura, mm), &tapado, mm, 0.3, 1.0).into_iter()
+            .filter(|t| {
+                // Um bocado do anel de uma árvore também é um traço verde estreito, mas dobra-se; e uma risca de uma
+                // trama é sempre vertical.
+                let (comprido, d) = (t.comprimento(), menos(t.pontos[t.pontos.len() - 1], t.pontos[0]));
+                comprido > 0.9 * mm && norma(d) > 0.85 * comprido.min(2.0 * mm) && d[0].abs() > 0.06 * d[1].abs()
+            }).map(|t| (vec!["410.1", "408.3"], t)).collect();
+        self.escolher(mapa, lista);
     }
 }
 

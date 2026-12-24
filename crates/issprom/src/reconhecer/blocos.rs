@@ -242,7 +242,7 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
 
 /// As filas de triângulos virados para o mesmo lado que se tocam ou que tocam num muro. Podem continuar as
 /// dos `conhecidos`, que já não estão na máscara.
-pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos: &[Objeto], mm: f64) -> Vec<Objeto> {
+pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos: &[Objeto], passagens: &Mascara, mm: f64) -> Vec<Objeto> {
     let fundura = preto.distancia();
     let (l, a) = (preto.largura as i32, preto.altura as i32);
     let raio = (0.42 * mm).ceil() as i32;
@@ -262,17 +262,20 @@ pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos:
     let formas: Vec<(&'static str, [Ponto; 3])> = TRIANGULOS.into_iter().chain([0.6, 0.7, 0.8, 0.9].map(|lado| {
         (TRIANGULO, [2.0, 1.0, 0.0].map(|k: f64| { let (s, c) = (k * std::f64::consts::TAU / 3.0).sin_cos(); vezes([c, s], lado / 3f64.sqrt()) }))
     })).collect();
-    let serve = |tinta: &Grelha<f32>, toda: &Grelha<f32>, p: Ponto, formas: &[(&'static str, [Ponto; 3])], giros: &[f64]| {
+    // Junto a uma passagem só há triângulos equiláteros, em filas que podem ter só dois ou três.
+    let das_passagens: Vec<_> = formas.iter().filter(|t| t.0 == TRIANGULO).copied().collect();
+    let serve = |tinta: &Grelha<f32>, toda: &Grelha<f32>, p: Ponto, formas: &[(&'static str, [Ponto; 3])], giros: &[f64], cheio: f64| {
         let (codigo, centro, giro, cantos) = triangulo(tinta, p, mm, formas, giros)?;
         // Num canto entre um muro e um risco também cabe um triângulo, mas fica por encher.
-        (enchimento(toda, &cantos) > 0.88 && solto(toda, &cantos, mm, if codigo == TRIANGULO { 3 } else { 7 })).then_some(Triangulo { codigo, centro, giro, cantos })
+        (enchimento(toda, &cantos) > cheio && solto(toda, &cantos, mm, if codigo == TRIANGULO { 3 } else { 7 })).then_some(Triangulo { codigo, centro, giro, cantos })
     };
     let mut achados: Vec<Triangulo> = centros.par_iter().filter_map(|&(x, y)| {
         let m = (1.7 * mm) as i32;
         let j = Janela { x0: (x - m).max(0), y0: (y - m).max(0), x1: (x + m).min(l), y1: (y + m).min(a) };
         let canto = [j.x0 as f64, j.y0 as f64];
         let tinta = cobertura.recortar(j);
-        serve(&tinta, &tinta, menos([x as f64, y as f64], canto), &formas, &a_volta()).map(|t| t.mover(canto))
+        let (formas, cheio) = if passagens.perto([x as f64, y as f64]) { (&das_passagens, 0.84) } else { (&formas, 0.88) };
+        serve(&tinta, &tinta, menos([x as f64, y as f64], canto), formas, &a_volta(), cheio).map(|t| t.mover(canto))
     }).collect();
     let novos = achados.len();
     achados.extend(conhecidos.iter().filter_map(|o| {
@@ -304,7 +307,8 @@ pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos:
                 membros.push(*t);
             }
         }
-        if membros.len() < 4 {
+        let (minimo, cheio) = if membros.iter().all(|t| passagens.perto(t.centro)) { (2, 0.84) } else { (4, 0.88) };
+        if membros.len() < minimo {
             return Vec::new();
         }
         // Os que faltam na fila têm a mesma forma e estão virados para o mesmo lado.
@@ -328,7 +332,7 @@ pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos:
             centros.sort_by(|a, b| b.0.total_cmp(&a.0));
             let novo = centros.iter().find_map(|&(_, p)| {
                 let perto = membros.iter().min_by(|a, b| norma(menos(a.centro, p)).total_cmp(&norma(menos(b.centro, p))))?;
-                serve(&resto, &toda, p, &forma, &[perto.giro]).filter(|t| igual(t, perto))
+                serve(&resto, &toda, p, &forma, &[perto.giro], cheio).filter(|t| igual(t, perto))
             });
             let Some(t) = novo else { break };
             limpar(&mut resto, &t.cantos);
