@@ -231,7 +231,9 @@ impl Modelo {
 
     /// O mapa preparado para passar ao formato OCAD, que conta as tramas a partir da origem das
     /// coordenadas. Não há resposta se as tramas não chegarem para saber onde ela está.
-    pub fn para_ocad(&self, objetos: &[Objeto], centro: P) -> Result<Option<Element>, String> {
+    ///
+    /// `pelo_mapper`: o Mapper troca os dois desvios dos traços do pântano ao gravar, e por isso vão trocados.
+    pub fn para_ocad(&self, objetos: &[Objeto], centro: P, pelo_mapper: bool) -> Result<Option<Element>, String> {
         let normal = |g: f64| [g.sin(), g.cos()];
         let mut fases = vec![];
         for (codigo, g, l) in &self.tramas {
@@ -251,15 +253,18 @@ impl Modelo {
         for c in codigos {
             let l: Vec<Lugar> = self.tramas.iter().filter(|t| t.0 == c).map(|t| t.2).collect();
             let novos: Vec<Lugar> = if c == "310" && l.len() == 2 {
-                // O passo fica arredondado: os traços acertam-se a meio do mapa. O Mapper troca os
-                // dois desvios ao passar para OCAD, e por isso vão trocados.
+                // O passo fica arredondado: os traços acertam-se a meio do mapa.
                 let distancia = decimo(l[0].distancia);
                 let longe = (l[0].linha - o[1] + l[0].passo / 4.0).rem_euclid(l[0].passo) > l[0].passo / 2.0;
                 let ao_longo = l[longe as usize].ao_longo;
                 let k = ((centro[0] - ao_longo) / l[0].distancia).round();
                 let x = (ao_longo + k * l[0].distancia - o[0]).rem_euclid(distancia);
                 let meio = l[0].passo / 2.0;
-                vec![Lugar { linha: x, ao_longo: 0.0, distancia, ..l[0] }, Lugar { linha: x + meio, ao_longo: distancia / 2.0, distancia, ..l[1] }]
+                if pelo_mapper {
+                    vec![Lugar { linha: x, ao_longo: 0.0, distancia, ..l[0] }, Lugar { linha: x + meio, ao_longo: distancia / 2.0, distancia, ..l[1] }]
+                } else {
+                    vec![Lugar { linha: 0.0, ao_longo: x, distancia, ..l[0] }, Lugar { linha: meio, ao_longo: x + distancia / 2.0, distancia, ..l[1] }]
+                }
             } else {
                 l.iter().map(|l| Lugar { linha: 0.0, ao_longo: 0.0, ..*l }).collect()
             };
