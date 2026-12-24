@@ -453,7 +453,6 @@ impl<'a> Conversor<'a> {
         let u = self.u;
         let tinta = self.t.cobertura(&[Preto]);
         let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 6, true);
-        let nada = self.vazia();
         let tudo = m.clone();
         let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));
@@ -535,7 +534,7 @@ impl<'a> Conversor<'a> {
             }
         }
         let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u);
-        let v = ligar(v, &Ligar { tapa: &nada, tapado: 0.0, coberto: 0.72, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
+        let v = ligar(v, &Ligar { tapa: &tudo, tapado: 18.0, coberto: 0.95, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
         for mut l in v {
             let w = l.largura / u;
             let n = l.tracos.len();
@@ -577,41 +576,66 @@ impl<'a> Conversor<'a> {
         }
     }
 
-    /// Linha com marcas repartidas pelo símbolo: começa onde elas melhor calham nas da imagem.
+    /// Linha com marcas repartidas pelo símbolo: divide-se nos cantos onde elas melhor calham nas da
+    /// imagem, com o menor número de objetos.
     fn com_marcas(&mut self, codigo: &str, l: Anel, fechada: bool, marcas: &[P]) {
-        let n = l.len();
-        let volta = fechada || n > 3 && dist(l[0].p, l[n - 1].p) < 3.0;
-        let mut formas = vec![l.clone()];
-        if volta {
-            let mut base = l;
-            if dist(base[0].p, base[n - 1].p) < 3.0 {
-                base.pop();
-            }
-            formas = (0..base.len())
-                .map(|k| {
-                    let mut a = base.clone();
-                    a.rotate_left(k);
-                    a.push(a[0].clone());
-                    a
-                })
-                .collect();
+        let mut base = l;
+        let n = base.len();
+        let volta = fechada || n > 3 && dist(base[0].p, base[n - 1].p) < 3.0;
+        if volta && dist(base[0].p, base[n - 1].p) < 3.0 {
+            base.pop();
         }
         let d = Desenho::novo(self.modelo, &self.t.paleta);
-        let melhor = formas
-            .into_iter()
-            .flat_map(|a| {
-                let mut b = a.clone();
-                marcar_cantos(&mut b);
-                [b, a]
-            })
-            .map(|a| {
-                let sitios = d.marcas(codigo, &a);
-                let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(20.0, f64::min);
-                let nota: f64 = marcas.iter().map(|&p| longe(p, &sitios)).sum::<f64>() + sitios.iter().map(|&p| longe(p, marcas)).sum::<f64>();
-                (nota / (marcas.len() + sitios.len()).max(1) as f64, a)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, a)) = melhor {
+        // Marcas da imagem mais perto de cada lado.
+        let nota = |a: &[No]| {
+            let q: Vec<P> = a.iter().map(|v| v.p).collect();
+            let minhas: Vec<P> = marcas.iter().copied().filter(|&p| a_linha(p, &q) < 5.0).collect();
+            let sitios = d.marcas(codigo, a);
+            let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(12.0, f64::min);
+            minhas.iter().map(|&p| longe(p, &sitios)).sum::<f64>() + sitios.iter().map(|&p| longe(p, &minhas)).sum::<f64>()
+        };
+        const OBJETO: f64 = 6.0;
+        let melhor_troco = |a: &[No]| {
+            let mut com = a.to_vec();
+            marcar_cantos(&mut com);
+            let (x, y) = (nota(a), nota(&com));
+            if y <= x { (y, com) } else { (x, a.to_vec()) }
+        };
+        let mut melhor: Option<(f64, Vec<Anel>)> = None;
+        for k in 0..if volta { base.len() } else { 1 } {
+            let mut a = base.clone();
+            if volta {
+                a.rotate_left(k);
+                a.push(a[0].clone());
+            }
+            let n = a.len();
+            let mut conta: Vec<(f64, usize, Anel)> = vec![(0.0, 0, vec![])];
+            for j in 1..n {
+                let m = (0..j)
+                    .map(|i| {
+                        let (c, t) = melhor_troco(&a[i..=j]);
+                        (conta[i].0 + c + OBJETO, i, t)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
+                conta.push(m);
+            }
+            let total = conta[n - 1].0;
+            if melhor.as_ref().is_some_and(|m| m.0 <= total) {
+                continue;
+            }
+            let mut v = vec![];
+            let mut j = n - 1;
+            while j > 0 {
+                v.push(conta[j].2.clone());
+                j = conta[j].1;
+            }
+            melhor = Some((total, v));
+        }
+        if let Some(m) = &melhor {
+            eprintln!("  {codigo}: {} marcas, {:.1} de desvio em {} objetos", marcas.len(), m.0 - OBJETO * m.1.len() as f64, m.1.len());
+        }
+        for a in melhor.into_iter().flat_map(|m| m.1) {
             self.objetos.push(Objeto::linha(codigo, a));
         }
     }

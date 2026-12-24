@@ -253,7 +253,22 @@ impl<'a> Desenho<'a> {
         let Some(q) = self.simbolos.get(codigo).and_then(|e| filhos(e, "line_symbol").next()) else { return vec![] };
         let (n, entre) = (num(q, "mid_symbols_per_spot", 1.0), num(q, "mid_symbol_distance", 0.0) * self.k);
         let marcas = self.repartir(q, &tracos_marcados(l)).1;
-        let grupo = |(p, u): (P, P)| (0..n as usize).map(move |i| som(p, vezes(u, (i as f64 - (n - 1.0) / 2.0) * entre)));
+        // Um símbolo com vários elementos, como os dentes da vedação, tem uma marca no início de cada um.
+        let mut inicios: Vec<f64> = vec![];
+        if let Some(elementos) = q.get_child("mid_symbol").and_then(|m| m.get_child("symbol")).and_then(|s| s.get_child("point_symbol")) {
+            for c in filhos(elementos, "element").filter_map(|e| e.get_child("object")?.get_child("coords")?.get_text()) {
+                inicios.extend(c.split(' ').next().and_then(|x| x.parse::<f64>().ok()).map(|x| x * self.k));
+            }
+        }
+        if inicios.is_empty() {
+            inicios.push(0.0);
+        }
+        let grupo = |(p, u): (P, P)| {
+            let inicios = inicios.clone();
+            (0..n as usize).flat_map(move |i| {
+                inicios.clone().into_iter().map(move |x| som(p, vezes(u, (i as f64 - (n - 1.0) / 2.0) * entre + x)))
+            })
+        };
         marcas.into_iter().flat_map(grupo).collect()
     }
 

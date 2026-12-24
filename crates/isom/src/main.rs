@@ -30,23 +30,25 @@ fn correr() -> Result<(), String> {
     };
     eprintln!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     gravar(&modelo.preencher(&objetos)?, Path::new(&format!("{saida}.omap")))?;
-    let igual = modelo.como_na_imagem();
-    let medir = |objetos: &[Objeto]| {
-        let d = desenho::Desenho::novo(&igual, &paleta).imagem(objetos, i.w, i.h);
+    let mut igual = modelo.como_na_imagem();
+    let medir = |igual: &Modelo, objetos: &[Objeto]| {
+        let d = desenho::Desenho::novo(igual, &paleta).imagem(objetos, i.w, i.h);
         let d = imagem::avivar(&d, k);
         let todas = desenho::diferenca(&original, &d);
         let falhas = (todas.0.menos(&tramas), todas.1.menos(&tramas));
         println!("Diferença para a imagem: {:.3}%; sem as tramas de linhas: {:.3}%", desenho::erro(&original, &d, &todas), desenho::erro(&original, &d, &falhas));
         (d, falhas)
     };
-    let (mut d, mut falhas) = medir(&objetos);
+    let (mut d, mut falhas) = medir(&igual, &objetos);
     if let Some(p) = passos.first() {
         let ficheiro = format!("{saida}.omap");
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
         gravar(&igual.preencher(&objetos)?, Path::new(&ficheiro))?;
-        objetos = acerto::acertar(&ficheiro, &original, &tramas.ou_tambem(&pontos), ppp, p)?;
+        let (novos, simbolos) = acerto::acertar(&ficheiro, &original, &tramas.ou_tambem(&pontos), ppp, p)?;
+        objetos = novos;
+        igual.trocar(simbolos);
         gravar(&modelo.preencher(&objetos)?, Path::new(&ficheiro))?;
-        (d, falhas) = medir(&objetos);
+        (d, falhas) = medir(&igual, &objetos);
     }
     imagem::gravar(&d, Path::new(&format!("{saida}.png")))?;
     imagem::gravar(&tramas.mapa(|t| [t as u8 * 255; 3]), Path::new(&format!("{saida}-tramas.png")))?;

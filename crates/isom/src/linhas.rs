@@ -5,7 +5,7 @@ use crate::grafo::*;
 use crate::imagem::{interpolar, Grelha, Mascara};
 use crate::morfologia::Mancha;
 
-pub const EIXO: Ajuste = Ajuste { tolerancia: 0.12, quina: 50.0, braco: 8.0 };
+pub const EIXO: Ajuste = Ajuste { tolerancia: 0.15, quina: 50.0, braco: 8.0 };
 
 /// Uma linha reconhecida, com os sítios em que a tinta se interrompe.
 #[derive(Clone, Debug)]

@@ -84,7 +84,7 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
 }
 
 /// Curva de Bézier com as pontas e as direções dadas (Schneider), e o afastamento de cada ponto a ela.
-fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
+pub(crate) fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
     let (a, b) = (p[0], p[p.len() - 1]);
     let mut s = vec![0.0];
     for w in p.windows(2) {

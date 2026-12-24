@@ -156,6 +156,8 @@ impl Modelo {
         let grao = self.um / 2.0;
         let simbolos = achar_mut(&mut m.raiz, "symbols").map(|s| &mut s.children);
         for s in simbolos.into_iter().flatten().filter_map(|c| c.as_mut_element()) {
+            // O bordo das estradas é a diferença entre dois traços, a dividir por dois lados.
+            let grao = if s.attributes.get("code").is_some_and(|c| c == "501.2") { grao / 2.0 } else { grao };
             percorrer(s, &mut |e| {
                 let a = match e.name.as_str() {
                     "line_symbol" | "pattern" => "line_width",
@@ -169,6 +171,11 @@ impl Modelo {
             });
         }
         m
+    }
+
+    /// Passa a usar os símbolos de outro documento com as mesmas unidades.
+    pub fn trocar(&mut self, raiz: Element) {
+        self.raiz = raiz;
     }
 
     pub fn simbolo(&mut self, codigo: &str) -> Option<&mut Element> {
@@ -338,8 +345,8 @@ fn errata(simbolos: &mut Element) {
             // O centro do arbusto passou a ver-se bem (medido numa exportação de 2026).
             "418" => percorrer(s, &mut |e| {
                 if e.name == "point_symbol" {
-                    por(e, "inner_radius", 82);
-                    por(e, "outer_width", 217);
+                    por(e, "inner_radius", 60);
+                    por(e, "outer_width", 205);
                 }
             }),
             "709" => {

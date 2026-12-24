@@ -5,9 +5,10 @@ use crate::imagem::{Imagem, Mascara};
 use crate::omap::{Forma, Objeto};
 use mapcomposer_comum::conferir::Norma;
 use mapcomposer_comum::mapa::{self, Mapa, Peca};
-use mapcomposer_comum::medida::medir;
+use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
 use mapcomposer_comum::{geometria::Vertice, omap};
+use xmltree::Element;
 
 /// O que a conferência sabe da ISOM: símbolos parecidos e com que se desenha o que falta.
 fn norma() -> Norma {
@@ -21,9 +22,12 @@ fn norma() -> Norma {
     }
 }
 
-/// Tramas, muros e vedações têm a posição marcada à partida.
+/// Símbolos cujas marcas já ficaram no sítio certo.
+const COM_MARCAS: [&str; 4] = ["515", "518", "108", "416"];
+
+/// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
-    matches!(&*p.codigo, "407" | "409" | "310" | "709" | "515" | "518")
+    matches!(&*p.codigo, "407" | "409" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
 }
 
 fn ler(o: omap::Objeto) -> Objeto {
@@ -36,10 +40,12 @@ fn ler(o: omap::Objeto) -> Objeto {
     Objeto { codigo: o.codigo, forma }
 }
 
-/// Ajusta à imagem os objetos do ficheiro. Em `passos`, d descobre como a imagem foi feita, r é
-/// acerto fino, c é conferência e p é polimento.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, passos: &str) -> Result<Vec<Objeto>, String> {
-    let f = Ficheiro::abrir(ficheiro)?;
+/// Ajusta à imagem os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
+///
+/// Em `passos`, d descobre como a imagem foi feita, r é
+/// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência e p é polimento.
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
+    let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta = tramas.v.iter().map(|t| !t).collect();
     let mut m = Mapa::novo(i, Some(conta), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
@@ -54,6 +60,17 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
                 eprintln!("conferência: {contas:?}");
                 m.refinar(1, Some(mexidos), &fixo);
             }
+            's' => {
+                for c in m.calibrar(&mut f, |c| COM_MARCAS.contains(&c)) {
+                    eprintln!("  {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
+                }
+            }
+            'a' => {
+                let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
+                let antes = contar(&m);
+                m.aliviar(&norma().lisos, &fixo);
+                eprintln!("  vértices: {antes} -> {}", contar(&m));
+            }
             'p' => {
                 m.polir(1, None, &fixo);
             }
@@ -67,5 +84,8 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
         }
         eprintln!("{p}: {:.3}% sem tramas", medir(&m, &m.desenhar()).erro);
     }
-    Ok(m.objetos().into_iter().map(ler).collect())
+    for (codigo, erro, n) in por_simbolo(&m, &m.desenhar()).into_iter().take(16) {
+        eprintln!("  {codigo:6} {erro:.3} %  {n} objetos");
+    }
+    Ok((m.objetos().into_iter().map(ler).collect(), f.raiz().clone()))
 }
