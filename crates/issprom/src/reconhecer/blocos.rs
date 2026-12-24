@@ -195,6 +195,7 @@ const TRIANGULOS: [(&str, [Ponto; 3]); 2] = [
 /// Os triângulos de um campo de blocos, mesmo que se toquem: os que, juntos, enchem uma mancha inteira.
 pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Vec<Objeto> {
     let (etiquetas, manchas) = preto.manchas(true);
+    let todos = a_volta();
     manchas.par_iter().filter(|m| {
         let j = m.janela;
         m.area as f64 > 0.13 * mm * mm && m.area as f64 <= 4.0 * mm * mm && (j.x1 - j.x0).max(j.y1 - j.y0) as f64 <= 7.0 * mm
@@ -206,7 +207,8 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
         if propria.erodir(0.13 * mm).manchas(true).1.iter().any(|n| (n.janela.largura() as f64).hypot(n.janela.altura() as f64) > 0.65 * mm) {
             return Vec::new();
         }
-        let mut resto = cobertura.recortar(j).com(&propria.dilatar(1.5), |c, p| if p { c } else { 0.0 });
+        let toda = cobertura.recortar(j);
+        let mut resto = toda.com(&propria.dilatar(1.5), |c, p| if p { c } else { 0.0 });
         let inteira: f32 = resto.v.iter().sum();
         let mut achados = Vec::new();
         loop {
@@ -218,19 +220,179 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
                 break;
             }
             let p = [(k % livre.largura) as f64, (k / livre.largura) as f64];
-            let Some((codigo, q, giro, vertices)) = triangulo(&resto, p, mm) else { return Vec::new() };
-            achados.push(ponto(codigo, soma(q, [j.x0 as f64, j.y0 as f64]), giro));
-            for y in 0..resto.altura {
-                for x in 0..resto.largura {
-                    if dentro([x as f64, y as f64], &vertices, 0.8) {
-                        resto.v[y * livre.largura + x] = 0.0;
-                    }
-                }
+            let Some((codigo, q, giro, vertices)) = triangulo(&resto, p, mm, &TRIANGULOS, &todos) else { return Vec::new() };
+            if !solto(&toda, &vertices, mm, 9) {
+                return Vec::new();
             }
+            achados.push(ponto(codigo, soma(q, [j.x0 as f64, j.y0 as f64]), giro));
+            limpar(&mut resto, &vertices);
         }
         let sobra: f32 = resto.v.iter().sum();
         if sobra < 0.24 * inteira { achados } else { Vec::new() }
     }).collect()
+}
+
+/// As filas de triângulos virados para o mesmo lado que se tocam ou que tocam num muro. Podem continuar as
+/// dos `conhecidos`, que já não estão na máscara.
+pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos: &[Objeto], mm: f64) -> Vec<Objeto> {
+    let fundura = preto.distancia();
+    let (l, a) = (preto.largura as i32, preto.altura as i32);
+    let raio = (0.42 * mm).ceil() as i32;
+    // Num triângulo, o miolo é um sítio só; num muro continua ao longo dele.
+    let miolo = |x: i32, y: i32| {
+        let r = fundura.em(x, y).unwrap_or(0.0);
+        if !(0.15..0.30).contains(&(r as f64 / mm)) || (-1..=1).any(|d| (-1..=1).any(|e| fundura.em(x + d, y + e).is_some_and(|v| v > r))) {
+            return false;
+        }
+        let j = Janela { x0: (x - raio).max(0), y0: (y - raio).max(0), x1: (x + raio + 1).min(l), y1: (y + raio + 1).min(a) };
+        let (etiquetas, manchas) = fundura.recortar(j).de(|v| v > 0.8 * r).manchas(true);
+        let n = manchas[etiquetas.v[(y - j.y0) as usize * etiquetas.largura + (x - j.x0) as usize] as usize - 1].janela;
+        (n.largura().max(n.altura()) as f64) < 0.6 * mm
+    };
+    let mut centros: Vec<(i32, i32)> = (0..a).into_par_iter().flat_map_iter(|y| (0..l).filter(move |&x| miolo(x, y)).map(move |x| (x, y)).collect::<Vec<_>>()).collect();
+    centros.dedup_by(|a, b| a.1 == b.1 && a.0 - b.0 == 1);
+    let formas: Vec<(&'static str, [Ponto; 3])> = TRIANGULOS.into_iter().chain([0.6, 0.7, 0.8, 0.9].map(|lado| {
+        (TRIANGULO, [2.0, 1.0, 0.0].map(|k: f64| { let (s, c) = (k * std::f64::consts::TAU / 3.0).sin_cos(); vezes([c, s], lado / 3f64.sqrt()) }))
+    })).collect();
+    let serve = |tinta: &Grelha<f32>, toda: &Grelha<f32>, p: Ponto, formas: &[(&'static str, [Ponto; 3])], giros: &[f64]| {
+        let (codigo, centro, giro, cantos) = triangulo(tinta, p, mm, formas, giros)?;
+        // Num canto entre um muro e um risco também cabe um triângulo, mas fica por encher.
+        (enchimento(toda, &cantos) > 0.88 && solto(toda, &cantos, mm, if codigo == TRIANGULO { 3 } else { 7 })).then_some(Triangulo { codigo, centro, giro, cantos })
+    };
+    let mut achados: Vec<Triangulo> = centros.par_iter().filter_map(|&(x, y)| {
+        let m = (1.7 * mm) as i32;
+        let j = Janela { x0: (x - m).max(0), y0: (y - m).max(0), x1: (x + m).min(l), y1: (y + m).min(a) };
+        let canto = [j.x0 as f64, j.y0 as f64];
+        let tinta = cobertura.recortar(j);
+        serve(&tinta, &tinta, menos([x as f64, y as f64], canto), &formas, &a_volta()).map(|t| t.mover(canto))
+    }).collect();
+    let novos = achados.len();
+    achados.extend(conhecidos.iter().filter_map(|o| {
+        let (codigo, forma) = TRIANGULOS.iter().find(|t| *t.0 == o.codigo)?;
+        let centro = o.aneis.first()?.first()?.p();
+        Some(Triangulo { codigo, centro, giro: o.angulo, cantos: colocar(forma, [centro[0], centro[1], o.angulo], mm) })
+    }));
+    let igual = |a: &Triangulo, b: &Triangulo| {
+        let d = norma(menos(a.centro, b.centro));
+        // Um triângulo equilátero fica igual depois de um terço de volta.
+        let volta = std::f64::consts::TAU / if a.codigo == TRIANGULO { 3.0 } else { 1.0 };
+        let giro = (a.giro - b.giro).rem_euclid(volta);
+        a.codigo == b.codigo && d < 1.7 * mm && giro.min(volta - giro) < 0.17
+    };
+    let mut fila: Vec<usize> = (0..achados.len()).collect();
+    for i in 0..achados.len() {
+        for k in 0..i {
+            if igual(&achados[i], &achados[k]) {
+                let (de, para) = (fila[i], fila[k]);
+                fila.iter_mut().filter(|f| **f == de).for_each(|f| *f = para);
+            }
+        }
+    }
+    (0..achados.len()).into_par_iter().flat_map_iter(|f| {
+        let mut membros: Vec<Triangulo> = achados[novos..].iter().zip(&fila[novos..]).filter(|(_, g)| **g == f).map(|(t, _)| *t).collect();
+        let conhecidos = membros.len();
+        for (t, _) in achados[..novos].iter().zip(&fila).filter(|(_, g)| **g == f) {
+            if membros.iter().all(|m| norma(menos(m.centro, t.centro)) > 0.3 * mm) {
+                membros.push(*t);
+            }
+        }
+        if membros.len() < 4 {
+            return Vec::new();
+        }
+        // Os que faltam na fila têm a mesma forma e estão virados para o mesmo lado.
+        let Caixa([x0, y0, x1, y1]) = Caixa::de(membros.iter().map(|t| t.centro)).alargar(4.0 * mm);
+        let j = Janela { x0: (x0 as i32).max(0), y0: (y0 as i32).max(0), x1: (x1 as i32).min(l), y1: (y1 as i32).min(a) };
+        let canto = [j.x0 as f64, j.y0 as f64];
+        let toda = cobertura.recortar(j);
+        let mut resto = toda.com(&preto.recortar(j), |c, p| if p { c } else { 0.0 });
+        membros.iter_mut().for_each(|t| *t = t.mover(vezes(canto, -1.0)));
+        membros.iter().for_each(|t| limpar(&mut resto, &t.cantos));
+        let forma: Vec<_> = formas.iter().filter(|t| t.0 == membros[0].codigo).copied().collect();
+        loop {
+            let fundura = resto.de(|c| c > 0.5).distancia();
+            let (l, a) = (fundura.largura as i32, fundura.altura as i32);
+            let mut centros: Vec<(f32, Ponto)> = (0..a).flat_map(|y| (0..l).map(move |x| (x, y))).filter_map(|(x, y)| {
+                let r = fundura.em(x, y)?;
+                let p = [x as f64, y as f64];
+                (r as f64 > 0.12 * mm && (-1..=1).all(|d| (-1..=1).all(|e| fundura.em(x + d, y + e).is_none_or(|v| v <= r)))
+                    && membros.iter().any(|t| norma(menos(t.centro, p)) < 1.7 * mm)).then_some((r, p))
+            }).collect();
+            centros.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let novo = centros.iter().find_map(|&(_, p)| {
+                let perto = membros.iter().min_by(|a, b| norma(menos(a.centro, p)).total_cmp(&norma(menos(b.centro, p))))?;
+                serve(&resto, &toda, p, &forma, &[perto.giro]).filter(|t| igual(t, perto))
+            });
+            let Some(t) = novo else { break };
+            limpar(&mut resto, &t.cantos);
+            membros.push(t);
+        }
+        membros.into_iter().skip(conhecidos).map(|t| {
+            let t = t.mover(canto);
+            if t.codigo == TRIANGULO { triangulos(vec![t.cantos.map(|p| Vertice::novo(p[0], p[1])).into()]) } else { ponto(t.codigo, t.centro, t.giro) }
+        }).collect()
+    }).collect()
+}
+
+#[derive(Clone, Copy)]
+struct Triangulo {
+    codigo: &'static str,
+    centro: Ponto,
+    giro: f64,
+    cantos: [Ponto; 3],
+}
+
+impl Triangulo {
+    fn mover(self, d: Ponto) -> Self {
+        Triangulo { centro: soma(self.centro, d), cantos: self.cantos.map(|p| soma(p, d)), ..self }
+    }
+}
+
+/// Um triângulo tem pouca tinta à volta: no máximo `limite` de 27 sítios. Um meio ponto de um muro também parece
+/// um triângulo, mas o muro continua para lá dele.
+fn solto(tinta: &Grelha<f32>, cantos: &[Ponto; 3], mm: f64, limite: usize) -> bool {
+    let encostado = (0..3).flat_map(|i| {
+        let (a, b) = (cantos[i], cantos[(i + 1) % 3]);
+        let u = unitario(menos(b, a));
+        (1..10).map(move |k| soma(soma(a, vezes(menos(b, a), k as f64 / 10.0)), vezes([-u[1], u[0]], 0.1 * mm)))
+    }).filter(|&p| tinta.perto(p) > 0.5).count();
+    let u = unitario(menos(cantos[1], cantos[0]));
+    let preto = |p: Ponto, ao_longo: f64, ao_lado: f64| tinta.perto(soma(p, soma(vezes(u, ao_longo * mm), vezes([-u[1], u[0]], ao_lado * mm)))) > 0.5;
+    let muro = [(cantos[0], -1.0), (cantos[1], 1.0)].iter().any(|&(p, s)| [0.15, 0.25, 0.35, 0.45].iter().all(|d| {
+        [-0.1, 0.0, 0.1].iter().any(|e| preto(p, s * d, *e)) && !preto(p, s * d, 0.25) && !preto(p, s * d, -0.25)
+    }));
+    encostado <= limite && !muro
+}
+
+/// Que parte do triângulo tem tinta, de 0 a 1.
+fn enchimento(tinta: &Grelha<f32>, cantos: &[Ponto; 3]) -> f64 {
+    let Caixa([x0, y0, x1, y1]) = Caixa::de(cantos.iter().copied());
+    let (mut sitios, mut cheios) = (0.0, 0.0);
+    for y in y0 as i32..=y1 as i32 + 1 {
+        for x in x0 as i32..=x1 as i32 + 1 {
+            if dentro([x as f64, y as f64], cantos, 0.0) {
+                sitios += 1.0;
+                cheios += f64::from(tinta.em(x, y).unwrap_or(0.0));
+            }
+        }
+    }
+    cheios / f64::max(sitios, 1.0)
+}
+
+/// Dezasseis direções.
+fn a_volta() -> Vec<f64> {
+    (0..16).map(|k| f64::from(k) * std::f64::consts::TAU / 16.0).collect()
+}
+
+/// Tira a tinta de um triângulo.
+fn limpar(tinta: &mut Grelha<f32>, cantos: &[Ponto; 3]) {
+    let Caixa([x0, y0, x1, y1]) = Caixa::de(cantos.iter().copied()).alargar(2.0);
+    for y in y0 as i32..=y1 as i32 {
+        for x in x0 as i32..=x1 as i32 {
+            if dentro([x as f64, y as f64], cantos, 0.8) && tinta.em(x, y).is_some() {
+                tinta.por(x, y, 0.0);
+            }
+        }
+    }
 }
 
 /// Está dentro do triângulo, ou a menos de `folga` dele?
@@ -243,14 +405,16 @@ fn dentro(p: Ponto, t: &[Ponto; 3], folga: f64) -> bool {
     })
 }
 
+/// Os cantos de um triângulo com o centro e a direção indicados.
+fn colocar(t: &[Ponto; 3], v: [f64; 3], mm: f64) -> [Ponto; 3] {
+    let (s, c) = v[2].sin_cos();
+    t.map(|q| [v[0] + mm * (q[0] * c - q[1] * s), v[1] + mm * (q[0] * s + q[1] * c)])
+}
+
 /// O triângulo que melhor enche o preto à volta de p.
-fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64) -> Option<(&'static str, Ponto, f64, [Ponto; 3])> {
-    let colocar = |t: &[Ponto; 3], v: [f64; 3]| {
-        let (s, c) = v[2].sin_cos();
-        t.map(|q| [v[0] + mm * (q[0] * c - q[1] * s), v[1] + mm * (q[0] * s + q[1] * c)])
-    };
+fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64, formas: &[(&'static str, [Ponto; 3])], giros: &[f64]) -> Option<(&'static str, Ponto, f64, [Ponto; 3])> {
     let nota = |t: &[Ponto; 3], v: [f64; 3]| {
-        let q = colocar(t, v);
+        let q = colocar(t, v, mm);
         let limites = |k: usize| (q.iter().map(|p| p[k]).fold(f64::MAX, f64::min) as i32, q.iter().map(|p| p[k]).fold(f64::MIN, f64::max) as i32 + 1);
         let ((x0, x1), (y0, y1)) = (limites(0), limites(1));
         let mut soma = 0.0;
@@ -263,10 +427,14 @@ fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64) -> Option<(&'static str, Po
         }
         soma
     };
+    let lado = |t: &[Ponto; 3], a: usize, b: usize| menos(t[b], t[a]);
+    let area = |t: &[Ponto; 3]| (lado(t, 0, 1)[0] * lado(t, 0, 2)[1] - lado(t, 0, 1)[1] * lado(t, 0, 2)[0]).abs() / 2.0 * mm * mm;
+    // Um triângulo maior apanha sempre mais preto: só ganha se estiver tão cheio como o mais pequeno.
     let mut melhor: Option<(f64, usize, [f64; 3])> = None;
-    for (k, (_, t)) in TRIANGULOS.iter().enumerate() {
-        for volta in 0..16 {
-            let mut v = [p[0], p[1], volta as f64 * std::f64::consts::TAU / 16.0];
+    for (k, (_, t)) in formas.iter().enumerate() {
+        let vazio = 0.3 * area(t);
+        for &giro in giros {
+            let mut v = [p[0], p[1], giro];
             let mut atual = nota(t, v);
             for passo in [2.0, 1.0, 0.5] {
                 loop {
@@ -286,16 +454,14 @@ fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64) -> Option<(&'static str, Po
                     }
                 }
             }
-            if melhor.is_none_or(|m| atual > m.0) {
-                melhor = Some((atual, k, v));
+            if melhor.is_none_or(|m| atual - vazio > m.0) {
+                melhor = Some((atual - vazio, k, v));
             }
         }
     }
     let (n, k, v) = melhor?;
-    let (codigo, t) = &TRIANGULOS[k];
-    let lado = |a: usize, b: usize| menos(t[b], t[a]);
-    let area = (lado(0, 1)[0] * lado(0, 2)[1] - lado(0, 1)[1] * lado(0, 2)[0]).abs() / 2.0 * mm * mm;
-    (n > 0.62 * area).then(|| (*codigo, [v[0], v[1]], v[2], colocar(t, v)))
+    let (codigo, t) = &formas[k];
+    (n > 0.32 * area(t)).then(|| (*codigo, [v[0], v[1]], v[2], colocar(t, v, mm)))
 }
 
 /// Os montes pequenos, redondos ou alongados.

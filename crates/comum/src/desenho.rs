@@ -341,7 +341,7 @@ impl Desenhador {
         }
         let largura = s.largura * self.k;
         let tracos = match s.tracejado {
-            Some((traco, falha)) => caminho.tracejar(traco * self.k, falha * self.k),
+            Some(t) => caminho.tracejar(t.traco * self.k, t.falha * self.k, t.meias_pontas),
             None => Vec::new(),
         };
         let desenhar = |pontos: &[Ponto], fechado: bool, saida: &mut Vec<Forma>| {
@@ -358,7 +358,7 @@ impl Desenhador {
         if let Some(meio) = &s.meio {
             let lugares = match s.tracejado {
                 // Numa linha tracejada, há um a meio de cada traço.
-                Some((traco, falha)) => caminho.divisao(traco * self.k, falha * self.k).map(|(a, b)| (a + b) / 2.0).collect(),
+                Some(t) => caminho.divisao(t.traco * self.k, t.falha * self.k, t.meias_pontas).map(|(a, b)| (a + b) / 2.0).collect(),
                 None => self.lugares(meio, caminho.total(), &parte.divisoes),
             };
             for d in lugares {
@@ -381,13 +381,16 @@ impl Desenhador {
             let n = (total / passo).round().max(1.0);
             return (0..=n as usize).map(|j| total * j as f64 / n).collect();
         }
-        let mut saida = Vec::new();
-        let mut inicio = 0.0;
-        for &limite in divisoes.iter().chain([&total]) {
-            saida.extend(posicoes(limite - inicio, fim, passo, meio.sempre).into_iter().map(|d| inicio + d));
-            inicio = limite;
+        // Regra do OCAD, medida num mapa exportado por ele: entre dois pontos de traço ficam tantos símbolos quantos
+        // os que lá cabem, e a linha tem sempre pelo menos um, no troço mais comprido.
+        let limites: Vec<f64> = [0.0].into_iter().chain(divisoes.iter().copied()).chain([total]).collect();
+        let saida: Vec<f64> = limites.windows(2)
+            .flat_map(|w| posicoes(w[1] - w[0], fim, passo, false).into_iter().map(move |d| w[0] + d)).collect();
+        if !saida.is_empty() || !meio.sempre {
+            return saida;
         }
-        saida
+        limites.windows(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+            .map(|w| posicoes(w[1] - w[0], fim, passo, true).into_iter().map(|d| w[0] + d).collect()).unwrap_or_default()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -529,17 +532,20 @@ impl<'a> Caminho<'a> {
     }
 
     /// Onde começa e acaba cada traço de uma linha tracejada.
-    fn divisao(&self, traco: f64, falha: f64) -> impl Iterator<Item = (f64, f64)> {
-        let n = ((self.total() + falha) / (traco + falha)).round().max(1.0);
-        let escala = self.total() / (n * traco + (n - 1.0) * falha);
-        (0..n as usize).map(move |j| {
-            let a = j as f64 * (traco + falha) * escala;
-            (a, a + traco * escala)
+    fn divisao(&self, traco: f64, falha: f64, meias_pontas: bool) -> impl Iterator<Item = (f64, f64)> {
+        // Com meios traços nas pontas, cabe mais uma falha no mesmo comprimento.
+        let inicio = if meias_pontas { traco / 2.0 } else { 0.0 };
+        let falhas = ((self.total() + falha) / (traco + falha) - if meias_pontas { falha / (traco + falha) } else { 1.0 }).round().max(0.0);
+        let escala = self.total() / if meias_pontas { falhas.max(1.0) * (traco + falha) } else { (falhas + 1.0) * traco + falhas * falha };
+        let total = self.total();
+        (0..=falhas as usize).map(move |j| {
+            let a = (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
+            (a, if j as f64 == falhas { total } else { (j as f64 * (traco + falha) + traco - inicio) * escala })
         })
     }
 
-    fn tracejar(&self, traco: f64, falha: f64) -> Vec<Vec<Ponto>> {
-        self.divisao(traco, falha).map(|(a, b)| {
+    fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool) -> Vec<Vec<Ponto>> {
+        self.divisao(traco, falha, meias_pontas).map(|(a, b)| {
             let meio = self.pontos.iter().zip(&self.s).filter(|(_, &s)| a < s && s < b).map(|(p, _)| *p);
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()
@@ -571,6 +577,16 @@ mod testes {
         let mut t = Tela::vazia(janela(60), FINO);
         f.iter().for_each(|f| t.pintar(f));
         t.v.iter().filter(|&&v| v != VAZIO).count() as f64 / (FINO * FINO) as f64
+    }
+
+    #[test]
+    fn os_tracos_das_pontas_podem_ter_metade() {
+        let caminho = Caminho::novo(&[[0.0, 0.0], [45.0, 0.0]]);
+        let xs = |meias| caminho.tracejar(20.0, 2.5, meias).iter().map(|t| [t[0][0], t[t.len() - 1][0]]).collect::<Vec<_>>();
+        assert_eq!(xs(true), [[0.0, 10.0], [12.5, 32.5], [35.0, 45.0]]);
+        let inteiros = xs(false);
+        assert_eq!(inteiros.len(), 2);
+        assert!((inteiros[0][1] - 45.0 * 20.0 / 42.5).abs() < 1e-9);
     }
 
     #[test]

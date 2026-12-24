@@ -362,14 +362,16 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
     });
     // O branco de um ponto pode estar ligado ao de uma árvore.
     let arvores = (cor == Branco).then(|| o.cores.recortar(j).de(|c| c == Verde).dilatar(0.2 * o.mm));
-    let cercado = |no: [i32; 2]| (0..9).filter(|k| *k != 4 && certos.contains(&[no[0] + k % 3 - 1, no[1] + k / 3 - 1])).count() >= 3;
+    let a_volta = |no: [i32; 2]| (0..9).filter(|k| *k != 4 && certos.contains(&[no[0] + k % 3 - 1, no[1] + k / 3 - 1])).count();
+    let solta = |e: u32| (manchas[e as usize - 1].area as f64) < 12.0 * std::f64::consts::PI * raio * raio;
     let mut zona = Mascara::nova(j.largura(), j.altura(), false);
     percorrer(&mut |x, y, no, longe, e| {
         if presente(no) {
             zona.por(x - j.x0, y - j.y0, true);
         }
         let ligado = || arvores.as_ref().is_some_and(|a| a.em(x - j.x0, y - j.y0) == Some(false));
-        if e > 0 && longe < raio + 1.6 && (presente(no) || cercado(no)) && (nossa(e) || ligado()) {
+        // Um só vizinho basta, a não ser que a mancha seja um terreno branco encostado à trama.
+        if e > 0 && longe < raio + 1.6 && (presente(no) || a_volta(no) >= if solta(e) { 1 } else { 3 }) && (nossa(e) || ligado()) {
             apagar.por(x, y, true);
         }
     });

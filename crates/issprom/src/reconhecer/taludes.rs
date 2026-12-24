@@ -109,5 +109,5 @@ fn entre_riscos(linha: &Traco, a: usize, b: usize, riscos: &[usize], folga: usiz
         pontos.extend((0..n).map(|k| soma(p, vezes(menos(q, p), k as f64 / n as f64))));
     }
     pontos.push(linha.pontos[b]);
-    Traco { larguras: vec![largura; pontos.len()], pontos, fechado: false }
+    Traco { larguras: vec![largura; pontos.len()], pontos, fechado: false, divisoes: Vec::new() }
 }

@@ -13,6 +13,7 @@ mod linhas;
 mod taludes;
 mod tracos;
 mod tramas;
+mod vedacoes;
 
 use std::collections::HashMap;
 
@@ -73,6 +74,8 @@ impl Observada {
     /// Tira da imagem o que a máscara indica e os meios-tons à volta. Fica a cor de área mais próxima ou,
     /// se dos dois lados houver o mesmo traço, a dele (o preto imprime-se por cima de tudo).
     fn apagar(&mut self, riscas: &Mascara) {
+        const ESCURO: f32 = 0.8;
+        let claras = riscas.v.iter().zip(&self.cores.v).find(|(r, _)| **r).is_some_and(|(_, c)| *c == Cor::Branco);
         let tirar = riscas.dilatar(2.3).com(&self.claridade, |m, c| m && c > 90.0).ou(riscas);
         let lisa = self.rgb.com(&self.cores, |c, cor| {
             let p = self.paleta.de(cor);
@@ -93,7 +96,12 @@ impl Observada {
             });
             match ponte {
                 Some(t) => (k, self.paleta.de(t), t),
-                None => { let o = origem.get(&k).copied().unwrap_or(k); (k, self.rgb.v[o], self.cores.v[o]) }
+                None => {
+                    let o = origem.get(&k).copied().unwrap_or(k);
+                    // Entre um ponto branco e um traço preto, a orla do traço continua escura.
+                    let luz = if claras { (self.claridade.v[k] / self.claridade.v[o]).min(1.0) } else { 1.0 };
+                    if luz > ESCURO { (k, self.rgb.v[o], self.cores.v[o]) } else { (k, self.rgb.v[o].map(|c| c * luz), self.cores.v[k]) }
+                }
             }
         }).collect();
         for (k, rgb, cor) in novas {
@@ -180,8 +188,13 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     }
     achados.extend(o.procurar_aros());
     achados.extend(o.procurar_cruzes());
-    achados.extend(o.procurar_agua());
-    let escondido = o.escondido(&achados);
+    // O azul dentro de um aro é a água de uma fonte redonda, e não o símbolo com pontas.
+    let (fontes, estrelas): (Vec<Achado>, Vec<Achado>) = o.procurar_agua().into_iter()
+        .partition(|a| achados.iter().any(|b| matches!(b.codigo, "526" | "530") && (a.x - b.x).hypot(a.y - b.y) < 0.4 * o.mm));
+    achados.extend(estrelas);
+    let mut a_vista = Mascara::nova(o.largura(), o.altura(), false);
+    fontes.iter().for_each(|a| a_vista.disco([a.x, a.y], 0.4 * o.mm));
+    let escondido = o.escondido(&achados).menos(&a_vista);
     let mut superficies = areas::mapa_de_areas(&o.cores, &escondido, o.mm);
     escadas::pintar(&o.cores, &mut superficies, o.mm);
     let soltas = areas::juntar_tramas(&mut superficies, tramas, o.mm);
@@ -205,6 +218,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
 
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());
+    vedacoes::juntar_riscos(&mut objetos, o.mm);
     objetos.extend(soltas.into_iter().map(|(codigo, aneis)| area(&codigo, aneis)));
     objetos.iter_mut().flat_map(|o| &mut o.aneis).for_each(|a| reduzir(a, k));
     Ok(Reconhecido { objetos, tramas: o.tramas(k) })

@@ -51,7 +51,7 @@ pub struct SimboloLinha {
     pub ponta: Ponta,
     pub uniao_redonda: bool,
     /// Comprimento do traço e do intervalo.
-    pub tracejado: Option<(f64, f64)>,
+    pub tracejado: Option<Tracejado>,
     /// Cor, largura e distância do eixo da linha ao da borda, com sinal.
     pub bordas: Vec<(Cor, f64, f64)>,
     pub meio: Option<Meio>,
@@ -67,6 +67,15 @@ impl SimboloLinha {
         let media = ys.iter().sum::<f64>() / ys.len().max(1) as f64;
         if media.abs() > 0.02 * self.largura { media.signum() } else { 0.0 }
     }
+}
+
+/// Medidas de uma linha tracejada.
+#[derive(Debug, Clone, Copy)]
+pub struct Tracejado {
+    pub traco: f64,
+    pub falha: f64,
+    /// O primeiro e o último traço têm metade do comprimento.
+    pub meias_pontas: bool,
 }
 
 /// Símbolo repetido ao longo de uma linha.
@@ -265,7 +274,11 @@ fn ler_linha(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloLinha 
             _ => Ponta::Reta,
         },
         uniao_redonda: numero(e, "join_style") as i32 == 2,
-        tracejado: verdadeiro("dashed").then(|| (numero(e, "dash_length"), numero(e, "break_length"))),
+        tracejado: verdadeiro("dashed").then(|| Tracejado {
+            traco: numero(e, "dash_length"),
+            falha: numero(e, "break_length"),
+            meias_pontas: verdadeiro("half_outer_dashes"),
+        }),
         bordas,
         meio,
         pontas: ["start_symbol", "end_symbol"].map(|n| {
