@@ -46,8 +46,8 @@ pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64)
             None => {
                 // O contorno não se vê: sabe-se só onde acabam as riscas ou os pontos, e tudo o que for mais pequeno
                 // do que a distância entre eles é acaso.
-                let ajuste = Ajuste { braco: t.passo.max(0.36 * mm), tolerancia: 0.22 * t.passo, angulo: 38.0, natural: false };
-                let zona = zona.fechar(0.6 * t.passo).abrir(0.5 * t.passo);
+                let ajuste = Ajuste { braco: (1.5 * t.passo).max(0.36 * mm), tolerancia: 0.45 * t.passo, angulo: 38.0, natural: false };
+                let zona = zona.fechar(0.9 * t.passo).abrir(0.6 * t.passo);
                 soltas.extend(poligonos(&zona, &nada, &nada, mm, &ajuste).into_iter().map(|p| (t.codigo.clone(), p)));
             }
         }
