@@ -81,14 +81,14 @@ fn escuro(c: &Rgb) -> bool {
 }
 
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
-pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
+pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     // As escadas e os contornos dos edifícios.
     let contornos = p.explicado(mapa);
-    p.campos_de_blocos(&preto, mapa);
+    p.campos_de_blocos(&preto, passagens, mapa);
     p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
@@ -558,7 +558,7 @@ impl Procura<'_> {
         })
     }
 
-    fn campos_de_blocos(&self, preto: &Pintura, mapa: &mut Mapa) {
+    fn campos_de_blocos(&self, preto: &Pintura, passagens: &Mascara, mapa: &mut Mapa) {
         for separar in [false, true] {
             let mut livre = preto.mascara.menos(&self.explicado(mapa));
             if separar {
@@ -575,7 +575,7 @@ impl Procura<'_> {
         let ja: Vec<Objeto> = mapa.pecas.iter().flatten().filter(|p| p.tipo == Tipo::Ponto).map(|p| {
             Objeto { codigo: p.codigo.to_string(), tipo: p.tipo, aneis: p.aneis.clone(), angulo: p.angulo }
         }).collect();
-        let grupos: Vec<Vec<Peca>> = blocos::filas_de_triangulos(&livre, &preto.cobertura, &ja, self.mm).into_iter().filter_map(|o| mapa.peca_de(o).ok()).map(|p| vec![p]).collect();
+        let grupos: Vec<Vec<Peca>> = blocos::filas_de_triangulos(&livre, &preto.cobertura, &ja, passagens, self.mm).into_iter().filter_map(|o| mapa.peca_de(o).ok()).map(|p| vec![p]).collect();
         mapa.escolher(&grupos, |p| 0.2 * p.caixa.tamanho());
     }
 

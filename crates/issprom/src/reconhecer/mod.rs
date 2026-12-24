@@ -198,6 +198,9 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     let escondido = o.escondido(&achados).menos(&a_vista);
     let mut superficies = areas::mapa_de_areas(&o.cores, &escondido, o.mm);
     escadas::pintar(&o.cores, &mut superficies, o.mm);
+    // Ao lado de uma passagem inferior há filas de poucos triângulos.
+    let passagens = tramas.iter().filter(|t| t.codigo.starts_with("512.8"))
+        .fold(Mascara::nova(o.largura(), o.altura(), false), |m, t| m.ou(&t.zona)).dilatar(1.2 * o.mm);
     let soltas = areas::juntar_tramas(&mut superficies, tramas, o.mm);
 
     let area = |codigo: &str, aneis| Objeto { codigo: codigo.into(), tipo: Tipo::Area, aneis, angulo: 0.0 };
@@ -215,7 +218,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     // Os traços ainda não estão no mapa: a cor deles vem da paleta.
     let da_paleta = [("101", Cor::Castanho), ("305", Cor::Azul), ("410", Cor::Verde), ("708", Cor::RoxoEscuro)];
     mapa.aprender_cores_sabendo(&da_paleta.map(|(codigo, cor)| (codigo, o.paleta.de(cor))));
-    linhas::acrescentar(&o, &superficies, &mut mapa, ficheiro)?;
+    linhas::acrescentar(&o, &superficies, &passagens, &mut mapa, ficheiro)?;
 
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());
