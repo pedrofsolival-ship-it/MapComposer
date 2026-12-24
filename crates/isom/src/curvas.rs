@@ -210,6 +210,52 @@ fn quinas(l: &[P], fechada: bool, a: &Ajuste) -> Vec<(usize, P)> {
     s
 }
 
+/// Contorno de lados direitos que envolve uma linha fechada, com quinas só onde ela se afasta de
+/// uma reta mais do que `folga`.
+///
+/// Serve para áreas de que só se veem as riscas: as pontas delas tocam no contorno por dentro.
+pub fn envolver(l: &[P], folga: f64) -> Vec<P> {
+    let n = l.len();
+    if n < 8 {
+        return l.to_vec();
+    }
+    let longe = |de: P| (0..n).max_by(|&a, &b| dist(l[a], de).total_cmp(&dist(l[b], de))).unwrap_or(0);
+    let a = longe(l[0]);
+    let b = longe(l[a]);
+    let mut quinas = vec![a, if b > a { b } else { b + n }];
+    // Entre as duas pontas, corta-se no sítio mais afastado até caber na folga.
+    let mut por_ver = vec![(quinas[0], quinas[1]), (quinas[1], a + n)];
+    while let Some((i, j)) = por_ver.pop() {
+        let (p, q) = (l[i % n], l[j % n]);
+        let pior = (i + 1..j).map(|k| (ao_segmento(l[k % n], p, q), k)).max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, k)) = pior.filter(|x| x.0 > folga) {
+            quinas.push(k);
+            por_ver.extend([(i, k), (k, j)]);
+        }
+    }
+    quinas.sort();
+    let fora = area(l).signum();
+    let lados: Vec<(P, P)> = (0..quinas.len())
+        .map(|k| {
+            let (i, j) = (quinas[k], quinas.get(k + 1).copied().unwrap_or(quinas[0] + n));
+            let mut r = reta(&(i..=j).map(|k| l[k % n]).collect::<Vec<_>>());
+            if dot(r.1, sub(l[j % n], l[i % n])) < 0.0 {
+                r.1 = vezes(r.1, -1.0);
+            }
+            let normal = vezes([r.1[1], -r.1[0]], fora);
+            let mut d: Vec<f64> = (i..=j).map(|k| dot(normal, sub(l[k % n], r.0))).collect();
+            d.sort_by(f64::total_cmp);
+            (som(r.0, vezes(normal, d[d.len() * 9 / 10])), r.1)
+        })
+        .collect();
+    (0..quinas.len())
+        .map(|k| {
+            let v = l[quinas[k] % n];
+            cruzar(lados[(k + lados.len() - 1) % lados.len()], lados[k]).filter(|&x| dist(x, v) < 2.5 * folga).unwrap_or(v)
+        })
+        .collect()
+}
+
 /// Curva cúbica com as pontas e as direções dadas (Schneider): (curva, maior desvio, onde).
 fn uma_curva(p: &[P], t0: P, t1: P) -> ([P; 4], f64, usize) {
     let (a, b) = (p[0], p[p.len() - 1]);
@@ -526,5 +572,21 @@ mod testes {
         let c = contornos(&g, 0, 0, 29, 29);
         assert_eq!(c.len(), 2);
         assert!(area(&c[0]) * area(&c[1]) < 0.0);
+    }
+
+    #[test]
+    fn envolver_da_lados_direitos() {
+        // Um retângulo com a orla aos dentes para dentro.
+        let mut l: Vec<P> = vec![];
+        let dente = |i: i32| if i % 10 < 5 { 0.0 } else { 3.0 };
+        l.extend((0..200).map(|i| [i as f64, dente(i)]));
+        l.extend((0..80).map(|i| [200.0 - dente(i), i as f64]));
+        l.extend((0..200).map(|i| [200.0 - i as f64, 80.0 - dente(i)]));
+        l.extend((0..80).map(|i| [dente(i), 80.0 - i as f64]));
+        let e = envolver(&l, 6.0);
+        assert_eq!(e.len(), 4, "{e:?}");
+        for q in [[0.0, 0.0], [200.0, 0.0], [200.0, 80.0], [0.0, 80.0]] {
+            assert!(e.iter().any(|&p| dist(p, q) < 1.5), "{e:?}");
+        }
     }
 }

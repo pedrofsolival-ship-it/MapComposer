@@ -55,6 +55,8 @@ pub struct SimboloLinha {
     /// Cor, largura e distância do eixo da linha ao da borda, com sinal.
     pub bordas: Vec<(Cor, f64, f64)>,
     pub meio: Option<Meio>,
+    /// Símbolos no início e no fim da linha.
+    pub pontas: [Option<SimboloPonto>; 2],
 }
 
 /// Símbolo repetido ao longo de uma linha.
@@ -78,6 +80,14 @@ impl Simbolo {
         match self {
             Simbolo::Area(a) if !a.tem_padroes => a.cor,
             _ => None,
+        }
+    }
+
+    pub fn tem_padroes(&self) -> bool {
+        match self {
+            Simbolo::Area(a) => a.tem_padroes,
+            Simbolo::Composto(p) => p.iter().any(|s| s.tem_padroes()),
+            _ => false,
         }
     }
 
@@ -248,5 +258,8 @@ fn ler_linha(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloLinha 
         tracejado: verdadeiro("dashed").then(|| (numero(e, "dash_length"), numero(e, "break_length"))),
         bordas,
         meio,
+        pontas: ["start_symbol", "end_symbol"].map(|n| {
+            filho(e, n).and_then(|m| filho(m, "symbol")).and_then(|s| filho(s, "point_symbol")).map(|p| ler_ponto(p, por_id))
+        }),
     }
 }

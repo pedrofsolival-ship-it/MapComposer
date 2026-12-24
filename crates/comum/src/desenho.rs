@@ -366,6 +366,12 @@ impl Desenhador {
                 self.ponto(&meio.ponto, p, u[1].atan2(u[0]), saida);
             }
         }
+        for (ponta, d) in s.pontas.iter().zip([0.0, caminho.total()]) {
+            if let Some(ponto) = ponta {
+                let (p, u) = caminho.em(d);
+                self.ponto(ponto, p, u[1].atan2(u[0]), saida);
+            }
+        }
     }
 
     /// Distâncias, desde o início da linha, a que ficam os símbolos repetidos.

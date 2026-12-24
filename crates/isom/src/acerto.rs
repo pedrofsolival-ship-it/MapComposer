@@ -30,6 +30,11 @@ fn fixo(p: &Peca) -> bool {
     matches!(&*p.codigo, "407" | "409" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
 }
 
+/// Os muros de terra arruinados só se deslocam: os traços já estão bem contados.
+fn tracos_certos(p: &Peca) -> bool {
+    fixo(p) || &*p.codigo == "106"
+}
+
 fn ler(o: omap::Objeto) -> Objeto {
     let anel = |a: &Vec<Vertice>| -> Anel { a.iter().map(|v| No { p: v.p(), m: v.marca }).collect() };
     let forma = match o.tipo {
@@ -40,15 +45,17 @@ fn ler(o: omap::Objeto) -> Objeto {
     Objeto { codigo: o.codigo, forma }
 }
 
-/// Ajusta à imagem os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
+/// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência e p é polimento.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
-    let conta = tramas.v.iter().map(|t| !t).collect();
-    let mut m = Mapa::novo(i, Some(conta), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
+    let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
+    // Na medida os pontos não contam, nem a favor nem contra.
+    let medida: Vec<bool> = conta.iter().zip(&pontos.v).map(|(&c, p)| c && !p).collect();
+    let mut m = Mapa::novo(i, Some(conta.clone()), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
     m.aprender_cores();
     for p in passos.chars() {
         match p {
@@ -56,7 +63,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
                 m.refinar(1, None, &fixo);
             }
             'c' => {
-                let (contas, mexidos) = m.conferir(&norma(), &fixo);
+                let (contas, mexidos) = m.conferir(&norma(), &tracos_certos);
                 eprintln!("conferência: {contas:?}");
                 m.refinar(1, Some(mexidos), &fixo);
             }
@@ -68,7 +75,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
             'a' => {
                 let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
                 let antes = contar(&m);
-                m.aliviar(&norma().lisos, &fixo);
+                m.aliviar(&norma().lisos, &tracos_certos);
                 eprintln!("  vértices: {antes} -> {}", contar(&m));
             }
             'p' => {
@@ -82,8 +89,11 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
             }
             _ => return Err(format!("Passo desconhecido: {p}")),
         }
+        m.conta.clone_from(&medida);
         eprintln!("{p}: {:.3}% sem tramas", medir(&m, &m.desenhar()).erro);
+        m.conta.clone_from(&conta);
     }
+    m.conta = medida;
     for (codigo, erro, n) in por_simbolo(&m, &m.desenhar()).into_iter().take(16) {
         eprintln!("  {codigo:6} {erro:.3} %  {n} objetos");
     }

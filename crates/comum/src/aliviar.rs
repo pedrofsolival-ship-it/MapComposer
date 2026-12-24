@@ -16,14 +16,18 @@ use crate::refino::Fixo;
 use crate::vetor::uma_curva;
 
 /// Subida do erro, em píxeis totalmente errados, que se aceita por cada vértice retirado.
-const PRECO: f64 = 0.06;
+const PRECO: f64 = 0.4;
 /// O mesmo, quando o vértice faz parte de um torcido.
-const PRECO_TORCIDO: f64 = 0.6;
+const PRECO_TORCIDO: f64 = 1.0;
 /// Distância entre as duas quinas contrárias de um torcido, em milímetros.
 const TORCIDO: f64 = 0.7;
 /// Maior afastamento da linha reconhecida, em milímetros.
 const AFASTAMENTO: f64 = 0.7;
+/// O mesmo nas áreas com trama: onde a cor é igual à do lado, a imagem não mostra a orla.
+const AFASTAMENTO_TRAMA: f64 = 0.35;
 const VOLTAS: usize = 4;
+/// Vértices que se tentam retirar de uma vez num torcido: um a um, o meio-termo pode ser pior.
+const SEGUIDOS: usize = 6;
 
 /// Um lado do anel: onde começa, a marca desse vértice e, se for curvo, os pontos de controlo.
 #[derive(Clone, Copy)]
@@ -89,8 +93,11 @@ impl Traco {
         angulo(self.direcoes((i + n - 1) % n)[1], self.direcoes(i)[0])
     }
 
-    /// Verdadeiro se a linha vira para um lado e logo a seguir para o outro.
+    /// Verdadeiro se a linha volta para trás, ou vira para um lado e logo a seguir para o outro.
     fn torcido(&self, i: usize, perto: f64) -> bool {
+        if self.quina(i).abs() > 140.0 {
+            return true;
+        }
         let n = self.n();
         let q = |k: usize| {
             let (a, b, c) = (self.lados[(k + n - 1) % n].inicio, self.lados[k].inicio, self.lados[(k + 1) % n].inicio);
@@ -103,12 +110,12 @@ impl Traco {
         })
     }
 
-    /// Junta num só os dois lados que se encontram no vértice i.
-    fn sem(&self, i: usize, curva: Option<[Ponto; 2]>) -> Traco {
+    /// Junta num só os lados que se encontram em k vértices seguidos, a partir de i.
+    fn sem(&self, i: usize, k: usize, curva: Option<[Ponto; 2]>) -> Traco {
         let mut t = self.clone();
         let antes = (i + self.n() - 1) % self.n();
         t.lados[antes].curva = curva;
-        t.lados.remove(i);
+        t.lados.drain(i..i + k);
         t
     }
 }
@@ -166,17 +173,27 @@ impl Mapa {
             let mut t = Traco::de(&peca.aneis[a], area);
             for _ in 0..VOLTAS {
                 let antes = t.n();
+                if area {
+                    // Muda o começo do anel, para também poder juntar os lados à volta dele.
+                    t.lados.rotate_left(antes / 3);
+                }
                 // Primeiro os torcidos; depois os restantes, pela ordem da linha.
                 for so_torcidos in [true, false] {
                     let mut i = if area { 0 } else { 1 };
                     while i < t.n() - if area { 0 } else { 1 } && t.n() > if area { 3 } else { 2 } {
                         let torcido = t.torcido(i, TORCIDO * self.mm);
-                        if so_torcidos && !torcido || t.lados[i].marca & TRACO != 0 {
+                        // O começo de um traço só se perde num torcido, e se o desenho não o acusar.
+                        if so_torcidos && !torcido || !torcido && t.lados[i].marca & TRACO != 0 {
                             i += 1;
                             continue;
                         }
                         let preco = if torcido { PRECO_TORCIDO } else { PRECO };
-                        match self.juntar_lados(vista, qual, &atual, a, &t, i, liso, preco, &original) {
+                        let muitos = if torcido { SEGUIDOS } else { 1 };
+                        let resto = if area { t.n() - 3 } else { t.n() - 2 };
+                        let livres = t.lados[i..t.n() - !area as usize].iter().take_while(|l| torcido || l.marca & TRACO == 0).count();
+                        let junto = (1..=muitos.min(resto).min(livres))
+                            .find_map(|k| self.juntar_lados(vista, qual, &atual, a, &t, i, k, liso, preco * k as f64, &original));
+                        match junto {
                             Some((novo, p)) => {
                                 (t, atual, mudou) = (novo, p, true);
                             }
@@ -193,12 +210,13 @@ impl Mapa {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn juntar_lados(&self, vista: &Vista, qual: usize, atual: &Peca, a: usize, t: &Traco, i: usize, liso: bool, preco: f64, original: &[Ponto]) -> Option<(Traco, Peca)> {
+    fn juntar_lados(&self, vista: &Vista, qual: usize, atual: &Peca, a: usize, t: &Traco, i: usize, k: usize, liso: bool, preco: f64, original: &[Ponto]) -> Option<(Traco, Peca)> {
         let n = t.n();
         let antes = (i + n - 1) % n;
-        let (de, ate) = (t.pontos(antes), t.pontos(i));
+        let ultimo = i + k - 1;
+        let (de, ate) = (t.pontos(antes), t.pontos(ultimo));
         let mut velhos = seguir(&de);
-        velhos.extend(seguir(&ate));
+        velhos.extend((i..=ultimo).flat_map(|j| seguir(&t.pontos(j))));
         velhos.push(ate[3]);
         let corda = norma(menos(ate[3], de[0]));
         if corda < 0.5 {
@@ -213,10 +231,10 @@ impl Mapa {
                 opcoes.push(Some([c[1], c[2]]));
             }
         };
-        let (u, v) = (t.direcoes(antes)[0], t.direcoes(i)[1]);
+        let (u, v) = (t.direcoes(antes)[0], t.direcoes(ultimo)[1]);
         curva(u, v);
         let livre = |k: usize| t.fechado || k > 0 && k + 1 < n;
-        let seguinte = (i + 1) % n;
+        let seguinte = (ultimo + 1) % n;
         let u2 = if livre(antes) { t.direcoes((antes + n - 1) % n)[1] } else { u };
         let v2 = if livre(seguinte) { t.direcoes(seguinte)[0] } else { v };
         if angulo(u, u2).abs().max(angulo(v, v2).abs()) > 3.0 {
@@ -230,15 +248,15 @@ impl Mapa {
         let quinas = |t: &Traco, k: [usize; 2]| k.map(|k| t.quina(k).abs()).into_iter().fold(0.0, f64::max);
         let mut melhor: Option<(f64, Traco, Peca)> = None;
         for c in opcoes {
-            let novo = t.sem(i, c);
+            let novo = t.sem(i, k, c);
             if liso {
-                let em = |k: usize| if k > i { k - 1 } else { k };
+                let em = |j: usize| if j > i { j - k } else { j };
                 if quinas(&novo, [em(antes), em(seguinte)]) > quinas(t, [antes, seguinte]).max(6.0) {
                     continue;
                 }
             }
-            let troco = seguir(&novo.pontos(if antes > i { antes - 1 } else { antes }));
-            let limite = AFASTAMENTO * self.mm;
+            let troco = seguir(&novo.pontos(if antes > i { antes - k } else { antes }));
+            let limite = self.mm * if atual.simbolo.tem_padroes() { AFASTAMENTO_TRAMA } else { AFASTAMENTO };
             let longe = |p: Ponto| (0..original.len()).all(|k| ao_segmento(p, original[k], original[(k + 1) % original.len()]) > limite);
             let perto = |p: Ponto| troco.windows(2).any(|s| ao_segmento(p, s[0], s[1]) <= limite) || norma(menos(p, ate[3])) <= limite;
             if troco.iter().any(|&p| longe(p)) || !velhos.iter().all(|&p| perto(p)) {
@@ -280,8 +298,8 @@ mod testes {
     fn juntar_dois_lados_tira_um_vertice() {
         let t = Traco::de(&anel(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]), true);
         // Tirar o primeiro vértice junta o último lado ao primeiro.
-        let s = t.sem(0, None);
+        let s = t.sem(0, 1, None);
         assert_eq!(s.anel(), anel(&[[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]));
-        assert_eq!(t.sem(2, Some([[12.0, 3.0], [3.0, 12.0]])).anel().len(), 5);
+        assert_eq!(t.sem(2, 1, Some([[12.0, 3.0], [3.0, 12.0]])).anel().len(), 5);
     }
 }

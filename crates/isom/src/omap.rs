@@ -385,6 +385,13 @@ fn errata(simbolos: &mut Element) {
                     por(e, "line_width", 130);
                 }
             }),
+            // Asas medidas: as do conjunto são mais do dobro.
+            "512" => percorrer(s, &mut |e| {
+                if e.name == "coords" {
+                    let t = e.get_text().unwrap_or_default().replace("-300 -436", "-135 -196").replace("300 -436", "135 -196");
+                    e.children = vec![XMLNode::Text(t)];
+                }
+            }),
             // Largura medida: 0,34 mm em vez de 0,35.
             "503" | "504" => percorrer(s, &mut |e| {
                 if e.name == "line_symbol" {

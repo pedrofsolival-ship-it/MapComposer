@@ -23,10 +23,10 @@ fn correr() -> Result<(), String> {
     let original = i.clone();
     let i = imagem::desavivar(&i, k);
     let mut modelo = Modelo::abrir(Path::new(simbolos), escala, ppp)?;
-    let (mut objetos, paleta, tramas, pontos) = {
+    let (mut objetos, paleta, tramas, pontos, na_orla, limpa) = {
         let mut c = Conversor::novo(&i, pixeis_por_unidade(ppp, escala), &mut modelo);
         c.converter();
-        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&c.tramas, 2.0), dilatar(&c.pontos, 2.0))
+        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&c.tramas, 2.0), dilatar(&c.pontos, 2.0), c.na_orla, c.limpa)
     };
     eprintln!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     gravar(&modelo.preencher(&objetos)?, Path::new(&format!("{saida}.omap")))?;
@@ -44,7 +44,11 @@ fn correr() -> Result<(), String> {
         let ficheiro = format!("{saida}.omap");
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
         gravar(&igual.preencher(&objetos)?, Path::new(&ficheiro))?;
-        let (novos, simbolos) = acerto::acertar(&ficheiro, &original, &tramas.ou_tambem(&pontos), ppp, p)?;
+        // Só muda a imagem original onde se tiraram pontos.
+        let mudou = dilatar(&limpa.com(&i, |a, b| a != b), 1.0);
+        let mut limpa = imagem::avivar(&limpa, k);
+        (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
+        let (novos, simbolos) = acerto::acertar(&ficheiro, &limpa, &tramas.ou_tambem(&na_orla), &pontos, ppp, p)?;
         objetos = novos;
         igual.trocar(simbolos);
         gravar(&modelo.preencher(&objetos)?, Path::new(&ficheiro))?;

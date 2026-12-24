@@ -88,7 +88,9 @@ fn trocos(n: usize, estado: impl Fn(usize) -> Ha, minimo: usize, salto: usize) -
 /// Cada linha tem uma lista de troços. Entre linhas interpola-se, e o contorno passa assim
 /// exatamente pela ponta de cada traço.
 fn area_das_linhas(linhas: &[(f64, Vec<(f64, f64)>)], passo: f64, w: usize, h: usize, deitada: bool, a: &Ajuste) -> Vec<Vec<Anel>> {
-    let alcance = passo;
+    // Numa orla pouco inclinada as pontas avançam muito de uma fila para a outra: com um alcance
+    // curto o contorno faria um degrau em cada fila.
+    let alcance = if deitada { 4.0 * passo } else { passo };
     let valor = |t: &[(f64, f64)], x: f64| {
         let d = t.iter().map(|&(p, q)| (x - p).min(q - x)).fold(f64::MIN, f64::max);
         d.clamp(-alcance, alcance)
@@ -240,6 +242,34 @@ pub struct Pantano {
     pub mascara: Mascara,
 }
 
+/// Alinha as pontas das filas com as das filas vizinhas, dentro da folga de cada uma.
+///
+/// Só se sabe ao certo onde a orla corta um traço; num intervalo entre traços pode passar em
+/// qualquer sítio, e o mais provável é que siga a direito.
+fn endireitar(linhas: &mut [(f64, Vec<(f64, f64)>)], folgas: &[Vec<(f64, f64)>], perto: f64) {
+    let certas = linhas.to_vec();
+    let ponta = |t: &(f64, f64), fim: bool| if fim { t.1 } else { t.0 };
+    for _ in 0..60 {
+        let antes = linhas.to_vec();
+        for i in 1..linhas.len().saturating_sub(1) {
+            for (j, folga) in folgas[i].iter().enumerate() {
+                for fim in [false, true] {
+                    let x = ponta(&antes[i].1[j], fim);
+                    let vizinha = |k: usize| {
+                        let d = antes[k].1.iter().map(|t| ponta(t, fim)).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
+                        d.filter(|v| (v - x).abs() < perto)
+                    };
+                    let (Some(a), Some(b)) = (vizinha(i - 1), vizinha(i + 1)) else { continue };
+                    let (c, f) = (ponta(&certas[i].1[j], fim), ponta(folga, fim));
+                    let novo = ((a + b) / 2.0).clamp(c - f, c + f);
+                    let t = &mut linhas[i].1[j];
+                    *(if fim { &mut t.1 } else { &mut t.0 }) = novo;
+                }
+            }
+        }
+    }
+}
+
 /// Pântano indistinto: filas de traços azuis desencontrados.
 pub fn pantano(azul: &Mascara, tapa: &Mascara, passo: f64, traco: f64, distancia: f64, largura: f64, um: f64, a: &Ajuste) -> Option<Pantano> {
     let (w, h) = (azul.w, azul.h);
@@ -289,7 +319,7 @@ pub fn pantano(azul: &Mascara, tapa: &Mascara, passo: f64, traco: f64, distancia
         ao_longo[1] = ao_longo[0] + meio;
     }
     let n = ((h as f64 - f) / passo) as usize + 1;
-    let linhas: Vec<(f64, Vec<(f64, f64)>)> = (0..n)
+    let (mut linhas, folgas): (Vec<(f64, Vec<(f64, f64)>)>, Vec<Vec<(f64, f64)>>) = (0..n)
         .into_par_iter()
         .map(|i| {
             let y = f + i as f64 * passo;
@@ -314,7 +344,8 @@ pub fn pantano(azul: &Mascara, tapa: &Mascara, passo: f64, traco: f64, distancia
                 }
             };
             let mut t = trocos(w, e, 3, (distancia * 1.6) as usize);
-            for q in &mut t {
+            let mut folgas = vec![(0.5, 0.5); t.len()];
+            for (q, livre) in t.iter_mut().zip(&mut folgas) {
                 // A ponta de um traço inteiro fica a meio do intervalo seguinte.
                 let folga = (distancia - traco) / 2.0;
                 let inteiro = |x: f64, s: f64| {
@@ -323,14 +354,17 @@ pub fn pantano(azul: &Mascara, tapa: &Mascara, passo: f64, traco: f64, distancia
                 };
                 if inteiro(q.0, -1.0) {
                     q.0 -= folga + 1.0;
+                    livre.0 = folga - 0.5;
                 }
                 if inteiro(q.1, 1.0) {
                     q.1 += folga + 1.0;
+                    livre.1 = folga - 0.5;
                 }
             }
-            (y, t)
+            ((y, t), folgas)
         })
-        .collect();
+        .unzip();
+    endireitar(&mut linhas, &folgas, distancia);
     let mut m = Grelha::nova(w, h, false);
     for (y, t) in &linhas {
         for &(p, q) in t {
