@@ -119,6 +119,38 @@ impl Linha {
         saida
     }
 
+    /// A mesma linha sem as torções das pontas. Onde ela encosta a outro traço fica às vezes um gancho, que a faz mais
+    /// comprida do que é e tira os riscos do sítio.
+    fn sem_ganchos(self, mm: f64) -> Self {
+        let total = self.total();
+        let gancho = |ponta: f64, sentido: f64| {
+            let inicio = self.em(ponta).0;
+            (4..=20).map(|k| 0.05 * f64::from(k) * mm).filter(|&d| d < 0.5 * total).filter_map(|d| {
+                let corda = menos(self.em(ponta + sentido * d).0, inicio);
+                let (u, sobra) = (unitario(corda), d - norma(corda));
+                let desvio = (1..20).map(|i| {
+                    let q = menos(self.em(ponta + sentido * d * f64::from(i) / 20.0).0, inicio);
+                    (q[0] * u[1] - q[1] * u[0]).abs()
+                }).fold(0.0, f64::max);
+                // Um arco também é mais comprido do que a corda, mas muito menos para o mesmo desvio.
+                let de_arco = 8.0 * desvio * desvio / (3.0 * d);
+                (sobra > (0.06 * mm).max(2.5 * de_arco) && desvio < 0.15 * mm).then_some((sobra, d))
+            }).reduce(|a, b| if b.0 > a.0 + 0.01 * mm { b } else { a }).map(|g| g.1)
+        };
+        let (a, b) = (gancho(0.0, 1.0), gancho(total, -1.0));
+        if a.is_none() && b.is_none() {
+            return self;
+        }
+        let mut anel = self.fatia(a.unwrap_or(0.0), total - b.unwrap_or(0.0));
+        if a.is_some() {
+            anel.insert(0, Vertice::em(self.pontos[0], 0));
+        }
+        if b.is_some() {
+            anel.push(Vertice::em(self.em(total).0, 0));
+        }
+        Linha::nova(anel)
+    }
+
     /// Parâmetro de um lado, de 0 a 1, a uma distância do início da linha.
     fn parametro(&self, lado: (f64, f64), s: f64) -> f64 {
         if s <= lado.0 {
@@ -273,7 +305,8 @@ pub fn acertar_escarpas(objetos: &mut [Objeto], escuro: impl Fn(Ponto) -> bool +
     objetos.par_iter_mut().filter(|o| o.tipo == Tipo::Linha && matches!(o.codigo.as_str(), "201" | "202.1")).for_each(|o| {
         let anel = &mut o.aneis[0];
         anel.iter_mut().for_each(|v| v.marca &= !TRACO);
-        let linha = Linha::nova(anel.clone());
+        let linha = Linha::nova(anel.clone()).sem_ganchos(mm);
+        *anel = linha.anel.clone();
         if let Some(cortes) = cortes_da_escarpa(&o.codigo, &linha, &escuro, mm) {
             *anel = linha.dividida(&cortes);
         }
@@ -595,5 +628,20 @@ mod testes {
         feitos.sort_by(f64::total_cmp);
         assert_eq!(feitos.len(), certos.len(), "{feitos:.2?}");
         assert!(feitos.iter().zip(&certos).all(|(a, b)| (a - b).abs() < 0.05), "{feitos:.2?}");
+    }
+
+    #[test]
+    fn um_gancho_na_ponta_endireita_se_e_uma_curva_nao() {
+        let linha = |p: &[[f64; 2]]| Linha::nova(p.iter().map(|&p| Vertice::em(p, 0)).collect()).sem_ganchos(20.0);
+        // Uma escarpa que encosta a um muro (Machico): 22 px até ao segundo risco, que está a 16.
+        let torta = linha(&[[109.0, 99.0], [110.0, 97.0], [113.0, 101.0], [117.0, 101.0], [116.0, 100.0], [120.0, 101.0], [170.0, 123.0], [220.0, 160.0]]);
+        let direta = [[109.0, 99.0], [120.0, 101.0], [170.0, 123.0], [220.0, 160.0]];
+        let certo: f64 = direta.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
+        assert!((torta.total() - certo).abs() < 0.5, "{} em vez de {certo}", torta.total());
+        assert_eq!(torta.pontos[0], [109.0, 99.0]);
+        // Um arco apertado e uma quina ficam como estão.
+        let arco: Vec<Ponto> = (0..30).map(|i| f64::from(i) * 0.1).map(|t| [20.0 * t.cos(), 20.0 * t.sin()]).collect();
+        assert_eq!(linha(&arco).pontos.len(), 30);
+        assert_eq!(linha(&[[0.0, 0.0], [0.0, 8.0], [60.0, 8.0]]).pontos.len(), 3);
     }
 }
