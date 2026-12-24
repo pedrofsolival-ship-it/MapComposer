@@ -76,17 +76,22 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
             'a' => {
                 let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
                 let antes = contar(&m);
+                let mexidas = m.sem_repetidas(&norma().linhas);
+                m.refinar(1, Some(mexidas), &fixo);
                 m.aliviar(&norma().lisos, &tracos_certos);
                 eprintln!("  vértices: {antes} -> {}", contar(&m));
             }
             'j' => {
+                eprintln!("  linhas repetidas: {}", m.sem_repetidas(&norma().linhas).len());
                 eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
                 let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
                 eprintln!("  bifurcações: {} objetos", mexidos.len());
                 m.refinar(1, Some(mexidos), &fixo);
             }
             'p' => {
+                let antes = m.endireitar_pontas();
                 m.polir(1, None, &fixo);
+                eprintln!("  pontas viradas: {antes} e {}", m.endireitar_pontas());
             }
             'd' => {
                 for (fino, inteiros, nitidez, exatos) in m.reconhecer_desenho() {

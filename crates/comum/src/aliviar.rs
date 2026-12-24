@@ -19,6 +19,9 @@ use crate::vetor::uma_curva;
 const PRECO: f64 = 0.4;
 /// O mesmo, quando o vértice faz parte de um torcido.
 const PRECO_TORCIDO: f64 = 1.0;
+/// O mesmo, numa ponta que dobrava para trás. É largo porque o bico da dobra depende de centésimos de
+/// píxel: o que parece certo antes de arredondar pode já não o ser no ficheiro.
+const PRECO_PONTA: f64 = 20.0;
 /// O mesmo, numa bifurcação que fica desembaraçada; o acerto que se segue recupera a maior parte.
 const PRECO_BIFURCACAO: f64 = 7.5;
 /// Distância entre as duas quinas contrárias de um torcido, em milímetros.
@@ -129,10 +132,31 @@ fn angulo(u: Ponto, v: Ponto) -> f64 {
     (u[0] * v[1] - u[1] * v[0]).atan2(escalar(u, v)).to_degrees()
 }
 
-fn ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
+pub(crate) fn ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
     let v = menos(b, a);
     let t = (escalar(menos(p, a), v) / escalar(v, v).max(1e-12)).clamp(0.0, 1.0);
     norma(menos(p, soma(a, vezes(v, t))))
+}
+
+/// Se o braço da ponta apontar para trás, as curvas possíveis sem essa dobra: com a ponta onde está
+/// ou onde a dobra chegava.
+fn ponta_direita(c: &[Ponto; 4], inicio: bool) -> Vec<[Ponto; 4]> {
+    let mut c = *c;
+    if inicio {
+        c.reverse();
+    }
+    let (corda, braco) = (menos(c[3], c[0]), menos(c[3], c[2]));
+    if escalar(braco, corda) >= 0.0 {
+        return vec![];
+    }
+    // Um terço da distância ao outro braço: a ponta segue a direção que a curva já traz.
+    [c[3], c[2]].into_iter().map(|p| {
+        let mut nova = [c[0], c[1], soma(p, vezes(menos(c[1], p), 1.0 / 3.0)), p];
+        if inicio {
+            nova.reverse();
+        }
+        nova
+    }).collect()
 }
 
 /// Pontos ao longo de um lado, com o primeiro e sem o último.
@@ -257,6 +281,56 @@ impl Mapa {
             }
         }
         None
+    }
+
+    /// O braço da curva numa ponta de linha não pode apontar para trás: a linha dobra sobre si, por
+    /// vezes em menos de um píxel, e o topo sai torto. Devolve o número de pontas corrigidas.
+    pub fn endireitar_pontas(&mut self) -> usize {
+        let mut quantas = 0;
+        for qual in 0..self.pecas.len() {
+            let Some(peca) = self.pecas[qual].clone().filter(|p| p.tipo == Tipo::Linha) else { continue };
+            let mut atual = (*peca).clone();
+            let mut mudou = false;
+            for a in 0..atual.aneis.len() {
+                if volta_ao_inicio(&atual.aneis[a]) {
+                    continue;
+                }
+                for inicio in [true, false] {
+                    let t = Traco::de(&atual.aneis[a], false);
+                    let n = t.n();
+                    if n < 2 {
+                        continue;
+                    }
+                    let i = if inicio { 0 } else { n - 2 };
+                    let opcoes = ponta_direita(&t.pontos(i), inicio);
+                    if t.lados[i].curva.is_none() || opcoes.is_empty() {
+                        continue;
+                    }
+                    let vista = self.vista();
+                    let comparador = Comparador::novo(&vista, Some(qual), None);
+                    let melhor = opcoes.into_iter().map(|c| {
+                        let mut novo = t.clone();
+                        novo.lados[i].curva = Some([c[1], c[2]]);
+                        novo.lados[i].inicio = c[0];
+                        novo.lados[i + 1].inicio = c[3];
+                        let mut aneis = atual.aneis.clone();
+                        aneis[a] = novo.anel();
+                        let nova = atual.com_aneis(&self.desenhador, aneis);
+                        (comparador.custo(&nova).0, nova)
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                    let Some((custo, nova)) = melhor else { continue };
+                    if custo - comparador.custo(&atual).0 <= PRECO_PONTA {
+                        atual = nova;
+                        mudou = true;
+                        quantas += 1;
+                    }
+                }
+            }
+            if mudou {
+                self.trocar(qual, Some(atual));
+            }
+        }
+        quantas
     }
 
     /// Numa bifurcação, a linha reconhecida pode torcer-se para tapar o princípio do ramo do lado.
@@ -423,6 +497,16 @@ mod testes {
 
     fn anel(p: &[[f64; 2]]) -> Anel {
         p.iter().map(|&p| Vertice::em(p, 0)).collect()
+    }
+
+    #[test]
+    fn a_ponta_que_dobra_para_tras_e_virada() {
+        // Ponta real de um caminho: o braço passava 0,6 píxeis para lá da ponta.
+        let c = [[179.0, 454.6], [179.4, 454.8], [181.2, 455.9], [180.7, 455.5]];
+        let novas = ponta_direita(&c, false);
+        assert_eq!((novas[0][3], novas[1][3]), (c[3], c[2]));
+        assert!(novas.iter().all(|n| n[..2] == c[..2] && ponta_direita(n, false).is_empty()));
+        assert!(ponta_direita(&c, true).is_empty());
     }
 
     #[test]

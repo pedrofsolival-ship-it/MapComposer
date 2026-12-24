@@ -140,6 +140,8 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
     // Píxeis verdes estreitos na horizontal.
     let maximo = (largura * 2.2).ceil() as usize;
     let mut fino = Grelha::nova(w, h, false);
+    // Destes, os que têm as duas beiras à vista: entre duas linhas, uma mancha cheia também parece estreita.
+    let mut inteiro = Grelha::nova(w, h, false);
     for y in 0..h {
         let mut x = 0;
         while x < w {
@@ -149,6 +151,10 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
             }
             if b > x && b - x <= maximo {
                 (x..b).for_each(|x| fino.por(x, y, true));
+                let (a, d) = (x as i64, b as i64);
+                if ![a - 2, a - 1, d, d + 1].iter().any(|&x| tapa.ou(x, y as i64, false)) {
+                    (x..b).for_each(|x| inteiro.por(x, y, true));
+                }
             }
             x = b.max(x) + 1;
         }
@@ -176,15 +182,26 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
             let (a, b) = ((x - 0.75).round() as i64, (x + 0.75).round() as i64);
             let e = |y: usize| {
                 let y = y as i64;
-                if (a..=b).any(|x| fino.ou(x, y, false)) {
+                if (a..=b).any(|x| inteiro.ou(x, y, false)) {
                     Ha::Sim
-                } else if (a..=b).all(|x| tapa.ou(x, y, false)) {
+                } else if (a..=b).any(|x| fino.ou(x, y, false)) || (a..=b).all(|x| tapa.ou(x, y, false)) {
                     Ha::Talvez
                 } else {
                     Ha::Nao
                 }
             };
-            trocos(h, e, 7, 14)
+            // A ponta encostada a uma linha não tem as beiras à vista, mas é ainda a mesma risca.
+            let verde = |y: i64| (a..=b).any(|x| fino.ou(x, y, false));
+            let mut t = trocos(h, e, 7, 14);
+            for t in &mut t {
+                while verde((t.0 - 0.5) as i64) && t.0 > 0.0 {
+                    t.0 -= 1.0;
+                }
+                while verde((t.1 + 0.5) as i64) {
+                    t.1 += 1.0;
+                }
+            }
+            t
         })
         .collect();
     // A paridade das riscas largas é a mais comum entre as que não têm vizinhas a meio passo.

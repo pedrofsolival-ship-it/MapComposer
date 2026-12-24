@@ -286,6 +286,24 @@ fn partir_fila(f: &[P], passo: f64) -> Vec<Vec<P>> {
     s
 }
 
+/// A parte da máscara que toca nesta mancha, até uma certa distância do centro.
+fn ligada(m: &Mascara, k: &Mancha, alcance: f64, c: P) -> Mascara {
+    let mut parte = Grelha::nova(m.w, m.h, false);
+    let mut fila: Vec<_> = k.pixeis.iter().map(|&p| (p as usize % m.w, p as usize / m.w)).collect();
+    fila.iter().for_each(|&(x, y)| parte.por(x, y, true));
+    while let Some((x, y)) = fila.pop() {
+        for v in y.saturating_sub(1)..=(y + 1).min(m.h - 1) {
+            for h in x.saturating_sub(1)..=(x + 1).min(m.w - 1) {
+                if m.em(h, v) && !parte.em(h, v) && dist([h as f64, v as f64], c) <= alcance {
+                    parte.por(h, v, true);
+                    fila.push((h, v));
+                }
+            }
+        }
+    }
+    parte
+}
+
 impl<'a> Conversor<'a> {
     pub fn novo(i: &Imagem, u: f64, modelo: &'a mut Modelo) -> Self {
         Conversor { t: Tintas::separar(i), u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false), limpa: i.mapa(|c| c), na_orla: Grelha::nova(i.w, i.h, false) }
@@ -752,8 +770,10 @@ impl<'a> Conversor<'a> {
                 continue;
             }
             // Numa curva de nível muito apertada, os dois braços saem da mancha.
-            let fora = coroa(m, c, a + 1.5, a + 3.0);
-            if fora > if redonda { 0.3 } else { 0.2 } {
+            let limite = if redonda { 0.3 } else { 0.2 };
+            // Se não lhe toca nada, as curvas que passam ao lado não contam.
+            let isolada = || coroa(&ligada(m, &k, a + 5.0, c), c, a + 1.5, a + 3.0) < 0.03;
+            if coroa(m, c, a + 1.5, a + 3.0) > limite && !isolada() {
                 continue;
             }
             if redonda {

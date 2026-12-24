@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use crate::aliviar::ao_segmento;
 use crate::conferir::Comparador;
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca};
@@ -12,12 +13,17 @@ use crate::omap::Tipo;
 
 /// Maior intervalo entre duas pontas, em milímetros.
 const INTERVALO: f64 = 3.0;
-/// Com menos do que isto, em píxeis, as duas pontas são o mesmo sítio.
+/// Com menos do que isto, em píxeis, as duas pontas são o mesmo sítio, sem ser preciso ver a imagem.
 const JUNTAS: f64 = 0.75;
+/// Com menos do que isto, as duas pontas passam a um só vértice: uma ponte tão curta seria um torcido.
+const ENCOSTADAS: f64 = 2.5;
 /// Cosseno do maior desvio entre a direção de uma ponta e a da outra.
 const EM_FRENTE: f64 = 0.7;
 /// Erro que a ligação pode trazer, em píxeis totalmente errados.
 const PRECO: f64 = 4.0;
+
+/// Uma linha inteira a menos disto de outra do mesmo símbolo, em milímetros, está a mais.
+const EM_CIMA: f64 = 0.15;
 
 /// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
 struct Ponta {
@@ -47,16 +53,23 @@ fn ligacao(a: &Ponta, b: &Ponta) -> [Vertice; 4] {
     [Vertice::em(a.p, CURVA), Vertice::em(soma(a.p, vezes(a.d, g)), 0), Vertice::em(soma(b.p, vezes(b.d, g)), 0), Vertice::em(b.p, 0)]
 }
 
-/// Acrescenta a segunda linha à primeira.
-fn seguidas(mut a: Anel, b: Anel, meio: [Vertice; 4]) -> Anel {
-    if norma(menos(meio[0].p(), meio[3].p())) >= JUNTAS {
+/// Acrescenta a segunda linha à primeira. Sem segunda linha, fecha a primeira.
+fn seguidas(mut a: Anel, b: Option<Anel>, meio: [Vertice; 4]) -> Anel {
+    let fechar = b.is_none();
+    let mut b = b.unwrap_or_else(|| vec![Vertice::em(a[0].p(), 0)]);
+    let (p, q) = (meio[0].p(), meio[3].p());
+    if norma(menos(p, q)) >= ENCOSTADAS {
         a.pop();
         a.extend(&meio[..3]);
-        a.extend(b);
     } else {
+        let centro = vezes(soma(p, q), 0.5);
         a.pop();
-        a.extend(b);
+        b[0] = Vertice::em(centro, b[0].marca);
+        if fechar {
+            a[0] = Vertice::em(centro, a[0].marca);
+        }
     }
+    a.extend(b);
     a
 }
 
@@ -72,6 +85,29 @@ impl Mapa {
                 Ponta { peca: i, inicio, p: em(0), d: unitario(menos(em(0), em(longe))) }
             })
         }).collect()
+    }
+
+    /// Retira as linhas destes símbolos que ficam inteiras em cima de outra igual: não se veem, mas quem
+    /// edita o mapa encontra-as. Devolve as que ficam por baixo.
+    pub fn sem_repetidas(&mut self, codigos: &[&str]) -> HashSet<usize> {
+        let mut linhas: Vec<_> = self.pecas.iter().enumerate()
+            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo)).map(|p| (i, p.codigo.clone(), achatar(&p.aneis[0]))))
+            .collect();
+        let comprido = |l: &[Ponto]| l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+        linhas.sort_by(|a, b| comprido(&a.2).total_cmp(&comprido(&b.2)));
+        let mut ficam = HashSet::new();
+        for (k, (i, codigo, l)) in linhas.iter().enumerate() {
+            let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
+            let outra = linhas[k + 1..].iter().find(|(_, c, o)| {
+                let perto: Vec<_> = o.windows(2).filter(|s| Caixa::de(s.iter().copied()).toca(&caixa)).collect();
+                c == codigo && !perto.is_empty() && l.iter().all(|&p| perto.iter().any(|s| ao_segmento(p, s[0], s[1]) < EM_CIMA * self.mm))
+            });
+            if let Some(&(j, ..)) = outra {
+                ficam.insert(j);
+                self.trocar(*i, None);
+            }
+        }
+        ficam
     }
 
     /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
@@ -116,13 +152,11 @@ impl Mapa {
                 let anel = |i: usize| self.pecas[i].as_ref().unwrap().aneis[0].clone();
                 let nova = if a.peca == b.peca {
                     // As pontas de uma linha vêm por ordem: a é o início e b o fim.
-                    let l = anel(a.peca);
-                    let primeiro = Vertice::em(l[0].p(), 0);
-                    seguidas(l, vec![primeiro], ligacao(b, a))
+                    seguidas(anel(a.peca), None, ligacao(b, a))
                 } else {
                     let p = if a.inicio { invertida(&anel(a.peca)) } else { anel(a.peca) };
                     let q = if b.inicio { anel(b.peca) } else { invertida(&anel(b.peca)) };
-                    seguidas(p, q, ligacao(a, b))
+                    seguidas(p, Some(q), ligacao(a, b))
                 };
                 novas.push((a.peca, b.peca, nova));
             }
@@ -144,6 +178,15 @@ impl Mapa {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn pontas_encostadas_passam_a_um_vertice() {
+        let reta = |x: f64, y: f64| vec![Vertice::em([x, y], 0), Vertice::em([x + 10.0, y], 0)];
+        let ponte = |p: Ponto, q: Ponto| [Vertice::em(p, CURVA), Vertice::em(p, 0), Vertice::em(q, 0), Vertice::em(q, 0)];
+        let perto = seguidas(reta(0.0, 0.0), Some(reta(9.0, 1.0)), ponte([10.0, 0.0], [9.0, 1.0]));
+        assert_eq!(perto.iter().map(|v| v.p()).collect::<Vec<_>>(), [[0.0, 0.0], [9.5, 0.5], [19.0, 1.0]]);
+        assert_eq!(seguidas(reta(0.0, 0.0), Some(reta(15.0, 0.0)), ponte([10.0, 0.0], [15.0, 0.0])).len(), 6);
+    }
 
     #[test]
     fn ao_contrario_duas_vezes_fica_igual() {
