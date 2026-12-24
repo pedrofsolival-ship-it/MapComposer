@@ -60,7 +60,7 @@ impl Linha {
         Linha { anel, pontos, s }
     }
 
-    fn total(&self) -> f64 {
+    pub fn total(&self) -> f64 {
         self.s[self.s.len() - 1]
     }
 
@@ -97,7 +97,7 @@ impl Linha {
     }
 
     /// A parte da linha entre duas posições.
-    fn fatia(&self, a: f64, b: f64) -> Anel {
+    pub fn fatia(&self, a: f64, b: f64) -> Anel {
         let mut saida: Anel = Vec::new();
         let mut fim = None;
         for Lado { s, p } in self.lados() {

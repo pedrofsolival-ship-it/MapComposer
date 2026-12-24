@@ -527,7 +527,9 @@ fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas,
             c.sort_unstable();
             c.dedup();
             h.sort_unstable_by(|a, b| b.cmp(a));
-            k > 0 && c.len() >= minimo && h[2] as f64 > t.comprida * mm
+            // Numa área pequena, poucas riscas bastam se forem compridas, ou riscas curtas se forem muitas.
+            let [primeira, terceira] = [0, 2].map(|i| h.get(i).map_or(0.0, |&h| h as f64 / mm));
+            k > 0 && (c.len() >= minimo && terceira > t.comprida || c.len() > minimo && terceira > 0.5 * t.comprida || c.len() >= 3 && terceira > 0.75 && primeira > 1.2)
         }).collect();
         if !boas.contains(&true) {
             continue;
@@ -620,5 +622,20 @@ mod testes {
     fn uma_passagem_em_l_guarda_a_forma() {
         let m = faixa(|y| if y < 20 { 118 } else { 78 - y / 2 });
         assert!(quadrilatero(&m, Janela { x0: 0, y0: 0, x1: 120, y1: 90 }).is_none());
+    }
+
+    #[test]
+    fn uma_area_pequena_de_riscas_conta_se_as_riscas_forem_compridas() {
+        // Três riscas, à distância das da vegetação 409 (20 px por milímetro).
+        let achadas = |alturas: [i32; 3]| {
+            let mut m = Mascara::nova(120, 120, false);
+            for (k, altura) in alturas.into_iter().enumerate() {
+                let x = 40 + (k as f64 * 4.2 * 2.0).round() as i32;
+                (0..altura).for_each(|y| (0..3).for_each(|i| m.por(x + i, 40 + y, true)));
+            }
+            riscas(&m, &RISCAS_VERDES, 20.0).len()
+        };
+        assert_eq!(achadas([30, 26, 20]), 1);
+        assert_eq!(achadas([12, 10, 8]), 0);
     }
 }
