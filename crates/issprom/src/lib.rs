@@ -4,39 +4,16 @@
 //! ao ficheiro pelo reconhecimento.
 
 pub mod reconhecer;
+pub mod simbolos;
 
 use mapcomposer_comum::conferir::Norma;
 use mapcomposer_comum::mapa::{Mapa, Peca};
 use mapcomposer_comum::medida::medir;
-use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Resultado};
+use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro};
 use xmltree::Element;
 
-/// Bordo tracejado dos caminhos não pavimentados (505), quando o caminho não é uma linha só.
-pub const BORDO_DE_CAMINHO: &str = "505.9";
-/// Vegetação impenetrável da edição 2019-2, que falta no conjunto de símbolos do Mapper.
-pub const IMPENETRAVEL: &str = "411";
-
-/// Talude em que os riscos foram omitidos, como a norma permite; quem desenha usa-o nas partes da linha sem riscos.
-pub const TALUDE_SEM_RISCOS: &str = "104.9";
-
-/// Acrescenta ao ficheiro os símbolos de que as regras precisam e que ele não tenha.
-pub fn completar(ficheiro: &mut Ficheiro) -> Resultado<()> {
-    // Cor medida em duas exportações do OCAD: (0, 115, 74) e (0, 128, 83).
-    let verde = ficheiro.acrescentar_cor("Brown 100%", "Dark green", [1.0, 0.0, 0.2, 0.52])?;
-    ficheiro.acrescentar_simbolo("410", IMPENETRAVEL, "Vegetation: impassable (ISSprOM 2019-2)", |s| {
-        com_filhos_mut(s, "area_symbol", &mut |a| por(a, "inner_color", verde));
-    })?;
-    ficheiro.acrescentar_simbolo("104", TALUDE_SEM_RISCOS, "Earth bank, tags omitted", |s| {
-        com_filhos_mut(s, "line_symbol", &mut |l| l.children.retain(|c| c.as_element().is_none_or(|c| c.name != "mid_symbol")));
-    })?;
-    ficheiro.acrescentar_simbolo("501.1", BORDO_DE_CAMINHO, "Unpaved footpath or track, edge", |s| {
-        com_filhos_mut(s, "line_symbol", &mut |l| por(l, "line_width", 140));
-    })
-}
-
-fn por(e: &mut Element, atributo: &str, valor: impl ToString) {
-    e.attributes.insert(atributo.into(), valor.to_string());
-}
+pub use simbolos::completar;
+use simbolos::{BORDO_DE_CAMINHO, IMPENETRAVEL, TALUDE_SEM_RISCOS};
 
 pub fn norma() -> Norma {
     Norma {

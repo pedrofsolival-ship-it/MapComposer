@@ -23,6 +23,7 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
                          c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
+                         e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
   --saida FICHEIRO       mapa .omap a criar
@@ -104,6 +105,11 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
+            'e' => {
+                let (tirados, mexidos) = mapa.endireitar(&fixo);
+                println!("         {tirados} vértices retirados em {} objetos", mexidos.len());
+                mapa.refinar(1, Some(mexidos), &fixo);
+            }
             't' => {
                 let branco = escolher_brancos(&mut mapa, &mut ficheiro);
                 let tintas = mapa.descobrir_transparentes();
@@ -145,9 +151,9 @@ fn reconhecer(o: &Opcoes) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
-    completar(&mut ficheiro)?;
+    mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp);
+    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
     ficheiro.gravar(o.obrigatoria("saida")?, &objetos, ppp)?;
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     Ok(())

@@ -229,6 +229,15 @@ impl<'a> Comparador<'a> {
         Comparador { vista, fora, zona, blocos: RefCell::new(HashMap::new()) }
     }
 
+    /// Outro, que só olha para uma parte da imagem.
+    pub fn na_zona(&self, zona: Janela) -> Self {
+        Comparador::novo(self.vista, self.fora, Some(zona))
+    }
+
+    pub fn mapa(&self) -> &'a Mapa {
+        self.vista.mapa
+    }
+
     /// Diferença do erro com e sem o objeto (negativa se ele fizer falta) e se alguma parte dele se vê.
     pub fn custo(&self, peca: &Peca) -> (f64, bool) {
         let mapa = self.vista.mapa;

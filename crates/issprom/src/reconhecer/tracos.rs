@@ -1,0 +1,357 @@
+//! Do que está pintado com uma tinta às linhas que passam pelo meio dos traços.
+
+use std::collections::{HashMap, HashSet};
+
+use mapcomposer_comum::geometria::*;
+use mapcomposer_comum::manchas::{Grelha, Mascara};
+use rayon::prelude::*;
+
+/// Uma linha pelo meio de um traço, com pontos a cerca de um píxel uns dos outros.
+#[derive(Clone, Debug)]
+pub struct Traco {
+    pub pontos: Vec<Ponto>,
+    /// Largura do traço em cada ponto, em mm.
+    pub larguras: Vec<f64>,
+    pub fechado: bool,
+}
+
+type Pixel = [i32; 2];
+type Caminho = Vec<Pixel>;
+
+impl Traco {
+    pub fn comprimento(&self) -> f64 {
+        self.pontos.windows(2).map(|w| norma(menos(w[1], w[0]))).sum()
+    }
+
+    pub fn largura(&self) -> f64 {
+        mediana(&self.larguras)
+    }
+
+    pub fn inverter(&mut self) {
+        self.pontos.reverse();
+        self.larguras.reverse();
+    }
+
+    /// Direção para fora na ponta do fim (ou do início), medida nos últimos `n` pontos.
+    pub fn direcao(&self, fim: bool, n: usize) -> Ponto {
+        let ultimo = self.pontos.len() - 1;
+        let (a, b) = if fim { (ultimo.saturating_sub(n), ultimo) } else { (n.min(ultimo), 0) };
+        unitario(menos(self.pontos[b], self.pontos[a]))
+    }
+
+    fn parte(&self, a: usize, b: usize) -> Self {
+        Traco { pontos: self.pontos[a..b].to_vec(), larguras: self.larguras[a..b].to_vec(), fechado: false }
+    }
+
+    /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte.
+    pub fn por_largura(&self, limites: &[f64], mm: f64) -> Vec<(usize, Traco)> {
+        let n = self.pontos.len();
+        let meia = ((0.25 * mm) as usize).max(1);
+        let mut classe: Vec<usize> = (0..n).map(|i| {
+            let w = mediana(&self.larguras[i.saturating_sub(meia)..(i + meia + 1).min(n)]);
+            limites.iter().filter(|&&l| w >= l).count()
+        }).collect();
+        loop {
+            let t = trocos(&classe);
+            let Some(&(a, b)) = t.iter().filter(|(a, b)| b - a < n && ((b - a) as f64) < 0.9 * mm).min_by_key(|(a, b)| b - a) else { break };
+            // Os pontos em cima de uma linha média não a interrompem: fica com a classe da parte maior ao lado.
+            let k = t.iter().position(|&x| x == (a, b)).unwrap();
+            let antes = k.checked_sub(1).map(|k| t[k]);
+            let depois = t.get(k + 1).copied();
+            let dona = match (antes, depois) {
+                (Some(p), Some(q)) => if p.1 - p.0 >= q.1 - q.0 { p } else { q },
+                (p, q) => p.or(q).unwrap(),
+            };
+            let nova = classe[dona.0];
+            classe[a..b].fill(nova);
+        }
+        let t = trocos(&classe);
+        if t.len() == 1 {
+            return vec![(classe[0], self.clone())];
+        }
+        t.into_iter().map(|(a, b)| (classe[a], self.parte(a.saturating_sub(1), b))).collect()
+    }
+}
+
+fn trocos(classe: &[usize]) -> Vec<(usize, usize)> {
+    let mut saida = Vec::new();
+    let mut a = 0;
+    for b in 1..=classe.len() {
+        if b == classe.len() || classe[b] != classe[a] {
+            saida.push((a, b));
+            a = b;
+        }
+    }
+    saida
+}
+
+pub fn mediana(v: &[f64]) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Os traços de uma máscara. `cobertura`: que parte de cada píxel está pintada.
+pub fn tracar(mascara: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Vec<Traco> {
+    let raio = mascara.distancia();
+    let raio_em = |p: Pixel| raio.em(p[0], p[1]).unwrap_or(0.0) as f64;
+    let caminhos = juntar(podar(mascara.esqueleto().caminhos(), &raio_em), &raio_em, (0.4 * mm) as usize);
+    caminhos.into_par_iter().filter(|c| c.len() >= 2).map(|c| {
+        let fechado = c.len() > 8 && (0..2).all(|e| (c[0][e] - c[c.len() - 1][e]).abs() <= 1);
+        let mut pontos: Vec<Ponto> = c.iter().map(|p| p.map(f64::from)).collect();
+        if !fechado {
+            // O esqueleto encolhe nas pontas; repõe-se o comprimento até ao fim do traço.
+            let n = ((0.35 * mm) as usize).min(pontos.len() - 1);
+            for fim in [false, true] {
+                let (p, q, r) = if fim {
+                    (pontos[pontos.len() - 1], pontos[pontos.len() - 1 - n], raio_em(c[c.len() - 1]))
+                } else {
+                    (pontos[0], pontos[n], raio_em(c[0]))
+                };
+                let u = unitario(menos(p, q));
+                let novos = (1..=(r - 0.5).max(0.0).round() as usize).map(|k| soma(p, vezes(u, k as f64)));
+                if fim {
+                    pontos.extend(novos);
+                } else {
+                    let mut antes: Vec<Ponto> = novos.collect();
+                    antes.reverse();
+                    antes.extend(pontos);
+                    pontos = antes;
+                }
+            }
+        }
+        centrar(pontos, fechado, cobertura, mm)
+    }).collect()
+}
+
+/// Leva cada ponto para o meio do traço e mede a largura deste, com os meios-tons.
+fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) -> Traco {
+    const PASSO: f64 = 0.5;
+    let n = pontos.len();
+    let w = ((0.17 * mm) as usize).max(3);
+    let alcance = (0.5 * mm / PASSO) as i32;
+    let em = |i: i64| if fechado { pontos[i.rem_euclid(n as i64) as usize] } else { pontos[i.clamp(0, n as i64 - 1) as usize] };
+    let (mut desvios, mut larguras, mut normais) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    for (i, &p) in pontos.iter().enumerate() {
+        let u = unitario(menos(em(i as i64 + w as i64), em(i as i64 - w as i64)));
+        let v = [-u[1], u[0]];
+        let valor = |k: i32| cobertura.valor(soma(p, vezes(v, k as f64 * PASSO))) as f64;
+        let (mut total, mut momento) = (valor(0), 0.0);
+        for lado in [1, -1] {
+            let mut anterior = valor(0);
+            for k in 1..=alcance {
+                let c = valor(lado * k);
+                if c < 0.12 || c > anterior + 0.08 && anterior < 0.55 {
+                    break; // acabou, ou começa outro traço
+                }
+                total += c;
+                momento += c * (lado * k) as f64 * PASSO;
+                anterior = c;
+            }
+        }
+        desvios.push((momento / total.max(1e-6)).clamp(-0.12 * mm, 0.12 * mm));
+        larguras.push(total * PASSO / mm);
+        normais.push(v);
+    }
+    // Alisa os desvios: num cruzamento, o traço que atravessa puxa a linha para o lado dele.
+    let alisados: Vec<Ponto> = (0..n).map(|i| {
+        let vizinhos = &desvios[i.saturating_sub(w / 2)..(i + w / 2 + 1).min(n)];
+        soma(pontos[i], vezes(normais[i], mediana(vizinhos)))
+    }).collect();
+    Traco { pontos: alisados, larguras, fechado }
+}
+
+fn graus(caminhos: &[Caminho]) -> HashMap<Pixel, usize> {
+    let mut g = HashMap::new();
+    for c in caminhos {
+        for p in [c[0], c[c.len() - 1]] {
+            *g.entry(p).or_default() += 1;
+        }
+    }
+    g
+}
+
+/// Retira os ramos curtos que o esqueleto cria nos cantos dos traços.
+fn podar(caminhos: Vec<Caminho>, raio: &impl Fn(Pixel) -> f64) -> Vec<Caminho> {
+    let grau = graus(&caminhos);
+    caminhos.into_iter().filter(|c| {
+        let (a, b) = (grau[&c[0]], grau[&c[c.len() - 1]]);
+        let cruzamento = if a == 1 { c[c.len() - 1] } else { c[0] };
+        (a == 1) == (b == 1) || c.len() as f64 > 1.6 * raio(cruzamento) + 1.0
+    }).collect()
+}
+
+/// Une, em cada cruzamento, os pares de caminhos que melhor se continuam.
+fn juntar(caminhos: Vec<Caminho>, raio: &impl Fn(Pixel) -> f64, alcance: usize) -> Vec<Caminho> {
+    const VIRAGEM: f64 = 50.0;
+    // Um cruzamento largo dá vários nós ligados por troços mínimos: contam como um só.
+    let grau = graus(&caminhos);
+    let mut grupo: HashMap<Pixel, Pixel> = HashMap::new();
+    fn no(grupo: &HashMap<Pixel, Pixel>, mut p: Pixel) -> Pixel {
+        while let Some(&q) = grupo.get(&p) {
+            p = q;
+        }
+        p
+    }
+    let mut ficam = Vec::new();
+    for c in caminhos {
+        let (a, b) = (c[0], c[c.len() - 1]);
+        if grau[&a] > 1 && grau[&b] > 1 && c.len() as f64 <= 2.0 * raio(a) + 1.0 && a != b {
+            let (a, b) = (no(&grupo, a), no(&grupo, b));
+            if a != b {
+                grupo.insert(a, b);
+            }
+        } else {
+            ficam.push(c);
+        }
+    }
+    let caminhos = ficam;
+    let direcao = |(i, inicio): (usize, bool)| {
+        let c = &caminhos[i];
+        let n = alcance.min(c.len() - 1);
+        let (p, q) = if inicio { (c[0], c[n]) } else { (c[c.len() - 1], c[c.len() - 1 - n]) };
+        unitario([(q[0] - p[0]) as f64, (q[1] - p[1]) as f64])
+    };
+    let mut pontas: HashMap<Pixel, Vec<(usize, bool)>> = HashMap::new();
+    for (i, c) in caminhos.iter().enumerate() {
+        for inicio in [true, false] {
+            pontas.entry(no(&grupo, if inicio { c[0] } else { c[c.len() - 1] })).or_default().push((i, inicio));
+        }
+    }
+    let mut par: HashMap<(usize, bool), (usize, bool)> = HashMap::new();
+    for lista in pontas.values() {
+        let mut candidatos = Vec::new();
+        for (m, &x) in lista.iter().enumerate() {
+            for &y in &lista[m + 1..] {
+                let desvio = 180.0 - escalar(direcao(x), direcao(y)).clamp(-1.0, 1.0).acos().to_degrees();
+                // Só dois caminhos no nó: é um canto do mesmo traço.
+                if x.0 != y.0 && (lista.len() == 2 || desvio <= VIRAGEM) {
+                    candidatos.push((desvio, x, y));
+                }
+            }
+        }
+        candidatos.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        for (_, x, y) in candidatos {
+            if !par.contains_key(&x) && !par.contains_key(&y) {
+                par.insert(x, y);
+                par.insert(y, x);
+            }
+        }
+    }
+    let todas = (0..caminhos.len()).flat_map(|i| [(i, true), (i, false)]);
+    let livres: Vec<_> = todas.clone().filter(|p| !par.contains_key(p)).collect();
+    let mut usados = HashSet::new();
+    let mut saida = Vec::new();
+    for (mut i, mut inicio) in livres.into_iter().chain(todas) {
+        let mut total: Caminho = Vec::new();
+        while usados.insert(i) {
+            let mut c = caminhos[i].clone();
+            if !inicio {
+                c.reverse();
+            }
+            total.extend(&c[usize::from(!total.is_empty() && total[total.len() - 1] == c[0])..]);
+            let Some(&(j, comeca)) = par.get(&(i, !inicio)) else { break };
+            (i, inicio) = (j, comeca);
+        }
+        if total.len() > 1 {
+            saida.push(total);
+        }
+    }
+    saida
+}
+
+/// Une traços interrompidos por outros que lhes passam por cima, ou por uma falha de um ou dois píxeis.
+///
+/// `tapado`: onde o traço, se lá passar, não se vê.
+pub fn continuar(tracos: Vec<Traco>, tapado: &Mascara, mm: f64, a_vista: f64, por_baixo: f64) -> Vec<Traco> {
+    const VIRAGEM: f64 = 30.0;
+    let passo = (0.45 * mm) as usize;
+    let pontas: Vec<(usize, bool, Ponto, Ponto)> = tracos.iter().enumerate()
+        .filter(|(_, t)| !t.fechado && t.pontos.len() >= 4)
+        .flat_map(|(i, t)| [false, true].map(|fim| (i, fim, if fim { t.pontos[t.pontos.len() - 1] } else { t.pontos[0] }, t.direcao(fim, passo))))
+        .collect();
+    let lado = por_baixo * mm;
+    let mut grelha: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let celula = |p: Ponto| ((p[0] / lado).floor() as i32, (p[1] / lado).floor() as i32);
+    for (k, p) in pontas.iter().enumerate() {
+        grelha.entry(celula(p.2)).or_default().push(k);
+    }
+    let mut candidatos = Vec::new();
+    for (a, &(i, fi, p, u)) in pontas.iter().enumerate() {
+        let (cx, cy) = celula(p);
+        for b in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (cx + dx, cy + dy))).filter_map(|c| grelha.get(&c)).flatten().copied() {
+            let (j, fj, q, v) = pontas[b];
+            let d = menos(q, p);
+            let n = norma(d);
+            if b <= a || n > lado || i == j && (fi == fj || tracos[i].comprimento() < 3.0 * n.max(0.5 * mm)) {
+                continue;
+            }
+            let angulo = |x: Ponto, y: Ponto| escalar(x, y).clamp(-1.0, 1.0).acos().to_degrees();
+            let desvio = if n < 0.12 * mm { angulo(u, vezes(v, -1.0)) } else { angulo(u, unitario(d)).max(angulo(vezes(v, -1.0), unitario(d))) };
+            if desvio > VIRAGEM {
+                continue;
+            }
+            let margem = (0.1 * mm / n.max(1e-6)).min(0.4);
+            let vistos = (0..9).filter(|k| {
+                let t = margem + (1.0 - 2.0 * margem) * *k as f64 / 8.0;
+                !tapado.perto(soma(p, vezes(d, t)))
+            }).count();
+            if n > a_vista * mm && vistos > 2 {
+                continue;
+            }
+            candidatos.push((n + desvio * mm / 100.0, a, b));
+        }
+    }
+    candidatos.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut par: HashMap<usize, usize> = HashMap::new();
+    for (_, a, b) in candidatos {
+        if !par.contains_key(&a) && !par.contains_key(&b) {
+            par.insert(a, b);
+            par.insert(b, a);
+        }
+    }
+    let ponta: HashMap<(usize, bool), usize> = pontas.iter().enumerate().map(|(k, p)| ((p.0, p.1), k)).collect();
+    let ligada = |i: usize, fim: bool| par.get(ponta.get(&(i, fim))?).map(|&k| (pontas[k].0, pontas[k].1));
+    let mut usados = HashSet::new();
+    let mut saida = Vec::new();
+    // Primeiro a partir das pontas livres; o que sobra são voltas fechadas.
+    let inicios = (0..tracos.len()).flat_map(|i| [(i, false), (i, true)]);
+    for (i, fim) in inicios.clone().filter(|&(i, fim)| ligada(i, fim).is_none()).chain(inicios) {
+        let (mut i, mut comeca_no_fim) = (i, fim);
+        let primeiro = i;
+        let mut junto: Option<Traco> = None;
+        while usados.insert(i) {
+            let mut t = tracos[i].clone();
+            if comeca_no_fim {
+                t.inverter();
+            }
+            match &mut junto {
+                None => junto = Some(t),
+                Some(j) => ligar(j, t),
+            }
+            let Some((k, no_fim)) = ligada(i, !comeca_no_fim) else { break };
+            if k == primeiro {
+                let j = junto.as_mut().unwrap();
+                let primeiro_ponto = Traco { pontos: vec![j.pontos[0]], larguras: vec![j.larguras[0]], fechado: false };
+                ligar(j, primeiro_ponto);
+                j.fechado = true;
+            }
+            (i, comeca_no_fim) = (k, no_fim);
+        }
+        saida.extend(junto);
+    }
+    saida
+}
+
+/// Acrescenta um traço a outro, com pontos no intervalo entre os dois.
+fn ligar(a: &mut Traco, b: Traco) {
+    let (p, q) = (a.pontos[a.pontos.len() - 1], b.pontos[0]);
+    let n = norma(menos(q, p)).round() as usize;
+    let largura = a.larguras[a.larguras.len() - 1].min(b.larguras[0]);
+    for k in 1..n {
+        a.pontos.push(soma(p, vezes(menos(q, p), k as f64 / n as f64)));
+        a.larguras.push(largura);
+    }
+    a.pontos.extend(b.pontos);
+    a.larguras.extend(b.larguras);
+}

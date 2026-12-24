@@ -214,7 +214,7 @@ pub fn vetorizar(pontos: &[Ponto], fechado: bool, a: &Ajuste) -> Anel {
             (Some((c, u)), None) | (None, Some((c, u))) => Some(soma(c, vezes(u, escalar(menos(lugares[k], c), u)))),
             _ => None,
         };
-        if let Some(x) = x.filter(|x| cortes[k].2 && norma(menos(*x, lugares[k])) < 0.4 * a.braco || !cortes[k].2 && norma(menos(*x, lugares[k])) < 2.0) {
+        if let Some(x) = x.filter(|x| cortes[k].2 && norma(menos(*x, lugares[k])) < 0.4 * a.braco || !cortes[k].2 && norma(menos(*x, lugares[k])) < a.braco) {
             if cortes[k].2 || !fechado {
                 lugares[k] = x;
             }

@@ -1,0 +1,161 @@
+//! Símbolos que o conjunto do Mapper não tem ou que têm outras medidas nos mapas de sprint.
+
+use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Resultado};
+use xmltree::Element;
+
+/// Bordo tracejado dos caminhos não pavimentados (505), quando o caminho não é uma linha só.
+pub const BORDO_DE_CAMINHO: &str = "505.9";
+/// Vegetação impenetrável da edição 2019-2, que falta no conjunto de símbolos do Mapper.
+pub const IMPENETRAVEL: &str = "411";
+/// Talude em que os riscos foram omitidos, como a norma permite.
+pub const TALUDE_SEM_RISCOS: &str = "104.9";
+/// Muralha com 0,70 mm.
+pub const MURALHA: &str = "515.9";
+/// Muro transponível sem os pontos, e os pontos soltos dele.
+pub const MURO_LISO: &str = "513.7";
+pub const PONTO_DE_MURO: &str = "513.8";
+/// Triângulo da entrada de uma ponte ou de um túnel (512.1 na edição 2019-2).
+pub const TRIANGULO: &str = "512.9";
+pub const PILAR_ALONGADO: &str = "522.2";
+/// Ponto preto redondo, mais pequeno do que a pedra (204).
+pub const PONTO_REDONDO: &str = "204.9";
+/// Pavimento com uma trama de pontos cinzentos.
+pub const PONTOS_CINZENTOS: &str = "501.30";
+
+fn por(e: &mut Element, atributo: &str, valor: impl ToString) {
+    e.attributes.insert(atributo.into(), valor.to_string());
+}
+
+fn em_todos(e: &mut Element, nome: &str, fazer: impl Fn(&mut Element)) {
+    com_filhos_mut(e, nome, &mut |f| fazer(f));
+}
+
+/// Código da escada com esta largura entre os eixos dos bordos, arredondada a 0,05 mm.
+pub fn codigo_da_escada(largura_mm: f64) -> String {
+    format!("532.{:03}", 5 * (largura_mm * 20.0).round() as u32)
+}
+
+/// Código da faixa de riscas brancas com esta inclinação (y para baixo), arredondada a 5 graus.
+pub fn codigo_da_passagem(graus: f64) -> String {
+    format!("512.8{:02}", ((graus / 5.0).round() as i32).rem_euclid(36))
+}
+
+/// Acrescenta ao ficheiro os símbolos de que o acerto e a conferência precisam e que ele não tenha.
+pub fn completar(f: &mut Ficheiro) -> Resultado<()> {
+    // Cor medida em duas exportações do OCAD: (0, 115, 74) e (0, 128, 83).
+    let verde = f.acrescentar_cor("Brown 100%", "Dark green", [1.0, 0.0, 0.2, 0.52])?;
+    f.acrescentar_simbolo("410", IMPENETRAVEL, "Vegetation: impassable (ISSprOM 2019-2)", |s| {
+        em_todos(s, "area_symbol", |a| por(a, "inner_color", verde));
+    })?;
+    f.acrescentar_simbolo("104", TALUDE_SEM_RISCOS, "Earth bank, tags omitted", |s| {
+        em_todos(s, "line_symbol", |l| l.children.retain(|c| c.as_element().is_none_or(|c| c.name != "mid_symbol")));
+    })?;
+    f.acrescentar_simbolo("501.1", BORDO_DE_CAMINHO, "Unpaved footpath or track, edge", |s| {
+        em_todos(s, "line_symbol", |l| por(l, "line_width", 140));
+    })
+}
+
+/// Prepara um conjunto de símbolos acabado de abrir: medidas usadas pelo OCAD e símbolos auxiliares.
+pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
+    completar(f)?;
+    let cor = |f: &Ficheiro, nome: &str| f.conjunto.nomes_das_cores.iter().find(|(_, n)| *n == nome).map(|(p, _)| *p)
+        .ok_or_else(|| format!("Cor inexistente no modelo: {nome}"));
+    let (cinzento, preto, branco, branco_verde) =
+        (cor(f, "Black 50%")?, cor(f, "Black 100%")?, cor(f, "White for railway")?, cor(f, "White over green")?);
+    f.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
+        match s.attributes.get("code").map(String::as_str) {
+            Some("521.3") => em_todos(s, "area_symbol", |a| por(a, "inner_color", cinzento)), // o modelo tem 60 %
+            // Raio interior e espessura dos anéis e largura das sebes, medidos em exportações do OCAD.
+            Some("530") => em_todos(s, "point_symbol", |p| {
+                por(p, "inner_radius", 280);
+                por(p, "outer_width", 220);
+            }),
+            Some(codigo @ ("417" | "418")) => {
+                // O branco das árvores tapa o pavimento e as áreas, e não só o verde.
+                let branquear = |p: &mut Element| if p.attributes.get("inner_color").is_some_and(|c| *c == branco_verde.to_string()) {
+                    por(p, "inner_color", branco);
+                };
+                let grande = codigo == "417";
+                em_todos(s, "point_symbol", |p| {
+                    branquear(p);
+                    if grande {
+                        por(p, "inner_radius", 350);
+                        por(p, "outer_width", 250);
+                        em_todos(p, "point_symbol", |p| {
+                            branquear(p);
+                            por(p, "inner_radius", 700);
+                        });
+                    }
+                });
+            }
+            Some("410.1" | "408.3") => em_todos(s, "line_symbol", |l| por(l, "line_width", 260)),
+            // Riscas da zona proibida: 0,20 mm a cada 1,25 mm.
+            Some("709") => em_todos(s, "pattern", |p| {
+                por(p, "line_spacing", 1250);
+                por(p, "line_width", 200);
+            }),
+            _ => {}
+        }
+    }));
+    f.acrescentar_simbolo("515", MURALHA, "Impassable wall, thick (0.70 mm)", |s| em_todos(s, "line_symbol", |l| por(l, "line_width", 700)))?;
+    f.acrescentar_simbolo("204", PONTO_REDONDO, "Small round object, meaning to be confirmed", |s| {
+        em_todos(s, "point_symbol", |p| por(p, "inner_radius", 240));
+    })?;
+    f.acrescentar_simbolo("501.3", PONTOS_CINZENTOS, "Paved area with gray dots", |s| em_todos(s, "point_symbol", |p| por(p, "inner_color", cinzento)))?;
+    f.acrescentar_simbolo("521.3", TRIANGULO, "Bridge or tunnel entrance (ISSprOM 2019-2: 512.1)", |s| {
+        em_todos(s, "area_symbol", |a| por(a, "inner_color", preto));
+    })?;
+    f.acrescentar_simbolo("515", PILAR_ALONGADO, "Pillar, elongated", |_| {})?;
+    f.acrescentar_simbolo("513.1", MURO_LISO, "Passable wall, without dots", |s| {
+        em_todos(s, "line_symbol", |l| l.children.retain(|c| c.as_element().is_none_or(|c| c.name != "mid_symbol")));
+    })?;
+    f.acrescentar_simbolo("513.1", PONTO_DE_MURO, "Passable wall, dot", |s| {
+        let mut ponto = None;
+        com_filhos_mut(s, "mid_symbol", &mut |m| com_filhos_mut(m, "point_symbol", &mut |p| ponto = Some(p.clone())));
+        if let Some(mut ponto) = ponto {
+            por(s, "type", 1);
+            por(&mut ponto, "rotatable", true);
+            if let Some(n) = s.children.iter_mut().find(|c| c.as_element().is_some_and(|c| c.name == "line_symbol")) {
+                *n = xmltree::XMLNode::Element(ponto);
+            }
+        }
+    })?;
+    for largura in (300..=1400).step_by(50) {
+        let codigo = codigo_da_escada(largura as f64 / 1000.0);
+        f.acrescentar_simbolo("532.7", &codigo, &format!("Stairway, {:.2} mm wide", largura as f64 / 1000.0), |s| {
+            em_todos(s, "line_symbol", |l| {
+                if l.children.iter().all(|c| c.as_element().is_none_or(|c| c.name != "borders")) {
+                    return; // o traço do próprio degrau
+                }
+                por(l, "color", -1);
+                por(l, "line_width", largura - 100);
+                por(l, "minimum_mid_symbol_count", 0);
+                em_todos(l, "border", |b| {
+                    por(b, "width", 100);
+                    por(b, "shift", 0);
+                });
+                com_filhos_mut(l, "mid_symbol", &mut |m| com_filhos_mut(m, "coords", &mut |c| {
+                    c.children = vec![xmltree::XMLNode::Text(format!("0 {};0 {};", largura / 2, -largura / 2))];
+                }));
+            });
+        })?;
+    }
+    for k in 0..36i32 {
+        let graus = (-5 * k).rem_euclid(180);
+        f.acrescentar_simbolo("709", &codigo_da_passagem(5.0 * k as f64), &format!("Two-level passage, white stripes at {graus} degrees"), |s| {
+            em_todos(s, "area_symbol", |a| {
+                por(a, "min_area", 0);
+                por(a, "patterns", 1);
+                let mut primeira = true;
+                a.children.retain(|c| c.as_element().is_none_or(|c| c.name != "pattern" || std::mem::take(&mut primeira)));
+            });
+            em_todos(s, "pattern", |p| {
+                por(p, "angle", format!("{:.6}", (graus as f64).to_radians()));
+                por(p, "line_spacing", 710);
+                por(p, "line_width", 360);
+                por(p, "color", branco);
+            });
+        })?;
+    }
+    Ok(())
+}
