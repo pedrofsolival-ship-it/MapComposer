@@ -71,10 +71,6 @@ fn direcoes(a: &No, b: &No) -> [Ponto; 2] {
     [seguro(menos(c, a.p)), seguro(menos(b.p, d))]
 }
 
-fn viragem(u: Ponto, v: Ponto) -> f64 {
-    (u[0] * v[1] - u[1] * v[0]).atan2(escalar(u, v)).to_degrees()
-}
-
 /// Comprimento de cada lado e soma das viragens que se desfazem umas às outras, em graus.
 ///
 /// Um ressalto de fachada também vira para um lado e para o outro, mas em ângulo reto: não conta.
@@ -317,6 +313,36 @@ fn desatada(c: &Comparador, mut peca: Peca, k: usize, mut nos: Vec<No>) -> (Vec<
     if area || volta_ao_inicio(&peca.aneis[k]) {
         return (nos, peca, contados);
     }
+    // Os redemoinhos: a linha dá uma volta curta e regressa ao mesmo sítio. Troca-se cada um por um lado direito.
+    loop {
+        let (mut p, mut lado) = (Vec::new(), Vec::new());
+        for (i, w) in nos.windows(2).enumerate() {
+            let pontos = achatar(&fechar(&[w[0], No { curva: None, ..w[1] }]));
+            lado.extend(std::iter::repeat_n(i, pontos.len() - 1));
+            p.extend_from_slice(&pontos[..pontos.len() - 1]);
+        }
+        p.push(nos[nos.len() - 1].p);
+        lado.push(nos.len() - 1);
+        let ficam = sem_lacos(&p, mapa.mm);
+        let desfeita = ficam.windows(2).filter(|w| w[1] > w[0] + 1).find_map(|w| {
+            let meio = No { p: p[w[0]], marca: 0, curva: None };
+            // Os nós até ao laço, o sítio dele se não for um nó, e os nós a partir do fim dele.
+            let mut antes = nos[..=lado[w[0]]].to_vec();
+            if let Some(n) = antes.last_mut().filter(|n| norma(menos(n.p, meio.p)) > 1e-6) {
+                n.curva = None;
+                antes.push(meio);
+            } else if let Some(n) = antes.last_mut() {
+                n.curva = None;
+            }
+            let depois = lado[w[1]] + usize::from(norma(menos(nos[lado[w[1]]].p, p[w[1]])) > 1e-6);
+            let novos = [&antes[..], &nos[depois..]].concat();
+            let (custo, nova) = (novos.len() > 1 && novos.len() < nos.len()).then(|| trocar(&peca, &novos))?;
+            (custo - c.custo(&peca).0 <= aceita).then_some((novos, nova))
+        });
+        let Some((novos, nova)) = desfeita else { break };
+        contados += nos.len() - novos.len();
+        (nos, peca) = (novos, nova);
+    }
     for do_fim in [false, true] {
         let virada = |nos: &[No]| if do_fim { invertida(nos) } else { nos.to_vec() };
         let atual = c.custo(&peca).0;
@@ -551,6 +577,12 @@ mod testes {
         let b = No { p: [4.0, 0.0], marca: 0, curva: None };
         assert!(com_no(&no([-4.0, 1.0], [2.0, 5.0]), &b, 19.5));
         assert!(!com_no(&no([1.5, 0.5], [3.0, 0.5]), &b, 19.5));
+    }
+
+    #[test]
+    fn um_redemoinho_a_meio_da_linha_desaparece() {
+        let com_laco = [[5.0, 30.5], [50.0, 30.5], [52.0, 33.5], [53.0, 34.0], [52.5, 33.0], [50.5, 30.3], [115.0, 30.5]];
+        assert_eq!(vertices_depois(&com_laco, |_| 30), 2);
     }
 
     #[test]

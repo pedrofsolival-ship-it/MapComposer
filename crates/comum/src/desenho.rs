@@ -363,6 +363,13 @@ impl Desenhador {
         }
     }
 
+    /// Um só dos símbolos repetidos ao longo de uma linha, num ponto dela em que a direção é u.
+    pub(crate) fn meio_em(&self, meio: &Meio, p: Ponto, u: Ponto) -> Vec<Forma> {
+        let mut saida = Vec::new();
+        self.ponto(&meio.ponto, p, u[1].atan2(u[0]), &mut saida);
+        saida
+    }
+
     /// Distâncias, desde o início da linha, a que ficam os símbolos repetidos.
     fn lugares(&self, meio: &Meio, total: f64, divisoes: &[f64]) -> Vec<f64> {
         let (fim, passo) = (meio.fim * self.k, meio.passo * self.k);
@@ -501,13 +508,25 @@ pub fn posicoes(comprimento: f64, pontas: [f64; 2], passo: f64, sempre: bool) ->
     (0..=n as usize).map(|i| (pontas[0] + i as f64 * passo) * escala).collect()
 }
 
-struct Caminho<'a> {
+/// O mesmo que `posicoes`, sem guardar a lista e sem obrigar a haver um.
+pub(crate) fn lugares_entre(comprimento: f64, pontas: [f64; 2], passo: f64) -> impl Iterator<Item = f64> {
+    let fora = pontas[0] + pontas[1];
+    let cabem = (comprimento - fora).max(0.0) / passo;
+    // Entre dois números igualmente bons, o maior.
+    let n = (cabem + 0.5).floor();
+    let quantos = if cabem > 0.0 || comprimento > fora - passo / 2.0 { n + 1.0 } else { 0.0 };
+    let escala = comprimento / (n * passo + fora);
+    (0..quantos as usize).map(move |i| (pontas[0] + i as f64 * passo) * escala)
+}
+
+/// Uma linha sem curvas, percorrida pela distância ao início.
+pub(crate) struct Caminho<'a> {
     pontos: &'a [Ponto],
     s: Vec<f64>,
 }
 
 impl<'a> Caminho<'a> {
-    fn novo(pontos: &'a [Ponto]) -> Self {
+    pub fn novo(pontos: &'a [Ponto]) -> Self {
         let mut s = vec![0.0];
         for w in pontos.windows(2) {
             s.push(s[s.len() - 1] + norma(menos(w[1], w[0])));
@@ -515,16 +534,22 @@ impl<'a> Caminho<'a> {
         Caminho { pontos, s }
     }
 
-    fn total(&self) -> f64 {
+    pub fn total(&self) -> f64 {
         self.s[self.s.len() - 1]
     }
 
     /// Ponto e direção à distância d do início.
-    fn em(&self, d: f64) -> (Ponto, Ponto) {
+    pub fn em(&self, d: f64) -> (Ponto, Ponto) {
         let i = self.s.partition_point(|&s| s <= d).clamp(1, self.pontos.len() - 1) - 1;
         let v = menos(self.pontos[i + 1], self.pontos[i]);
         let u = unitario(v);
         (soma(self.pontos[i], vezes(u, d - self.s[i])), u)
+    }
+
+    /// Em que lado fica o ponto à distância d do início, e em que parte dele.
+    pub fn fracao(&self, d: f64) -> f64 {
+        let i = self.s.partition_point(|&s| s <= d).clamp(1, self.s.len() - 1) - 1;
+        i as f64 + (d - self.s[i]) / (self.s[i + 1] - self.s[i]).max(1e-9)
     }
 
     fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool) -> Vec<Vec<Ponto>> {
@@ -571,6 +596,18 @@ mod testes {
         let mut t = Tela::vazia(janela(60), FINO);
         f.iter().for_each(|f| t.pintar(f));
         t.v.iter().filter(|&&v| v != VAZIO).count() as f64 / (FINO * FINO) as f64
+    }
+
+    #[test]
+    fn os_lugares_entre_pontos_de_traco_sao_os_do_ocad() {
+        for pontas in [[5.0, 5.0], [2.4, 5.0], [2.4, 2.4]] {
+            for comprimento in [0.1, 3.0, 5.1, 9.0, 14.9, 15.0, 15.1, 40.0, 127.3] {
+                let certos = posicoes(comprimento, pontas, 10.0, false);
+                let feitos: Vec<f64> = lugares_entre(comprimento, pontas, 10.0).collect();
+                assert_eq!(feitos.len(), certos.len(), "{comprimento} {pontas:?}");
+                assert!(feitos.iter().zip(&certos).all(|(a, b)| (a - b).abs() < 1e-9), "{feitos:?} {certos:?}");
+            }
+        }
     }
 
     #[test]

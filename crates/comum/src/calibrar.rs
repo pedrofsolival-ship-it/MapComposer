@@ -10,8 +10,8 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use xmltree::Element;
 
-use crate::conferir::Comparador;
-use crate::mapa::{Mapa, Peca};
+use crate::conferir::{Comparador, GANHO};
+use crate::mapa::{Mapa, Peca, Vista};
 use crate::omap::{com_filhos_mut, Ficheiro};
 use crate::simbolos::{simbolo_isolado, simbolos_do_mapa, Simbolo};
 
@@ -36,7 +36,8 @@ fn valor(e: &Element, atributo: &str) -> i32 {
     e.attributes.get(atributo).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro.
+/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro. Ficam de fora as dos riscos e pontos ao longo de
+/// uma linha: enquanto ela não começa e acaba onde deve, eles estão ao lado do sítio, e quanto mais finos, menos erro.
 fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
     let mut juntar = |nomes: &[&'static str]| {
         saida.extend(nomes.iter().filter(|n| valor(e, n) > 0).map(|&n| (caminho.clone(), n)));
@@ -49,14 +50,11 @@ fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
             if e.attributes.get("dashed").is_some_and(|d| d == "true") {
                 juntar(&["dash_length", "break_length"]);
             }
-            if e.get_child("mid_symbol").is_some() {
-                juntar(&["segment_length", "end_length"]);
-            }
         }
         _ => {}
     }
     for (i, f) in e.children.iter().enumerate() {
-        if let Some(f) = f.as_element().filter(|f| f.name != "description" && f.name != "object") {
+        if let Some(f) = f.as_element().filter(|f| !["description", "object", "mid_symbol"].contains(&f.name.as_str())) {
             caminho.push(i);
             medidas(f, caminho, saida);
             caminho.pop();
@@ -79,6 +77,56 @@ fn plausivel(antes: i32, depois: i32) -> bool {
 }
 
 impl Mapa {
+    /// Escolhe, para cada símbolo que se pode desenhar de duas formas, a que condiz com a imagem. `outra`: troca a forma
+    /// do símbolo pela outra, se ele tiver duas. Devolve os que mudaram, com os píxeis errados a menos na amostra.
+    pub fn escolher_formas(&mut self, ficheiro: &mut Ficheiro, outra: impl Fn(&mut Element) -> bool) -> Vec<(String, f64)> {
+        let mut trocados: Vec<(Element, f64)> = Vec::new();
+        for s in simbolos_do_mapa(ficheiro.raiz()) {
+            let mut novo = s.clone();
+            let Some(codigo) = s.attributes.get("code").filter(|_| outra(&mut novo)) else { continue };
+            let usos: Vec<usize> = (0..self.pecas.len())
+                .filter(|&i| self.pecas[i].as_ref().is_some_and(|p| *p.codigo == **codigo && self.janela(p.caixa).is_some() && p.caixa.tamanho() < 4e6)).collect();
+            let amostra: Vec<usize> = usos.iter().step_by(usos.len().div_ceil(AMOSTRA).max(1)).copied().collect();
+            let custo = |s: &Element| -> f64 {
+                let simbolo = Arc::new(simbolo_isolado(s));
+                amostra.par_iter().map(|&i| self.custo_com_a_forma(i, &simbolo)).sum()
+            };
+            let ganho = custo(s) - custo(&novo);
+            if ganho > (0.15 * amostra.len() as f64).max(4.0) {
+                trocados.push((novo, ganho));
+            }
+        }
+        self.trocar_simbolos(ficheiro, trocados.iter().map(|t| &t.0));
+        trocados.into_iter().map(|(s, ganho)| (s.attributes["code"].clone(), ganho)).collect()
+    }
+
+    /// Custo de um objeto desenhado com outro símbolo. Se ele tiver riscos, contam no melhor lugar que puderem ter: o
+    /// que têm agora foi escolhido para a forma antiga.
+    fn custo_com_a_forma(&self, i: usize, simbolo: &Arc<Simbolo>) -> f64 {
+        let Some(peca) = self.pecas[i].as_deref() else { return 0.0 };
+        let mut vista = self.vista();
+        let desenhada = |vista: &Vista| Comparador::novo(vista, Some(i), None).custo(&peca.com_simbolo(&self.desenhador, simbolo.clone())).0;
+        let Some(liso) = simbolo.sem_riscos() else { return desenhada(&vista) };
+        vista.mudadas.insert(i, None);
+        let familia = [("", Arc::new(liso)), (&*peca.codigo, simbolo.clone())];
+        // Sem comparar com a distribuição atual: ela foi escolhida para a forma antiga e favorecia-a.
+        vista.distribuir_riscos(&peca.aneis[0], &familia, GANHO).map_or_else(|| desenhada(&vista), |(custo, _)| custo)
+    }
+
+    /// Põe no ficheiro e no mapa os símbolos dados, no lugar dos que têm o mesmo id.
+    fn trocar_simbolos<'a>(&mut self, ficheiro: &mut Ficheiro, novos: impl Iterator<Item = &'a Element>) {
+        let novos: HashMap<&String, &Element> = novos.filter_map(|s| Some((s.attributes.get("id")?, s))).collect();
+        if novos.is_empty() {
+            return;
+        }
+        ficheiro.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
+            if let Some(&novo) = s.attributes.get("id").and_then(|id| novos.get(id)) {
+                *s = novo.clone();
+            }
+        }));
+        self.trocar_conjunto(ficheiro.conjunto.clone());
+    }
+
     /// Calibra os símbolos usados no mapa, exceto os que a função indicar.
     pub fn calibrar(&mut self, ficheiro: &mut Ficheiro, fixo: impl Fn(&str) -> bool) -> Vec<Calibrada> {
         let mut usos: HashMap<Arc<str>, Vec<usize>> = HashMap::new();
@@ -94,15 +142,7 @@ impl Mapa {
             let mudancas = self.calibrar_simbolo(&mut s, &codigo, &usos[codigo.as_str()]);
             (s, mudancas)
         }).filter(|(_, m)| !m.is_empty()).collect();
-        if resultados.is_empty() {
-            return Vec::new();
-        }
-        ficheiro.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
-            if let Some((novo, _)) = resultados.iter().find(|(n, _)| n.attributes.get("id") == s.attributes.get("id")) {
-                *s = novo.clone();
-            }
-        }));
-        self.trocar_conjunto(ficheiro.conjunto.clone());
+        self.trocar_simbolos(ficheiro, resultados.iter().map(|r| &r.0));
         let mut saida: Vec<Calibrada> = resultados.into_iter().flat_map(|(_, m)| m).collect();
         saida.sort_by(|a, b| b.ganho.total_cmp(&a.ganho));
         saida

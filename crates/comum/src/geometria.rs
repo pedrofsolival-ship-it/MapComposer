@@ -100,6 +100,11 @@ pub fn achatar(anel: &[Vertice]) -> Vec<Ponto> {
     saida
 }
 
+/// Quanto se vira, em graus, para passar de uma direção para a outra.
+pub fn viragem(u: Ponto, v: Ponto) -> f64 {
+    (u[0] * v[1] - u[1] * v[0]).atan2(escalar(u, v)).to_degrees()
+}
+
 /// A linha percorrida ao contrário.
 pub fn invertida(anel: &[Vertice]) -> Anel {
     let mut saida: Anel = anel.iter().rev().map(|v| Vertice { marca: v.marca & !CURVA, ..*v }).collect();
@@ -130,6 +135,46 @@ pub fn embaracos(anel: &[Vertice], linha: bool, mm: f64) -> usize {
         linha && (0.08 * mm..0.3 * mm).contains(&norma(u).min(norma(v))) && escalar(u, v) < -0.5 * norma(u) * norma(v)
     }).count();
     curvas + voltas
+}
+
+/// Comprimento, em mm, do maior laço que não faz parte de uma linha.
+const LACO: f64 = 1.2;
+
+/// Os pontos de uma linha que ficam sem os laços: os sítios em que ela dá uma volta curta e regressa quase ao mesmo ponto.
+pub fn sem_lacos(p: &[Ponto], mm: f64) -> Vec<usize> {
+    let (mut ficam, mut k) = (Vec::new(), 0);
+    while k < p.len() {
+        ficam.push(k);
+        let (mut andado, mut segue) = (0.0, k + 1);
+        for j in k + 1..p.len() {
+            andado += norma(menos(p[j], p[j - 1]));
+            if andado > LACO * mm {
+                break;
+            }
+            if andado > 3.0 * norma(menos(p[j], p[k])) + 0.1 * mm {
+                segue = j + 1;
+            }
+        }
+        k = segue;
+    }
+    ficam
+}
+
+/// Distância de um ponto a um segmento.
+pub fn ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
+    let (d, e) = (menos(b, a), menos(p, a));
+    let t = (escalar(e, d) / escalar(d, d).max(1e-9)).clamp(0.0, 1.0);
+    norma(menos(e, vezes(d, t)))
+}
+
+/// A linha aberta com menos lados direitos que não se afasta dos pontos mais do que a tolerância.
+pub fn poligonal(p: &[Ponto], tolerancia: f64) -> Vec<Ponto> {
+    let ultimo = p.len() - 1;
+    let longe = (1..ultimo).map(|k| (ao_segmento(p[k], p[0], p[ultimo]), k)).max_by(|x, y| x.0.total_cmp(&y.0));
+    match longe.filter(|l| l.0 > tolerancia) {
+        Some((_, k)) => [&poligonal(&p[..=k], tolerancia)[..], &poligonal(&p[k..], tolerancia)[1..]].concat(),
+        None => vec![p[0], p[ultimo]],
+    }
 }
 
 /// Verdadeiro se a linha acabar onde começa.
@@ -184,6 +229,20 @@ impl Caixa {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn um_laco_no_meio_da_linha_desaparece() {
+        let p = [[0.0, 0.0], [20.0, 0.0], [22.0, 5.0], [22.5, 6.0], [22.0, 6.5], [20.0, 0.5], [40.0, 0.0], [40.0, 30.0]];
+        assert_eq!(sem_lacos(&p, 19.5), [0, 1, 6, 7]);
+        assert_eq!(sem_lacos(&p[..2], 19.5), [0, 1]);
+    }
+
+    #[test]
+    fn uma_linha_em_u_guarda_as_pontas() {
+        let u = [[0.0, 10.0], [0.0, 0.0], [20.0, 0.3], [40.0, 0.0], [40.0, 50.0], [20.0, 50.0]];
+        assert_eq!(poligonal(&u, 0.5), [u[0], u[1], u[3], u[4], u[5]]);
+        assert_eq!(poligonal(&u[..2], 0.5), u[..2]);
+    }
 
     #[test]
     fn inverter_duas_vezes_da_a_mesma_linha() {

@@ -33,7 +33,7 @@ fn por(e: &mut Element, atributo: &str, valor: impl ToString) {
     e.attributes.insert(atributo.into(), valor.to_string());
 }
 
-fn em_todos(e: &mut Element, nome: &str, fazer: impl Fn(&mut Element)) {
+fn em_todos(e: &mut Element, nome: &str, mut fazer: impl FnMut(&mut Element)) {
     com_filhos_mut(e, nome, &mut |f| fazer(f));
 }
 
@@ -117,6 +117,42 @@ pub fn completar(f: &mut Ficheiro) -> Resultado<()> {
             por(l, "half_outer_dashes", true);
         });
     })
+}
+
+/// Riscos de muros e vedações e meio ponto de um muro: como o modelo os desenha e como outros mapas os têm, em µm, medido
+/// no ficheiro de um deles. Nesses, o risco está centrado no lugar dele e o meio ponto começa na borda do muro.
+const FORMAS: [[&str; 2]; 4] = [
+    ["0 0;375 650;", "-190 0;190 650;"],
+    ["450 0;825 650;", "260 0;640 640;"],
+    ["-450 0;-75 650;", "-640 0;-260 640;"],
+    ["-300 0 1;-300 166;-166 300;0 300 1;166 300;300 166;300 0;-300 0;-300 0 18;",
+     "-300 0;-300 90 1;-300 256;-166 390;0 390 1;166 390;300 256;300 90;300 0;-300 0 18;"],
+];
+/// O mesmo para a distância da ponta de um talude ao primeiro risco.
+const PONTA_DO_TALUDE: [i32; 2] = [100, 200];
+
+/// Troca a forma de um símbolo pela outra que ele costuma ter. Devolve se ele tem duas.
+pub fn outra_forma(s: &mut Element) -> bool {
+    let mut trocada = false;
+    match s.attributes.get("code").map(String::as_str) {
+        Some("513.2" | "516" | "518") => com_filhos_mut(s, "line_symbol", &mut |l| com_filhos_mut(l, "mid_symbol", &mut |m| em_todos(m, "coords", |c| {
+            let texto = c.get_text().unwrap_or_default().trim().to_string();
+            if let Some(nova) = FORMAS.iter().find_map(|f| (0..2).find(|&k| f[k] == texto).map(|k| f[1 - k])) {
+                por(c, "count", nova.matches(';').count());
+                c.children = vec![xmltree::XMLNode::Text(nova.into())];
+                trocada = true;
+            }
+        }))),
+        Some("104" | "104.1") => em_todos(s, "line_symbol", |l| {
+            let ponta = |k: usize| PONTA_DO_TALUDE[k].to_string();
+            if let Some(k) = (0..2).find(|&k| l.attributes.get("end_length").is_some_and(|p| *p == ponta(k))) {
+                por(l, "end_length", ponta(1 - k));
+                trocada = true;
+            }
+        }),
+        _ => {}
+    }
+    trocada
 }
 
 /// Prepara um conjunto de símbolos acabado de abrir: medidas usadas pelo OCAD e símbolos auxiliares.
@@ -235,4 +271,28 @@ pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_outra_forma_da_outra_e_a_primeira() {
+        let vedacao = r#"<symbol code="518"><line_symbol><mid_symbol><symbol><point_symbol>
+            <element><object><coords count="2">450 0;825 650;</coords></object></element>
+            <element><object><coords count="2">-450 0;-75 650;</coords></object></element>
+            </point_symbol></symbol></mid_symbol></line_symbol></symbol>"#;
+        let talude = r#"<symbol code="104"><line_symbol segment_length="750" end_length="100"/></symbol>"#;
+        for texto in [vedacao, talude] {
+            let modelo = Element::parse(texto.as_bytes()).unwrap();
+            let mut s = modelo.clone();
+            assert!(outra_forma(&mut s));
+            assert_ne!(s, modelo);
+            assert!(outra_forma(&mut s));
+            assert_eq!(s, modelo);
+        }
+        let mut muro = Element::parse(r#"<symbol code="515"><line_symbol end_length="100"/></symbol>"#.as_bytes()).unwrap();
+        assert!(!outra_forma(&mut muro));
+    }
 }

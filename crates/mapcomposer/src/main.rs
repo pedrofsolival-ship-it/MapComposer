@@ -9,6 +9,7 @@ use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
+use mapcomposer_issprom::simbolos::outra_forma;
 use mapcomposer_issprom::{completar, escolher_brancos, fixo, norma};
 
 const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
@@ -118,6 +119,9 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 mapa.refinar(1, None, &fixo);
             }
             's' => {
+                for (codigo, ganho) in mapa.escolher_formas(&mut ficheiro, outra_forma) {
+                    println!("         {codigo}: a outra forma do símbolo ({ganho:.0} píxeis)");
+                }
                 for c in mapa.calibrar(&mut ficheiro, |codigo| codigo.starts_with("532.")) {
                     println!("         {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
                 }

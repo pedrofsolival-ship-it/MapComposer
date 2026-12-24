@@ -29,7 +29,7 @@ impl Vista<'_> {
         if peca.tipo != Tipo::Linha || anel.len() < 2 || volta_ao_inicio(anel) || peca.caixa.tamanho() > 1.5e6 {
             return None;
         }
-        let soltos = self.pedacos(i, &peca);
+        let soltos = self.pedacos(Some(i), &peca);
         if soltos.is_empty() && peca.simbolo.tem_meio() {
             return None;
         }
@@ -43,9 +43,7 @@ impl Vista<'_> {
         let ja = self.novas.len();
         let feito = self.melhor_divisao(i, &peca, familia, minimo, !soltos.is_empty()).filter(|partes| partes.iter().any(|p| p.simbolo.tem_meio()));
         if let Some(partes) = feito {
-            let mut partes = partes.into_iter().map(Arc::new);
-            self.mudadas.insert(i, partes.next());
-            self.novas.extend(partes);
+            self.por(i, partes);
             // O que os símbolos não desenham era outra coisa.
             for (k, p) in &antigos {
                 if Comparador::novo(self, None, None).custo(p).0 < -0.5 * minimo {
@@ -53,16 +51,7 @@ impl Vista<'_> {
                 }
             }
             let tirados = soltos.iter().filter(|k| self.peca(**k).is_none()).count();
-            for _ in 0..2 {
-                if let Some(nova) = self.peca(i).and_then(|p| self.ajustada(p, Some(i), 0.15)) {
-                    self.mudadas.insert(i, Some(Arc::new(nova)));
-                }
-                for n in ja..self.novas.len() {
-                    let esta = self.novas.remove(n);
-                    let nova = self.ajustada(&esta, None, 0.15).map_or(esta, Arc::new);
-                    self.novas.insert(n, nova);
-                }
-            }
+            self.ajustar_partes(i, ja);
             // Cada objeto a menos vale tanto como a menor descida do erro que justifica uma alteração.
             let a_menos = tirados as f64 - (self.novas.len() - ja) as f64;
             if total(self) < antes + minimo * if tirados > 0 { a_menos.max(0.5) } else { a_menos - 1.0 } {
@@ -77,14 +66,35 @@ impl Vista<'_> {
         None
     }
 
-    /// Objetos muito pequenos da cor da linha, encostados a ela.
-    fn pedacos(&self, i: usize, linha: &Peca) -> Vec<usize> {
+    /// Põe as partes de uma linha no mapa: a primeira no lugar do objeto dado e as outras como novas.
+    pub(crate) fn por(&mut self, i: usize, partes: Vec<Peca>) {
+        let mut partes = partes.into_iter().map(Arc::new);
+        self.mudadas.insert(i, partes.next());
+        self.novas.extend(partes);
+    }
+
+    /// Ajusta à imagem o objeto dado e os novos a partir de `ja`.
+    pub(crate) fn ajustar_partes(&mut self, i: usize, ja: usize) {
+        for _ in 0..2 {
+            if let Some(nova) = self.peca(i).and_then(|p| self.ajustada(p, Some(i), 0.15)) {
+                self.mudadas.insert(i, Some(Arc::new(nova)));
+            }
+            for n in ja..self.novas.len() {
+                let esta = self.novas.remove(n);
+                let nova = self.ajustada(&esta, None, 0.15).map_or(esta, Arc::new);
+                self.novas.insert(n, nova);
+            }
+        }
+    }
+
+    /// Objetos muito pequenos da cor da linha, encostados a ela, exceto o indicado.
+    pub(crate) fn pedacos(&self, i: Option<usize>, linha: &Peca) -> Vec<usize> {
         let mm = self.mapa.mm;
         let Some(janela) = self.mapa.janela(linha.caixa.alargar(PEDACO * mm)) else { return Vec::new() };
         let Some(cor) = linha.formas.first().map(|f| self.mapa.cores.de(f.cor)) else { return Vec::new() };
         let eixo = achatar(&linha.aneis[0]);
         let longe = |p: Ponto| eixo.windows(2).map(|w| ao_segmento(p, w[0], w[1])).fold(f64::INFINITY, f64::min);
-        self.indices(janela).filter(|&k| k != i).filter(|&k| self.peca(k).is_some_and(|p| {
+        self.indices(janela).filter(|&k| Some(k) != i).filter(|&k| self.peca(k).is_some_and(|p| {
             let c = p.caixa.0;
             (c[2] - c[0]).max(c[3] - c[1]) < PEDACO * mm
                 && p.formas.iter().all(|f| distancia(*self.mapa.cores.de(f.cor), *cor) < 40.0)
@@ -138,13 +148,6 @@ impl Vista<'_> {
         partes.reverse();
         Some(partes)
     }
-}
-
-/// Distância de um ponto a um segmento.
-fn ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
-    let (d, e) = (menos(b, a), menos(p, a));
-    let t = (escalar(e, d) / escalar(d, d).max(1e-9)).clamp(0.0, 1.0);
-    norma(menos(e, vezes(d, t)))
 }
 
 /// As pontas da linha e as quinas dela, se não forem muitas.

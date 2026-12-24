@@ -18,10 +18,12 @@ use crate::refino::{pegas, Fixo};
 use crate::simbolos::{Simbolo, Tracejado};
 
 /// Píxeis errados a menos que justificam uma alteração.
-const GANHO: f64 = 3.0;
+pub(crate) const GANHO: f64 = 3.0;
 /// Erro de um píxel que conta para procurar objetos em falta.
 const ERRADO: f32 = 0.2;
 const BLOCO: i32 = 48;
+/// Vezes que se procura emendar linhas: cada emenda pode dar lugar a outra.
+const RONDAS: usize = 3;
 
 /// O que a conferência precisa de saber da norma do mapa. Só se usam os símbolos que o ficheiro tiver.
 #[derive(Default)]
@@ -92,6 +94,23 @@ impl Mapa {
                     None => contas.tirados += 1,
                 }
                 self.trocar(i, peca.map(|p| (*p).clone()));
+            }
+        }
+        // Só depois de cada linha ter o símbolo certo se sabe quais são a mesma.
+        for _ in 0..RONDAS {
+            let emendas = self.emendas(&norma.com_pontos, fixo, ruido.minimo);
+            if emendas.is_empty() {
+                break;
+            }
+            for e in emendas {
+                contas.tirados += e.mudadas.values().filter(|p| p.is_none()).count();
+                contas.mudados += 1;
+                contas.novos += e.novas.len();
+                for (i, nova) in e.mudadas {
+                    mexidos.insert(i);
+                    self.trocar(i, nova.map(|p| (*p).clone()));
+                }
+                mexidos.extend(e.novas.iter().map(|p| self.acrescentar((**p).clone())));
             }
         }
         let resto = self.mapa_do_erro();
@@ -251,10 +270,14 @@ impl<'a> Comparador<'a> {
 
     /// Diferença do erro com e sem o objeto (negativa se ele fizer falta) e se alguma parte dele se vê.
     pub fn custo(&self, peca: &Peca) -> (f64, bool) {
+        self.custo_das_formas(&peca.formas)
+    }
+
+    pub fn custo_das_formas(&self, formas: &[Forma]) -> (f64, bool) {
         let mapa = self.vista.mapa;
         let limite = self.zona.unwrap_or(Janela { x0: 0, y0: 0, x1: mapa.imagem.largura as i32, y1: mapa.imagem.altura as i32 });
         let mut por_bloco: HashMap<(i32, i32), Vec<&Forma>> = HashMap::new();
-        for f in &peca.formas {
+        for f in formas {
             let Some(j) = mapa.janela(f.caixa) else { continue };
             let (x0, y0, x1, y1) = (j.x0.max(limite.x0), j.y0.max(limite.y0), j.x1.min(limite.x1), j.y1.min(limite.y1));
             if x0 < x1 && y0 < y1 {
@@ -922,6 +945,11 @@ fn com_vertice(anel: &[Vertice], v: usize, t: f64, d: f64, modo: Divisao) -> (An
     saida.extend(meio);
     saida.extend_from_slice(&anel[(v + passo).min(anel.len())..]);
     (saida, novo)
+}
+
+/// O anel com um ponto de traço novo no lado que começa em v.
+pub(crate) fn com_marca(anel: &[Vertice], v: usize, t: f64) -> Anel {
+    com_vertice(anel, v, t, 0.0, Divisao::Contagem).0
 }
 
 /// A parte de uma linha aberta entre dois sítios, dados pelo início do lado e pelo parâmetro nele.
