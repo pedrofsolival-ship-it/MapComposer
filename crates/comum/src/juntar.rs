@@ -87,7 +87,7 @@ impl Mapa {
         }).collect()
     }
 
-    /// Retira as linhas destes símbolos que ficam inteiras em cima de outra igual: não se veem, mas quem
+    /// Retira os pontos repetidos e as linhas destes símbolos que ficam inteiras em cima de outra igual: não se veem, mas quem
     /// edita o mapa encontra-as. Devolve as que ficam por baixo.
     pub fn sem_repetidas(&mut self, codigos: &[&str]) -> HashSet<usize> {
         let mut linhas: Vec<_> = self.pecas.iter().enumerate()
@@ -96,6 +96,22 @@ impl Mapa {
         let comprido = |l: &[Ponto]| l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
         linhas.sort_by(|a, b| comprido(&a.2).total_cmp(&comprido(&b.2)));
         let mut ficam = HashSet::new();
+        // O mesmo símbolo pontual duas vezes no mesmo sítio: fica o que a imagem mostra melhor, porque
+        // o outro pode estar virado para o lado errado.
+        let pontos: Vec<_> = self.pecas.iter().enumerate()
+            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Ponto).map(|p| (i, p.codigo.clone(), p.aneis[0][0].p())))
+            .collect();
+        for (k, (i, codigo, p)) in pontos.iter().enumerate() {
+            for (j, ..) in pontos[..k].iter().filter(|(_, c, q)| c == codigo && norma(menos(*p, *q)) < EM_CIMA * self.mm) {
+                let custo = |q: usize| {
+                    let vista = self.vista();
+                    self.pecas[q].as_deref().map(|p| Comparador::novo(&vista, Some(q), None).custo(p).0)
+                };
+                if let (Some(a), Some(b)) = (custo(*i), custo(*j)) {
+                    self.trocar(if a < b { *j } else { *i }, None);
+                }
+            }
+        }
         for (k, (i, codigo, l)) in linhas.iter().enumerate() {
             let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
             let outra = linhas[k + 1..].iter().find(|(_, c, o)| {

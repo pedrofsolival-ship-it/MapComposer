@@ -22,6 +22,10 @@ const PRECO_TORCIDO: f64 = 1.0;
 /// O mesmo, numa ponta que dobrava para trás. É largo porque o bico da dobra depende de centésimos de
 /// píxel: o que parece certo antes de arredondar pode já não o ser no ficheiro.
 const PRECO_PONTA: f64 = 20.0;
+/// O mesmo, num torcido com um lado tão curto que não pode ser uma forma do mapa.
+const PRECO_CURTO: f64 = 6.0;
+/// Esse comprimento, em píxeis.
+const CURTO: f64 = 2.0;
 /// O mesmo, numa bifurcação que fica desembaraçada; o acerto que se segue recupera a maior parte.
 const PRECO_BIFURCACAO: f64 = 7.5;
 /// Distância entre as duas quinas contrárias de um torcido, em milímetros.
@@ -220,7 +224,9 @@ impl Mapa {
                             i += 1;
                             continue;
                         }
-                        let preco = if torcido { PRECO_TORCIDO } else { PRECO };
+                        let n = t.n();
+                        let curto = !area && [t.pontos((i + n - 1) % n), t.pontos(i)].iter().any(|c| norma(menos(c[3], c[0])) < CURTO);
+                        let preco = if torcido && curto { PRECO_CURTO } else if torcido { PRECO_TORCIDO } else { PRECO };
                         let muitos = if torcido { SEGUIDOS } else { 1 };
                         let resto = if area { t.n() - 3 } else { t.n() - 2 };
                         let livres = t.lados[i..t.n() - !area as usize].iter().take_while(|l| torcido || l.marca & TRACO == 0).count();
@@ -276,7 +282,9 @@ impl Mapa {
             let mut aneis = atual.aneis.clone();
             aneis[a] = novo.anel();
             let peca = atual.com_aneis(&self.desenhador, aneis);
-            if comparador.custo(&peca).0 - base <= PRECO_TORCIDO {
+            // A linha que volta para trás por cima de si está sempre errada.
+            let preco = if t.quina(i).abs() > 140.0 { PRECO_PONTA } else { PRECO_TORCIDO };
+            if comparador.custo(&peca).0 - base <= preco {
                 return Some((novo, peca));
             }
         }
@@ -302,17 +310,42 @@ impl Mapa {
                         continue;
                     }
                     let i = if inicio { 0 } else { n - 2 };
-                    let opcoes = ponta_direita(&t.pontos(i), inicio);
-                    if t.lados[i].curva.is_none() || opcoes.is_empty() {
+                    if t.lados[i].curva.is_none() {
                         continue;
                     }
-                    let vista = self.vista();
-                    let comparador = Comparador::novo(&vista, Some(qual), None);
-                    let melhor = opcoes.into_iter().map(|c| {
+                    let lado = t.pontos(i);
+                    let mut opcoes: Vec<Traco> = ponta_direita(&lado, inicio).into_iter().map(|c| {
                         let mut novo = t.clone();
                         novo.lados[i].curva = Some([c[1], c[2]]);
                         novo.lados[i].inicio = c[0];
                         novo.lados[i + 1].inicio = c[3];
+                        novo
+                    }).collect();
+                    // Se é o outro braço que aponta para trás, todo o último lado volta por cima da linha.
+                    if n > 2 && !ponta_direita(&lado, !inicio).is_empty() && norma(menos(lado[3], lado[0])) < GANCHO * self.mm {
+                        let mut novo = t.clone();
+                        if inicio {
+                            novo.lados.remove(0);
+                        } else {
+                            novo.lados.pop();
+                            novo.lados[i].curva = None;
+                        }
+                        opcoes.push(novo);
+                        // Ou segue em frente com o mesmo comprimento, para os tracejados não mudarem de ritmo.
+                        let (de, braco) = if inicio { (lado[3], lado[2]) } else { (lado[0], lado[1]) };
+                        let comprido = seguir(&lado).windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+                        let ate = soma(de, vezes(unitario(menos(braco, de)), comprido));
+                        let mut novo = t.clone();
+                        novo.lados[i].curva = None;
+                        novo.lados[if inicio { 0 } else { n - 1 }].inicio = ate;
+                        opcoes.push(novo);
+                    }
+                    if opcoes.is_empty() {
+                        continue;
+                    }
+                    let vista = self.vista();
+                    let comparador = Comparador::novo(&vista, Some(qual), None);
+                    let melhor = opcoes.into_iter().map(|novo| {
                         let mut aneis = atual.aneis.clone();
                         aneis[a] = novo.anel();
                         let nova = atual.com_aneis(&self.desenhador, aneis);

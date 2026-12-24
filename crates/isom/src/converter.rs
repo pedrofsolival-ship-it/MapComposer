@@ -602,7 +602,8 @@ impl<'a> Conversor<'a> {
             .filter(|x| x.1 > 0.0)
             .collect();
         let mut novos = vec![];
-        for k in manchas(m, true).0 {
+        let todas = manchas(m, true).0;
+        for k in &todas {
             let (n, h) = (k.largura(), k.altura());
             if n > 60 || h > 60 {
                 continue;
@@ -610,7 +611,10 @@ impl<'a> Conversor<'a> {
             // Recorte da mancha, com ela mais ou menos ao meio.
             let (x0, y0) = (k.x0 as i64 - (LADO - n) as i64 / 2, k.y0 as i64 - (LADO - h) as i64 / 2);
             let mut g = Grelha::nova(LADO, LADO, 0f64);
-            for &p in &k.pixeis {
+            // Um anel pode ter um ponto ao centro, que é outra mancha.
+            let dentro: Vec<_> = todas.iter().filter(|o| o.x0 > k.x0 && o.x1 < k.x1 && o.y0 > k.y0 && o.y1 < k.y1).collect();
+            let pixeis = || k.pixeis.iter().chain(dentro.iter().flat_map(|o| &o.pixeis));
+            for &p in pixeis() {
                 for (a, b) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
                     let (x, y) = ((p as usize % m.w) as i64 + a, (p as usize / m.w) as i64 + b);
                     g.por((x - x0) as usize, (y - y0) as usize, tinta.ou(x, y, 0.0) as f64);
@@ -629,7 +633,7 @@ impl<'a> Conversor<'a> {
             if let Some((e, codigo, p)) = melhor {
                 if e < 0.3 {
                     novos.push(Objeto::ponto(codigo, [p[0] + x0 as f64, p[1] + y0 as f64], 0.0));
-                    k.pixeis.iter().for_each(|&p| m.v[p as usize] = false);
+                    pixeis().for_each(|&p| m.v[p as usize] = false);
                 }
             }
         }
@@ -769,11 +773,8 @@ impl<'a> Conversor<'a> {
             if !(redonda || alongada) {
                 continue;
             }
-            // Numa curva de nível muito apertada, os dois braços saem da mancha.
-            let limite = if redonda { 0.3 } else { 0.2 };
-            // Se não lhe toca nada, as curvas que passam ao lado não contam.
-            let isolada = || coroa(&ligada(m, &k, a + 5.0, c), c, a + 1.5, a + 3.0) < 0.03;
-            if coroa(m, c, a + 1.5, a + 3.0) > limite && !isolada() {
+            // Uma colina não toca nas curvas. Se algo sai da mancha, é uma curva de nível muito apertada.
+            if coroa(&ligada(m, &k, a + 5.0, c), c, a + 1.5, a + 3.0) > 0.05 {
                 continue;
             }
             if redonda {
@@ -905,7 +906,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
         }
         let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u, 0.74 * u);
         let v = atravessar(v, &tudo, 0.29 * u, 3.0 * u);
-        let v = ligar(v, &Ligar { tapa: &tudo, tapado: 18.0, coberto: 0.95, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
+        let v = ligar(v, &Ligar { tapa: &tudo, tapado: 18.0, coberto: 0.95, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.0 });
         // Um dente cujo esqueleto saiu torto ficou nas linhas.
         let grossas: Vec<Vec<P>> = v.iter().filter(|l| l.largura > 0.2 * u && l.largura < 0.32 * u).map(|l| l.l.clone()).collect();
         let (dentes, v): (Vec<Linha>, Vec<Linha>) = v.into_iter().partition(|l| {

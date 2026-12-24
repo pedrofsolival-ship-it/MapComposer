@@ -137,6 +137,11 @@ impl Grafo {
                     _ => true,
                 })
                 .collect();
+            // Uma ponta que acabava em duas farpas fica solta quando as duas saem.
+            let grau = contar_graus(&self.trocos);
+            for n in self.trocos.iter_mut().flat_map(|t| &mut t.nos) {
+                *n = n.filter(|n| grau[n] > 1);
+            }
             self.juntar();
         }
     }

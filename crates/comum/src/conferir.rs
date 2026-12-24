@@ -15,7 +15,6 @@ use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::{tipo_do_simbolo, Tipo};
-use crate::simbolos::Simbolo;
 use crate::refino::{pegas, Fixo};
 use crate::simbolos::{Simbolo, Tracejado};
 
