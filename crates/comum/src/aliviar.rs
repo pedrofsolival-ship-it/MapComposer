@@ -20,7 +20,7 @@ const PRECO: f64 = 0.4;
 /// O mesmo, quando o vértice faz parte de um torcido.
 const PRECO_TORCIDO: f64 = 1.0;
 /// O mesmo, numa bifurcação que fica desembaraçada; o acerto que se segue recupera a maior parte.
-const PRECO_BIFURCACAO: f64 = 5.0;
+const PRECO_BIFURCACAO: f64 = 7.5;
 /// Distância entre as duas quinas contrárias de um torcido, em milímetros.
 const TORCIDO: f64 = 0.7;
 /// Maior afastamento da linha reconhecida, em milímetros.

@@ -15,6 +15,7 @@ use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::{tipo_do_simbolo, Tipo};
+use crate::simbolos::Simbolo;
 use crate::refino::{pegas, Fixo};
 
 /// Píxeis errados a menos que justificam uma alteração.
@@ -22,6 +23,9 @@ const GANHO: f64 = 3.0;
 /// Erro de um píxel que conta para procurar objetos em falta.
 const ERRADO: f32 = 0.2;
 const BLOCO: i32 = 48;
+
+/// Comprimento de um troço curto, em milímetros.
+const CURTO: f64 = 2.5;
 
 /// O que a conferência precisa de saber da norma do mapa. Só se usam os símbolos que o ficheiro tiver.
 #[derive(Default)]
@@ -406,6 +410,12 @@ impl Conferente<'_> {
             candidatos.extend(self.cor_que_se_ve(&peca).and_then(|c| self.com_simbolo(c, &peca)));
         } else if let Some(f) = self.norma.familias.iter().find(|f| f.contains(&&*peca.codigo)) {
             candidatos.extend(f.iter().filter(|c| **c != &*peca.codigo).filter_map(|c| self.com_simbolo(c, &peca)));
+            // Um troço curto encostado a outros não chega para dizer que o traço é mais largo.
+            let largura = |p: &Peca| if let Simbolo::Linha(l) = &*p.simbolo { l.largura } else { 0.0 };
+            let caixa = Caixa::de(peca.aneis.iter().flatten().map(Vertice::p));
+            if norma([caixa.0[2] - caixa.0[0], caixa.0[3] - caixa.0[1]]) < CURTO * self.vista.mapa.mm {
+                candidatos.retain(|c| largura(c) <= largura(&peca));
+            }
         }
         if candidatos.is_empty() {
             return;

@@ -86,7 +86,7 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | s | Mede na imagem os tamanhos dos símbolos |
 | c | Confere: tira, corrige e acrescenta objetos |
 | a | Alivia: tira os vértices que a imagem não justifica |
-| j | Liga as curvas de nível interrompidas por outros símbolos |
+| j | Liga as curvas de nível interrompidas por outros símbolos e endireita as bifurcações de caminhos |
 | p | Afina as posições por frações de píxel |
 
 O passo `a` deixa direitos os troços tapados por outros símbolos.
@@ -105,10 +105,16 @@ A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica 
 | Imagem | Diferença sem tramas |
 | --- | --- |
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
-| Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% |
-| Imagem de ensaio | 0,65% |
+| Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% a 0,53% |
+| O mesmo, com a largura dos traços a mudar com a direção | 0,59% |
+| Imagem de ensaio | 0,64% |
 
-A imagem de ensaio foi desenhada com os pontos arredondados a meio píxel: os centros dos pontos da malha do símbolo 402 afastam-se do lugar certo 0,15 píxeis, tanto como num mapa conhecido desenhado com esse arredondamento (0,14) e muito mais do que num desenhado com as coordenadas exatas (0,03). O arredondamento explica a maior parte da diferença, mas não toda: 0,43% é o que a própria imagem impõe, e o resto ainda pode melhorar. Os ensaios com o mapa conhecido são anteriores ao passo `j`.
+Na imagem de ensaio veem-se as duas deformações:
+
+- Os centros dos pontos da malha do símbolo 402 afastam-se do lugar certo 0,15 píxeis, tanto como num mapa conhecido desenhado com o arredondamento (0,14) e muito mais do que num desenhado com as coordenadas exatas (0,03).
+- Um traço do mesmo símbolo não tem a mesma largura em todas as direções: a curva 102 é cerca de um quarto de píxel mais grossa a 45 graus e outro tanto mais fina a 70 graus. É o que se espera de uma ponta de caneta poligonal. As larguras medidas na metade esquerda do mapa também aproximam o desenho da imagem na metade direita.
+
+O limite de 0,59% é uma estimativa: a tabela de larguras foi medida na própria imagem. Nenhum símbolo com largura constante reproduz esta deformação, por isso 0,5% não está ao alcance de um mapa correto feito a partir desta imagem.
 
 ## Medir a qualidade
 

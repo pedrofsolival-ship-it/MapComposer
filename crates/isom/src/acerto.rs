@@ -13,7 +13,7 @@ use xmltree::Element;
 /// O que a conferência sabe da ISOM: símbolos parecidos e com que se desenha o que falta.
 fn norma() -> Norma {
     Norma {
-        familias: vec![vec!["101", "102", "103"], vec!["304", "305", "306"], vec!["109", "110"]],
+        familias: vec![vec!["101", "102", "103"], vec!["304", "305", "306"], vec!["109", "110"], vec!["504", "505", "506"]],
         trocos: vec![],
         lisos: vec!["101", "102", "103", "304", "305", "306", "601.3"],
         areas: vec!["410", "408", "406", "401", "403"],
@@ -49,7 +49,7 @@ fn ler(o: omap::Objeto) -> Objeto {
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
-/// interrompidas e p é polimento.
+/// interrompidas e endireita as bifurcações e p é polimento.
 pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
@@ -76,14 +76,14 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
             'a' => {
                 let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
                 let antes = contar(&m);
-                let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
-                eprintln!("  bifurcações: {} objetos", mexidos.len());
-                m.refinar(1, Some(mexidos), &fixo);
                 m.aliviar(&norma().lisos, &tracos_certos);
                 eprintln!("  vértices: {antes} -> {}", contar(&m));
             }
             'j' => {
                 eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
+                let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
+                eprintln!("  bifurcações: {} objetos", mexidos.len());
+                m.refinar(1, Some(mexidos), &fixo);
             }
             'p' => {
                 m.polir(1, None, &fixo);
