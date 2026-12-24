@@ -11,7 +11,8 @@ use rayon::prelude::*;
 use xmltree::Element;
 
 use crate::conferir::{Comparador, GANHO};
-use crate::mapa::{Mapa, Peca, Vista};
+use crate::emendar::Simbolos;
+use crate::mapa::{Mapa, Peca};
 use crate::omap::{com_filhos_mut, Ficheiro};
 use crate::simbolos::{simbolo_isolado, simbolos_do_mapa, Simbolo};
 
@@ -77,40 +78,34 @@ fn plausivel(antes: i32, depois: i32) -> bool {
 }
 
 impl Mapa {
-    /// Escolhe, para cada símbolo que se pode desenhar de duas formas, a que condiz com a imagem. `outra`: troca a forma
-    /// do símbolo pela outra, se ele tiver duas. Devolve os que mudaram, com os píxeis errados a menos na amostra.
-    pub fn escolher_formas(&mut self, ficheiro: &mut Ficheiro, outra: impl Fn(&mut Element) -> bool) -> Vec<(String, f64)> {
-        let mut trocados: Vec<(Element, f64)> = Vec::new();
+    /// Escolhe entre duas versões do conjunto de símbolos, que só diferem na forma de alguns, a que condiz com a imagem.
+    /// `outra`: troca a forma de um símbolo pela que tem na outra versão, se for diferente; `familias`: linhas que podem
+    /// continuar umas nas outras. Se mudou, devolve os símbolos mudados e o que o custo desceu com cada um, na amostra.
+    ///
+    /// Num troço direito, um risco ao lado do sítio parece um risco certo com a linha a começar um pouco antes: a forma
+    /// só se conhece pelas quinas e pelas pontas. Por isso se comparam linhas inteiras, cada uma desenhada de novo, e
+    /// decide-se com todos os símbolos juntos: um mapa desenha-se com um só conjunto.
+    pub fn escolher_formas(&mut self, ficheiro: &mut Ficheiro, familias: &[Vec<&'static str>], outra: impl Fn(&mut Element) -> bool) -> Vec<(String, f64)> {
+        let mut outros: Vec<(Element, f64)> = Vec::new();
+        let mut quantas = 0;
         for s in simbolos_do_mapa(ficheiro.raiz()) {
             let mut novo = s.clone();
             let Some(codigo) = s.attributes.get("code").filter(|_| outra(&mut novo)) else { continue };
-            let usos: Vec<usize> = (0..self.pecas.len())
-                .filter(|&i| self.pecas[i].as_ref().is_some_and(|p| *p.codigo == **codigo && self.janela(p.caixa).is_some() && p.caixa.tamanho() < 4e6)).collect();
-            let amostra: Vec<usize> = usos.iter().step_by(usos.len().div_ceil(AMOSTRA).max(1)).copied().collect();
-            let custo = |s: &Element| -> f64 {
-                let simbolo = Arc::new(simbolo_isolado(s));
-                amostra.par_iter().map(|&i| self.custo_com_a_forma(i, &simbolo)).sum()
-            };
-            let ganho = custo(s) - custo(&novo);
-            if ganho > (0.15 * amostra.len() as f64).max(4.0) {
-                trocados.push((novo, ganho));
-            }
+            let forma = Arc::new(simbolo_isolado(&novo));
+            let filas = self.filas_com(codigo, familias);
+            let passo = filas.len().div_ceil(AMOSTRA).max(1);
+            let ganhos: Vec<f64> = filas.par_iter().step_by(passo).filter_map(|(fila, simbolos)| {
+                let com_a_outra: Simbolos = simbolos.iter().map(|(c, s)| (*c, if c == codigo { forma.clone() } else { s.clone() })).collect();
+                Some(self.custo_da_fila(fila, simbolos, GANHO)? - self.custo_da_fila(fila, &com_a_outra, GANHO)?)
+            }).collect();
+            quantas += ganhos.len();
+            outros.push((novo, ganhos.iter().sum()));
         }
-        self.trocar_simbolos(ficheiro, trocados.iter().map(|t| &t.0));
-        trocados.into_iter().map(|(s, ganho)| (s.attributes["code"].clone(), ganho)).collect()
-    }
-
-    /// Custo de um objeto desenhado com outro símbolo. Se ele tiver riscos, contam no melhor lugar que puderem ter: o
-    /// que têm agora foi escolhido para a forma antiga.
-    fn custo_com_a_forma(&self, i: usize, simbolo: &Arc<Simbolo>) -> f64 {
-        let Some(peca) = self.pecas[i].as_deref() else { return 0.0 };
-        let mut vista = self.vista();
-        let desenhada = |vista: &Vista| Comparador::novo(vista, Some(i), None).custo(&peca.com_simbolo(&self.desenhador, simbolo.clone())).0;
-        let Some(liso) = simbolo.sem_riscos() else { return desenhada(&vista) };
-        vista.mudadas.insert(i, None);
-        let familia = [("", Arc::new(liso)), (&*peca.codigo, simbolo.clone())];
-        // Sem comparar com a distribuição atual: ela foi escolhida para a forma antiga e favorecia-a.
-        vista.distribuir_riscos(&peca.aneis[0], &familia, GANHO).map_or_else(|| desenhada(&vista), |(custo, _)| custo)
+        if outros.iter().map(|o| o.1).sum::<f64>() < (0.15 * quantas as f64).max(4.0) {
+            return Vec::new();
+        }
+        self.trocar_simbolos(ficheiro, outros.iter().map(|o| &o.0));
+        outros.into_iter().map(|(s, ganho)| (s.attributes["code"].clone(), ganho)).collect()
     }
 
     /// Põe no ficheiro e no mapa os símbolos dados, no lugar dos que têm o mesmo id.

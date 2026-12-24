@@ -32,10 +32,13 @@ const CURTA: f64 = 1.5;
 const AFASTAMENTOS: [f64; 3] = [0.12, 0.06, 0.03];
 
 /// Uma linha de um caminho, e se é percorrida ao contrário.
-type Elo = (usize, bool);
+pub(crate) type Elo = (usize, bool);
 
 /// Os símbolos com que se pode desenhar uma fila de linhas: primeiro a linha lisa, sem código se não se puder usar.
-type Simbolos<'a> = Vec<(&'a str, Arc<Simbolo>)>;
+pub(crate) type Simbolos<'a> = Vec<(&'a str, Arc<Simbolo>)>;
+
+/// Um traço muito curto encostado a uma linha, com o índice dele no mapa.
+type Solto = (usize, Arc<Peca>);
 
 /// O que muda no mapa por emendar umas linhas.
 pub(crate) struct Emenda {
@@ -123,12 +126,39 @@ impl Pontas {
 }
 
 impl Mapa {
+    /// As filas inteiras de linhas em que entra um símbolo com riscos, cada uma com os símbolos com que se desenha.
+    pub(crate) fn filas_com<'a>(&self, codigo: &'a str, familias: &[Vec<&'a str>]) -> Vec<(Vec<Elo>, Simbolos<'a>)> {
+        let dele = |i: &usize| self.pecas[*i].as_ref().is_some_and(|p| *p.codigo == *codigo && p.tipo == Tipo::Linha);
+        let Some(simbolo) = self.conjunto.por_codigo.get(codigo) else { return Vec::new() };
+        let Some(familia) = familias.iter().find(|f| f.contains(&codigo)) else {
+            let Some(lisa) = simbolo.sem_riscos().map(Arc::new) else { return Vec::new() };
+            return (0..self.pecas.len()).filter(dele).map(|i| (vec![(i, false)], vec![("", lisa.clone()), (codigo, simbolo.clone())])).collect();
+        };
+        let simbolos = self.simbolos(familia);
+        let mut filas = Pontas::de(self, familia, &|_| false).todos();
+        filas.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        let mut vistas = HashSet::new();
+        filas.retain(|f| f.iter().any(|e| dele(&e.0)) && f.iter().all(|e| !vistas.contains(&e.0)) && { vistas.extend(f.iter().map(|e| e.0)); true });
+        filas.into_iter().map(|f| (f, simbolos.clone())).collect()
+    }
+
+    fn simbolos<'a>(&self, familia: &[&'a str]) -> Simbolos<'a> {
+        familia.iter().filter_map(|&c| Some((c, self.conjunto.por_codigo.get(c)?.clone()))).collect()
+    }
+
+    /// Quanto custa a melhor maneira de desenhar uma fila de linhas com os símbolos dados.
+    pub(crate) fn custo_da_fila(&self, fila: &[Elo], simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<f64> {
+        let mut vista = self.vista();
+        let (lisa, _) = vista.tirar(fila, &simbolos.first()?.1)?;
+        vista.redesenhar(&lisa, simbolos, minimo).map(|r| r.0)
+    }
+
     /// O que muda por juntar as linhas de cada família que continuam umas nas outras, e por distribuir melhor os riscos
     /// das outras linhas que os têm. Nenhuma linha está em duas emendas.
     pub(crate) fn emendas(&self, familias: &[Vec<&'static str>], fixo: &Fixo, minimo: f64) -> Vec<Emenda> {
         let mut filas: Vec<(Vec<Elo>, Simbolos)> = Vec::new();
         for familia in familias {
-            let simbolos: Simbolos = familia.iter().filter_map(|&c| Some((c, self.conjunto.por_codigo.get(c)?.clone()))).collect();
+            let simbolos = self.simbolos(familia);
             filas.extend(Pontas::de(self, familia, fixo).todos().into_iter().map(|fila| (fila, simbolos.clone())));
         }
         for (i, peca) in self.pecas.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))) {
@@ -153,28 +183,41 @@ impl Mapa {
 }
 
 impl Vista<'_> {
-    /// Troca uma fila de linhas, e os traços soltos encostados a elas, pelo menor número de objetos que a desenhe.
-    fn emendar(mut self, fila: &[Elo], simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<Emenda> {
-        let pecas = fila.iter().map(|&(i, _)| self.peca(i).cloned()).collect::<Option<Vec<_>>>()?;
+    /// Tira do mapa uma fila de linhas e os traços soltos encostados a elas. Devolve a fila como uma só linha lisa e os
+    /// traços soltos.
+    fn tirar(&mut self, fila: &[Elo], liso: &Arc<Simbolo>) -> Option<(Peca, Vec<Solto>)> {
         let mut inteira: Anel = Vec::new();
-        for (p, &(i, ao_contrario)) in pecas.iter().zip(fila) {
-            let linha = if ao_contrario { invertida(&p.aneis[0]) } else { p.aneis[0].clone() };
+        for &(i, ao_contrario) in fila {
+            let anel = &self.peca(i)?.aneis[0];
+            let linha = if ao_contrario { invertida(anel) } else { anel.clone() };
             inteira = if inteira.is_empty() { linha } else { emendada(&inteira, &linha, PONTA * self.mapa.mm) };
             self.mudadas.insert(i, None);
         }
-        let lisa = Peca::nova(&self.mapa.desenhador, "".into(), simbolos.first()?.1.clone(), Tipo::Linha, vec![inteira], 0.0);
-        let soltos: Vec<(usize, Arc<Peca>)> = self.pedacos(None, &lisa).into_iter().filter_map(|k| Some((k, self.peca(k)?.clone()))).collect();
+        let lisa = Peca::nova(&self.mapa.desenhador, "".into(), liso.clone(), Tipo::Linha, vec![inteira], 0.0);
+        let soltos: Vec<Solto> = self.pedacos(None, &lisa).into_iter().filter_map(|k| Some((k, self.peca(k)?.clone()))).collect();
+        soltos.iter().for_each(|&(k, _)| { self.mudadas.insert(k, None); });
+        Some((lisa, soltos))
+    }
+
+    /// O melhor desenho de uma linha com os símbolos dados, com menos vértices ou tal como está, e o custo dele.
+    fn redesenhar(&mut self, lisa: &Peca, simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<(f64, Vec<Peca>)> {
+        limpas(&lisa.aneis[0], self.mapa.mm).into_iter().filter_map(|linha| {
+            let (custo, partes) = self.distribuir_riscos(&linha, simbolos, minimo)?;
+            Some((custo + VERTICE * minimo * vertices(&linha).len() as f64, partes))
+        }).min_by(|x, y| x.0.total_cmp(&y.0))
+    }
+
+    /// Troca uma fila de linhas, e os traços soltos encostados a elas, pelo menor número de objetos que a desenhe.
+    fn emendar(mut self, fila: &[Elo], simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<Emenda> {
+        let pecas = fila.iter().map(|&(i, _)| self.peca(i).cloned()).collect::<Option<Vec<_>>>()?;
+        let (lisa, soltos) = self.tirar(fila, &simbolos.first()?.1)?;
         let zona = pecas.iter().chain(soltos.iter().map(|s| &s.1)).fold(lisa.caixa, |c, p| c.unir(p.caixa)).alargar(self.mapa.mm);
         let janela = self.mapa.janela(zona).filter(|_| zona.tamanho() < 1.5e6)?;
         let total = |v: &Vista| v.erro(janela).iter().map(|&e| f64::from(e)).sum::<f64>();
         let antes = total(&self.mapa.vista());
         let pesavam = pecas.iter().map(|p| peso(p)).sum::<f64>() + OBJETO * soltos.len() as f64;
 
-        soltos.iter().for_each(|&(k, _)| { self.mudadas.insert(k, None); });
-        let (_, partes) = limpas(&lisa.aneis[0], self.mapa.mm).into_iter().filter_map(|linha| {
-            let (custo, partes) = self.distribuir_riscos(&linha, simbolos, minimo)?;
-            Some((custo + VERTICE * minimo * vertices(&linha).len() as f64, partes))
-        }).min_by(|x, y| x.0.total_cmp(&y.0))?;
+        let (_, partes) = self.redesenhar(&lisa, simbolos, minimo)?;
         if !partes.iter().any(|p| p.simbolo.tem_meio()) {
             return None;
         }
