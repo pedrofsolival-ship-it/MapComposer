@@ -1,0 +1,289 @@
+//! De pontos seguidos, à distância de cerca de um píxel, a linhas de retas e curvas.
+//!
+//! Procuram-se primeiro as quinas; o que fica entre duas é uma reta ou uma ou mais curvas de Bézier.
+//! A posição certa dos vértices fica para o acerto fino.
+
+use crate::geometria::*;
+
+/// Medidas do ajuste, em píxeis.
+#[derive(Clone, Copy, Debug)]
+pub struct Ajuste {
+    /// Comprimento de linha que se olha de cada lado de uma quina.
+    pub braco: f64,
+    /// Afastamento aceite entre os pontos e a linha.
+    pub tolerancia: f64,
+    /// Ângulo a partir do qual há quina, em graus.
+    pub angulo: f64,
+}
+
+/// Reta ajustada: um ponto, a direção e o maior afastamento.
+fn reta(p: &[Ponto]) -> (Ponto, Ponto, f64) {
+    let n = p.len() as f64;
+    let c = vezes(p.iter().fold([0.0; 2], |a, &b| soma(a, b)), 1.0 / n);
+    let (mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0);
+    for q in p {
+        let d = menos(*q, c);
+        (xx, yy, xy) = (xx + d[0] * d[0], yy + d[1] * d[1], xy + d[0] * d[1]);
+    }
+    let t = 0.5 * (2.0 * xy).atan2(xx - yy);
+    let mut u = [t.cos(), t.sin()];
+    if escalar(u, menos(p[p.len() - 1], p[0])) < 0.0 {
+        u = vezes(u, -1.0);
+    }
+    (c, u, p.iter().map(|q| cruz(u, menos(*q, c)).abs()).fold(0.0, f64::max))
+}
+
+fn cruz(u: Ponto, v: Ponto) -> f64 {
+    u[0] * v[1] - u[1] * v[0]
+}
+
+/// Onde se cruzam duas retas, se não forem quase paralelas.
+pub fn cruzamento((p, u): (Ponto, Ponto), (q, v): (Ponto, Ponto)) -> Option<Ponto> {
+    let det = cruz(u, v);
+    (det.abs() > 0.2).then(|| soma(p, vezes(u, cruz(menos(q, p), v) / det)))
+}
+
+/// Índice e posição de cada quina.
+fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
+    const SALTO: usize = 2; // os pontos junto à própria quina não contam
+    let (n, m) = (p.len(), (a.braco as usize).max(4));
+    if n < 2 * m + 1 {
+        return Vec::new();
+    }
+    let em = |i: i64| p[i.rem_euclid(n as i64) as usize];
+    let mut achadas: Vec<(f64, usize, Ponto)> = Vec::new();
+    for i in if fechado { 0..n } else { m..n - m } {
+        let lado = |de: i64, ate: i64| (de..=ate).map(|d| em(i as i64 + d)).collect::<Vec<_>>();
+        let (ca, ua, ea) = reta(&lado(-(m as i64), -(SALTO as i64)));
+        let (cb, ub, eb) = reta(&lado(SALTO as i64, m as i64));
+        let angulo = escalar(ua, ub).clamp(-1.0, 1.0).acos().to_degrees();
+        if angulo < a.angulo {
+            continue;
+        }
+        let x = cruzamento((ca, ua), (cb, ub)).unwrap_or(p[i]);
+        // Numa quina, as duas retas ajustam-se bem e cruzam-se em cima da linha.
+        let nota = angulo - 12.0 * ea.max(eb) - 8.0 * norma(menos(x, p[i]));
+        if nota > 0.6 * a.angulo && norma(menos(x, p[i])) < 0.34 * a.braco {
+            achadas.push((nota, i, x));
+        }
+    }
+    achadas.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut saida: Vec<(usize, Ponto)> = Vec::new();
+    for (_, i, x) in achadas {
+        let longe = |j: usize| {
+            let d = i.abs_diff(j);
+            let d = if fechado { d.min(n - d) } else { d };
+            d as f64 > 0.7 * m as f64
+        };
+        if saida.iter().all(|q| longe(q.0)) {
+            saida.push((i, x));
+        }
+    }
+    saida.sort_by_key(|q| q.0);
+    saida
+}
+
+/// Curva de Bézier com as pontas e as direções dadas (Schneider), e o afastamento de cada ponto a ela.
+fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
+    let (a, b) = (p[0], p[p.len() - 1]);
+    let mut s = vec![0.0];
+    for w in p.windows(2) {
+        s.push(s[s.len() - 1] + norma(menos(w[1], w[0])));
+    }
+    let total = s[s.len() - 1].max(1e-9);
+    let corda = norma(menos(b, a));
+    let mut t: Vec<f64> = s.iter().map(|v| v / total).collect();
+    let mut c = [a, a, b, b];
+    let mut longe = Vec::new();
+    for _ in 0..4 {
+        let (mut m00, mut m01, mut m11, mut v0, mut v1) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (q, &t) in p.iter().zip(&t) {
+            let u = 1.0 - t;
+            let (b0, b1, b2, b3) = (u * u * u, 3.0 * t * u * u, 3.0 * t * t * u, t * t * t);
+            let (a0, a1) = (vezes(t0, b1), vezes(t1, -b2));
+            let resto = menos(*q, soma(vezes(a, b0 + b1), vezes(b, b2 + b3)));
+            (m00, m01, m11) = (m00 + escalar(a0, a0), m01 + escalar(a0, a1), m11 + escalar(a1, a1));
+            (v0, v1) = (v0 + escalar(a0, resto), v1 + escalar(a1, resto));
+        }
+        let det = m00 * m11 - m01 * m01;
+        let (mut x, mut y) = ((v0 * m11 - v1 * m01) / det, (v1 * m00 - v0 * m01) / det);
+        let serve = |v: f64| v > 0.05 * corda && v < 1.5 * total;
+        if !(serve(x) && serve(y)) {
+            (x, y) = (corda / 3.0, corda / 3.0);
+        }
+        c = [a, soma(a, vezes(t0, x)), menos(b, vezes(t1, y)), b];
+        let finos: Vec<Ponto> = (0..60).map(|i| bezier(&c, i as f64 / 59.0)).collect();
+        longe.clear();
+        let (mut maior, ultimo) = (0usize, p.len() - 1);
+        for (i, q) in p.iter().enumerate() {
+            let (k, d) = finos.iter().enumerate().map(|(k, f)| (k, norma(menos(*q, *f)))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            maior = maior.max(k);
+            longe.push(d);
+            t[i] = if i == 0 { 0.0 } else if i == ultimo { 1.0 } else { maior as f64 / 59.0 };
+        }
+    }
+    (c, longe)
+}
+
+fn curvas(p: &[Ponto], t0: Ponto, t1: Ponto, tolerancia: f64, nivel: usize, saida: &mut Vec<[Ponto; 4]>) {
+    let (c, longe) = uma_curva(p, t0, t1);
+    let (pior, d) = longe.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+    if *d <= tolerancia || p.len() < 12 {
+        saida.push(c);
+        return;
+    }
+    // Cortar sempre no pior ponto pode tirar só uma lasca de cada vez.
+    let k = if nivel < 6 { pior.clamp(5, p.len() - 6) } else { p.len() / 2 };
+    let m = 6.min(k).min(p.len() - 1 - k);
+    let (centro, t, _) = reta(&p[k - m..=k + m]);
+    let mut antes = p[..=k].to_vec();
+    antes[k] = soma(centro, vezes(t, escalar(menos(p[k], centro), t)));
+    let mut depois = p[k..].to_vec();
+    depois[0] = antes[k];
+    curvas(&antes, t0, t, tolerancia, nivel + 1, saida);
+    curvas(&depois, t, t1, tolerancia, nivel + 1, saida);
+}
+
+/// Um troço sem quinas, já com as pontas no lugar: uma reta ou curvas. Não inclui o último ponto.
+fn troco(p: &[Ponto], a: &Ajuste, saida: &mut Anel) {
+    let (de, ate) = (p[0], p[p.len() - 1]);
+    let corda = unitario(menos(ate, de));
+    let mut d: Vec<f64> = p.iter().map(|q| cruz(corda, menos(*q, de)).abs()).collect();
+    d.sort_by(f64::total_cmp);
+    if p.len() < 6 || norma(menos(ate, de)) > 1e-6 && d[d.len() * 9 / 10] <= 1.3 * a.tolerancia && d[d.len() - 1] <= 2.2 * a.tolerancia {
+        saida.push(Vertice::em(de, 0));
+        return;
+    }
+    let m = ((0.8 * a.braco) as usize).min(p.len() / 2).max(2);
+    let mut lista = Vec::new();
+    curvas(p, reta(&p[..=m]).1, reta(&p[p.len() - 1 - m..]).1, a.tolerancia, 0, &mut lista);
+    for c in lista {
+        let u = unitario(menos(c[3], c[0]));
+        if c[1..3].iter().all(|q| cruz(u, menos(*q, c[0])).abs() < 0.35) {
+            saida.push(Vertice::em(c[0], 0));
+        } else {
+            saida.extend([Vertice::em(c[0], CURVA), Vertice::em(c[1], 0), Vertice::em(c[2], 0)]);
+        }
+    }
+}
+
+/// Converte pontos seguidos numa linha de retas e curvas. Num contorno fechado não se repete o
+/// primeiro ponto, nem nos dados nem no resultado.
+pub fn vetorizar(pontos: &[Ponto], fechado: bool, a: &Ajuste) -> Anel {
+    if pontos.len() < 6 {
+        return if fechado { pontos.iter().map(|&p| Vertice::em(p, 0)).collect() }
+            else { vec![Vertice::em(pontos[0], 0), Vertice::em(pontos[pontos.len() - 1], 0)] };
+    }
+    let mut p = pontos.to_vec();
+    let mut cantos = quinas(&p, fechado, a);
+    if fechado {
+        // Começa-se numa quina; sem nenhuma, em qualquer ponto.
+        let inicio = cantos.first().map_or(0, |q| q.0);
+        p.rotate_left(inicio);
+        cantos.iter_mut().for_each(|q| q.0 -= inicio);
+        p.push(p[0]);
+        if let Some(&(_, x)) = cantos.first() {
+            cantos.push((p.len() - 1, x));
+        }
+    }
+    let mut cortes: Vec<(usize, Ponto, bool)> = cantos.iter().map(|&(i, x)| (i, x, true)).collect();
+    if cortes.first().is_none_or(|c| c.0 != 0) {
+        cortes.insert(0, (0, p[0], false));
+    }
+    if cortes[cortes.len() - 1].0 != p.len() - 1 {
+        cortes.push((p.len() - 1, p[p.len() - 1], false));
+    }
+    // As retas entre quinas voltam a ajustar-se com todos os pontos delas, e as quinas ficam onde se cruzam.
+    let n = cortes.len() - 1;
+    let retas: Vec<Option<(Ponto, Ponto)>> = cortes.windows(2).map(|w| {
+        let folga = ((w[1].0 - w[0].0) / 4).clamp(1, (0.3 * a.braco) as usize + 1);
+        let miolo = p.get(w[0].0 + folga..(w[1].0 + 1).saturating_sub(folga)).filter(|m| m.len() >= 3)?;
+        let (c, u, longe) = reta(miolo);
+        (longe <= 2.2 * a.tolerancia).then_some((c, u))
+    }).collect();
+    let mut lugares: Vec<Ponto> = cortes.iter().map(|c| c.1).collect();
+    for k in 0..=n {
+        let (antes, depois) = match k {
+            k if fechado && (k == 0 || k == n) => (retas[n - 1], retas[0]),
+            0 => (None, retas[0]),
+            k if k == n => (retas[n - 1], None),
+            _ => (retas[k - 1], retas[k]),
+        };
+        let x = match (antes, depois) {
+            (Some(r), Some(s)) if n > 1 => cruzamento(r, s),
+            (Some((c, u)), None) | (None, Some((c, u))) => Some(soma(c, vezes(u, escalar(menos(lugares[k], c), u)))),
+            _ => None,
+        };
+        if let Some(x) = x.filter(|x| cortes[k].2 && norma(menos(*x, lugares[k])) < 0.4 * a.braco || !cortes[k].2 && norma(menos(*x, lugares[k])) < 2.0) {
+            if cortes[k].2 || !fechado {
+                lugares[k] = x;
+            }
+        }
+    }
+    let mut saida = Anel::new();
+    for k in 0..n {
+        let folga = if cortes[k + 1].0 - cortes[k].0 > 8 { 2 } else { 1 };
+        let mut parte = vec![lugares[k]];
+        parte.extend_from_slice(p.get(cortes[k].0 + folga..(cortes[k + 1].0 + 1).saturating_sub(folga)).unwrap_or(&[]));
+        parte.push(lugares[k + 1]);
+        if retas[k].is_some() {
+            saida.push(Vertice::em(parte[0], 0));
+        } else {
+            troco(&parte, a, &mut saida);
+        }
+    }
+    if !fechado {
+        saida.push(Vertice::em(lugares[n], 0));
+    }
+    saida
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::manchas::Mascara;
+
+    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0 };
+
+    fn maior_desvio(anel: &Anel, certo: impl Fn(Ponto) -> f64) -> f64 {
+        achatar(anel).into_iter().map(certo).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn um_retangulo_rodado_fica_com_quatro_quinas() {
+        let (c, s) = (20f64.to_radians().cos(), 20f64.to_radians().sin());
+        let mut m = Mascara::nova(120, 120, false);
+        for y in 0..120 {
+            for x in 0..120 {
+                let d = [x as f64 - 60.0, y as f64 - 60.0];
+                m.por(x, y, (d[0] * c + d[1] * s).abs() < 40.0 && (d[1] * c - d[0] * s).abs() < 22.0);
+            }
+        }
+        let anel = vetorizar(&m.contornos()[0], true, &AJUSTE);
+        assert_eq!(anel.len(), 4, "{anel:?}");
+        for v in &anel {
+            let d = [v.x - 60.0, v.y - 60.0];
+            assert!(((d[0] * c + d[1] * s).abs() - 40.0).abs() < 0.8 && ((d[1] * c - d[0] * s).abs() - 22.0).abs() < 0.8);
+        }
+    }
+
+    #[test]
+    fn um_disco_fica_com_poucas_curvas() {
+        let mut m = Mascara::nova(100, 100, false);
+        m.disco([50.0, 50.0], 35.0);
+        let anel = vetorizar(&m.contornos()[0], true, &AJUSTE);
+        assert!(anel.len() <= 24 && anel.iter().filter(|v| v.curvo()).count() >= 3, "{}", anel.len());
+        assert!(maior_desvio(&anel, |p| ((p[0] - 50.0).hypot(p[1] - 50.0) - 35.0).abs()) < 1.2);
+    }
+
+    #[test]
+    fn uma_linha_com_uma_quina_e_um_arco() {
+        let mut p: Vec<Ponto> = (0..60).map(|i| [i as f64, 0.0]).collect();
+        p.extend((1..60).map(|i| [59.0, i as f64]));
+        p.extend((1..63).map(|i| i as f64 / 40.0).map(|t| [99.0 - 40.0 * t.cos(), 59.0 + 40.0 * t.sin()]));
+        let linha = vetorizar(&p, false, &AJUSTE);
+        assert!(linha.iter().any(|v| norma(menos(v.p(), [59.0, 0.0])) < 0.5), "{linha:?}");
+        assert!(linha.len() <= 10, "{}", linha.len());
+        assert!(linha.iter().any(|v| v.curvo()));
+    }
+}

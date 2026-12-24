@@ -141,10 +141,23 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     Ok(())
 }
 
+fn reconhecer(o: &Opcoes) -> Resultado<()> {
+    let inicio = Instant::now();
+    let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
+    let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
+    completar(&mut ficheiro)?;
+    let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
+    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp);
+    ficheiro.gravar(o.obrigatoria("saida")?, &objetos, ppp)?;
+    println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut argumentos = std::env::args().skip(1);
     let resultado = match argumentos.next().as_deref() {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
+        Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())
