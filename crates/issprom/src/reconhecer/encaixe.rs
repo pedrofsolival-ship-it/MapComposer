@@ -161,8 +161,10 @@ impl Observada {
     /// 1 nos píxeis sem outra tinta por cima.
     fn livre(&self, tintas: &[Cor], propria: &Grelha<f32>) -> Grelha<f32> {
         let mut tapado = Grelha::nova(self.largura(), self.altura(), false);
+        // O verde-azeitona das áreas privadas é próximo do castanho.
+        let azeitona = self.tinta(Cor::Interdita, 25.0, 75.0);
         for &t in tintas {
-            let desta = if t == Cor::Preto { self.claridade.de(|c| c < 120.0) } else { self.tinta(t, 25.0, 75.0).de(|v| v > 0.3) };
+            let desta = if t == Cor::Preto { self.claridade.de(|c| c < 120.0) } else { self.tinta(t, 25.0, 75.0).com(&azeitona, |v, a| v > 0.3 && a < 0.9) };
             tapado = tapado.ou(&desta);
         }
         tapado.dilatar(1.5).com(propria, |t, p| if t && p <= 0.9 { 0.0 } else { 1.0 })
@@ -309,7 +311,9 @@ impl Observada {
             let seguem = CANTOS.map(|c| [0.62, 0.80].map(|r| em(c, r, r + 0.07, 0.0, 0.24)));
             procurar(&onde, &livre, margem, 0.5 * mm, 0.84, |s| {
                 let p = s.pintados(&preto, &bracos, 0.88, 0.72, 0).filter(|p| p.nota > 0.84)?;
-                (s.sujos(&preto, &vaos, 0.35).0 <= 1 && s.sujos(&preto, &juntos, 0.6).0 <= 1).then_some(())?;
+                // Quanto mais tinta houver à volta, melhor têm de se ver os braços: dois triângulos encostados também têm bicos.
+                let (nos_vaos, ao_lado) = (s.sujos(&preto, &vaos, 0.35).0, s.sujos(&preto, &juntos, 0.6).0);
+                (nos_vaos <= 1 && ao_lado <= 1 && p.nota > 0.84 + 0.04 * (nos_vaos + ao_lado) as f32).then_some(())?;
                 let continuam = seguem.iter().filter(|r| r.iter().all(|r| s.media(&preto, r).0 > 0.3)).count();
                 (continuam <= 1).then_some(p.nota)
             }).into_iter().map(|(v, x, y)| (v, x, y, giro)).collect::<Vec<_>>()

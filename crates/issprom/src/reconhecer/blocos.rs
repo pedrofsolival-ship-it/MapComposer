@@ -29,6 +29,13 @@ impl Bloco {
         self.area / (self.lados[0] * self.lados[1])
     }
 
+    /// Um ponto à volta da mancha, a `folga` mm da beira da elipse que a enche.
+    pub fn na_beira(&self, angulo: f64, folga: f64, mm: f64) -> Ponto {
+        let (u, v) = ([self.giro.cos(), self.giro.sin()], [-self.giro.sin(), self.giro.cos()]);
+        let [a, b] = self.lados.map(|l| (l / 2.0 + folga) * mm);
+        soma(self.meio, soma(vezes(u, a * angulo.cos()), vezes(v, b * angulo.sin())))
+    }
+
     fn redondo(&self) -> bool {
         self.lados[0] < 1.4 * self.lados[1]
     }
@@ -221,7 +228,8 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
             }
             let p = [(k % livre.largura) as f64, (k / livre.largura) as f64];
             let Some((codigo, q, giro, vertices)) = triangulo(&resto, p, mm, &TRIANGULOS, &todos) else { return Vec::new() };
-            if !solto(&toda, &vertices, mm, 9) {
+            // Num traço curto e grosso também cabe um triângulo, mas fica por encher.
+            if !solto(&toda, &vertices, mm, 9) || enchimento(&toda, &vertices) < 0.8 {
                 return Vec::new();
             }
             achados.push(ponto(codigo, soma(q, [j.x0 as f64, j.y0 as f64]), giro));
