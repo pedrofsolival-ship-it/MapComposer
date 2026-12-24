@@ -259,3 +259,29 @@ impl Mapa {
         melhor.map(|(_, t, p)| (t, p))
     }
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn anel(p: &[[f64; 2]]) -> Anel {
+        p.iter().map(|&p| Vertice::em(p, 0)).collect()
+    }
+
+    #[test]
+    fn reconhece_um_torcido() {
+        let t = Traco::de(&anel(&[[0.0, 0.0], [20.0, 0.0], [22.0, 3.0], [24.0, 0.0], [44.0, 0.0]]), false);
+        assert!(t.torcido(1, 8.0) && t.torcido(2, 8.0));
+        let t = Traco::de(&anel(&[[0.0, 0.0], [20.0, 0.0], [40.0, 10.0], [40.0, 30.0]]), false);
+        assert!((0..4).all(|i| !t.torcido(i, 8.0)));
+    }
+
+    #[test]
+    fn juntar_dois_lados_tira_um_vertice() {
+        let t = Traco::de(&anel(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]), true);
+        // Tirar o primeiro vértice junta o último lado ao primeiro.
+        let s = t.sem(0, None);
+        assert_eq!(s.anel(), anel(&[[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]));
+        assert_eq!(t.sem(2, Some([[12.0, 3.0], [3.0, 12.0]])).anel().len(), 5);
+    }
+}

@@ -69,6 +69,27 @@ Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vér
 
 A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 
+## Mapas de floresta (Rust)
+
+O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:
+
+```
+cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrscapcap
+```
+
+Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapper), os píxeis por polegada, a escala, o nome dos ficheiros de saída e os passos do acerto à imagem:
+
+| Passo | O que faz |
+| --- | --- |
+| r | Desloca os vértices até o desenho coincidir com a imagem |
+| d | Descobre como a imagem foi desenhada (amostras por píxel e avivamento) |
+| s | Mede na imagem os tamanhos dos símbolos |
+| c | Confere: tira, corrige e acrescenta objetos |
+| a | Alivia: tira os vértices que a imagem não justifica |
+| p | Afina as posições por frações de píxel |
+
+O passo `a` deixa direitos os troços tapados por outros símbolos. O ficheiro `.ocd` obtém-se abrindo o `.omap` no Mapper e guardando nesse formato, que não regista a posição das tramas: as riscas e os pontos das áreas ficam desfasados em relação à imagem.
+
 ## Medir a qualidade
 
 Com o ficheiro OCAD original (versão 12 ou 2018) do mesmo mapa:
