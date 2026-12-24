@@ -17,7 +17,8 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
+  --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
+                         c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
   --saida FICHEIRO       mapa .omap a criar
@@ -69,6 +70,14 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
         match passo {
             'r' => {
                 mapa.refinar(1, None, &fixo);
+            }
+            's' => {
+                for c in mapa.calibrar(&mut ficheiro, |codigo| codigo.starts_with("532.")) {
+                    println!("         {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
+                }
+            }
+            'p' => {
+                mapa.polir(1, None, &fixo);
             }
             'c' => {
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);

@@ -210,7 +210,7 @@ struct Bloco {
 }
 
 /// Compara versões de um objeto: quanto sobe ou desce o erro quando cada uma se junta ao resto do mapa.
-struct Comparador<'a> {
+pub(crate) struct Comparador<'a> {
     vista: &'a Vista<'a>,
     fora: Option<usize>,
     zona: Option<Janela>,
@@ -218,12 +218,12 @@ struct Comparador<'a> {
 }
 
 impl<'a> Comparador<'a> {
-    fn novo(vista: &'a Vista<'a>, fora: Option<usize>, zona: Option<Janela>) -> Self {
+    pub fn novo(vista: &'a Vista<'a>, fora: Option<usize>, zona: Option<Janela>) -> Self {
         Comparador { vista, fora, zona, blocos: RefCell::new(HashMap::new()) }
     }
 
     /// Diferença do erro com e sem o objeto (negativa se ele fizer falta) e se alguma parte dele se vê.
-    fn custo(&self, peca: &Peca) -> (f64, bool) {
+    pub fn custo(&self, peca: &Peca) -> (f64, bool) {
         let mapa = self.vista.mapa;
         let limite = self.zona.unwrap_or(Janela { x0: 0, y0: 0, x1: mapa.imagem.largura as i32, y1: mapa.imagem.altura as i32 });
         let mut por_bloco: HashMap<(i32, i32), Vec<&Forma>> = HashMap::new();

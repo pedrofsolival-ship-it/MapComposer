@@ -110,6 +110,10 @@ impl Ficheiro {
         Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala, acrescentados: Vec::new() })
     }
 
+    pub fn raiz(&self) -> &Element {
+        &self.raiz
+    }
+
     /// Altera cores ou símbolos do ficheiro.
     pub fn alterar(&mut self, alteracao: impl FnOnce(&mut Element)) {
         alteracao(&mut self.raiz);

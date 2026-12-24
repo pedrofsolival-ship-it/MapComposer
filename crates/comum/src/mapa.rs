@@ -75,6 +75,10 @@ impl Peca {
         self.caixa = self.formas.iter().fold(Caixa::VAZIA, |c, f| c.unir(f.caixa));
     }
 
+    pub fn com_simbolo(&self, d: &Desenhador, simbolo: Arc<Simbolo>) -> Self {
+        Peca::nova(d, self.codigo.clone(), simbolo, self.tipo, self.aneis.clone(), self.angulo)
+    }
+
     pub fn com_aneis(&self, d: &Desenhador, aneis: Vec<Anel>) -> Self {
         Peca::nova(d, self.codigo.clone(), self.simbolo.clone(), self.tipo, aneis, self.angulo)
     }

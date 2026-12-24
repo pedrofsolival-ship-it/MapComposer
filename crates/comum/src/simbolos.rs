@@ -172,6 +172,11 @@ pub fn simbolos_do_mapa(raiz: &Element) -> impl Iterator<Item = &Element> {
     filho(raiz, "symbols").or_else(|| filho(dentro, "symbols")).into_iter().flat_map(|e| elementos(e, "symbol"))
 }
 
+/// Um símbolo que não refere outros.
+pub fn simbolo_isolado(s: &Element) -> Simbolo {
+    ler_simbolo(s, &HashMap::new())
+}
+
 fn ler_simbolo(s: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> Simbolo {
     if let Some(e) = filho(s, "point_symbol") {
         return Simbolo::Ponto(ler_ponto(e, por_id));
