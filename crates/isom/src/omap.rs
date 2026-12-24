@@ -156,15 +156,13 @@ impl Modelo {
         let grao = self.um / 2.0;
         let simbolos = achar_mut(&mut m.raiz, "symbols").map(|s| &mut s.children);
         for s in simbolos.into_iter().flatten().filter_map(|c| c.as_mut_element()) {
-            // Os caminhos medem um pouco menos do que a norma (0,34 mm em vez de 0,35).
-            let menos = if matches!(s.attributes.get("code").map(|c| c.as_str()), Some("503" | "504")) { 0.03 } else { 0.0 };
             percorrer(s, &mut |e| {
                 let a = match e.name.as_str() {
                     "line_symbol" | "pattern" => "line_width",
                     "border" => "width",
                     _ => return,
                 };
-                let v = num(e, a, 0.0) * (1.0 - menos);
+                let v = num(e, a, 0.0);
                 if v > 0.0 {
                     por(e, a, ((v / grao).round().max(1.0) * grao).round());
                 }
@@ -319,6 +317,12 @@ fn errata(simbolos: &mut Element) {
             "407" => percorrer(s, &mut |e| {
                 if e.name == "pattern" && e.attributes.contains_key("line_width") {
                     por(e, "line_width", 130);
+                }
+            }),
+            // Largura medida: 0,34 mm em vez de 0,35.
+            "503" | "504" => percorrer(s, &mut |e| {
+                if e.name == "line_symbol" {
+                    por(e, "line_width", 340);
                 }
             }),
             "415" => percorrer(s, &mut |e| {

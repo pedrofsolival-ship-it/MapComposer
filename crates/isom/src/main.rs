@@ -42,8 +42,9 @@ fn correr() -> Result<(), String> {
     let (mut d, mut falhas) = medir(&objetos);
     if let Some(p) = passos.first() {
         let ficheiro = format!("{saida}.omap");
+        // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
         gravar(&igual.preencher(&objetos)?, Path::new(&ficheiro))?;
-        objetos = acerto::acertar(&ficheiro, &i, &tramas.ou_tambem(&pontos), ppp, p)?;
+        objetos = acerto::acertar(&ficheiro, &original, &tramas.ou_tambem(&pontos), ppp, p)?;
         gravar(&modelo.preencher(&objetos)?, Path::new(&ficheiro))?;
         (d, falhas) = medir(&objetos);
     }

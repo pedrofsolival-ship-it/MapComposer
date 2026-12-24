@@ -419,11 +419,12 @@ impl<'a> Conversor<'a> {
             if !(redonda || alongada) {
                 continue;
             }
+            // Numa curva de nível muito apertada, os dois braços saem da mancha.
             let fora = coroa(m, c, a + 1.5, a + 3.0);
+            if fora > if redonda { 0.3 } else { 0.2 } {
+                continue;
+            }
             if redonda {
-                if fora > 0.3 {
-                    continue;
-                }
                 self.objetos.push(Objeto::ponto("109", c, 0.0));
             } else {
                 self.objetos.push(Objeto::ponto("110", c, g + std::f64::consts::FRAC_PI_2));

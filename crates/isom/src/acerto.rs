@@ -13,16 +13,17 @@ use mapcomposer_comum::{geometria::Vertice, omap};
 fn norma() -> Norma {
     Norma {
         familias: vec![vec!["101", "102", "103"], vec!["304", "305", "306"], vec!["109", "110"]],
+        trocos: vec![],
         lisos: vec!["101", "102", "103", "304", "305", "306", "601.3"],
         areas: vec!["410", "408", "406", "401", "403"],
-        linhas: vec!["101", "103", "102", "305"],
+        linhas: vec!["101", "103", "102"],
         pontos: vec!["109"],
     }
 }
 
-/// Tramas e linhas de norte têm a posição marcada à partida.
+/// Tramas, muros e vedações têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
-    matches!(&*p.codigo, "407" | "409" | "310" | "709")
+    matches!(&*p.codigo, "407" | "409" | "310" | "709" | "515" | "518")
 }
 
 fn ler(o: omap::Objeto) -> Objeto {
@@ -35,7 +36,8 @@ fn ler(o: omap::Objeto) -> Objeto {
     Objeto { codigo: o.codigo, forma }
 }
 
-/// Ajusta à imagem os objetos do ficheiro. Em `passos`, r é acerto fino e c é conferência.
+/// Ajusta à imagem os objetos do ficheiro. Em `passos`, d descobre como a imagem foi feita, r é
+/// acerto fino, c é conferência e p é polimento.
 pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, passos: &str) -> Result<Vec<Objeto>, String> {
     let f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
@@ -52,7 +54,15 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
                 eprintln!("conferência: {contas:?}");
                 m.refinar(1, Some(mexidos), &fixo);
             }
-            '2'..='8' => m.amostrar(p as usize - '0' as usize, false),
+            'p' => {
+                m.polir(1, None, &fixo);
+            }
+            'd' => {
+                for (fino, inteiros, nitidez, exatos) in m.reconhecer_desenho() {
+                    eprintln!("  {fino} por {fino}, traços inteiros: {inteiros}, avivamento {:.3} {:.3}, {exatos:.1} % exatas", nitidez.lados, nitidez.cantos);
+                }
+                m.aprender_cores();
+            }
             _ => return Err(format!("Passo desconhecido: {p}")),
         }
         eprintln!("{p}: {:.3}% sem tramas", medir(&m, &m.desenhar()).erro);
