@@ -56,6 +56,8 @@ Faz a conversão completa, sem Python, a partir da imagem original:
 cargo run --release -- converter --imagem mapa.png --ppp 500 --simbolos "ISSprOM 2019_4000.omap" --saida mapa.omap --tramas tramas.png --comparacao diferencas.png
 ```
 
+Se `--saida` acabar em `.ocd`, o mapa fica logo no formato OCAD 12. Um `.omap` já feito passa-se com `exportar --mapa mapa.omap --saida mapa.ocd`.
+
 Primeiro reconhece os símbolos: cada hipótese é desenhada sobre o mapa e fica a que mais o aproxima da imagem. Depois faz o acerto fino, que também se pode usar sozinho num `.omap` já reconhecido:
 
 ```

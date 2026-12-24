@@ -19,6 +19,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                --imagem, --ppp, --simbolos, --saida
   acertar      ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois
                --mapa, --imagem, --ppp
+  exportar     passa um mapa .omap para o formato OCAD 12
+               --mapa, --saida
 
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
@@ -34,7 +36,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
                          (por omissão: rrdtrscrcrpep em converter, rrdtrrccr em acertar)
-  --saida FICHEIRO       mapa .omap a criar
+  --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
   --relatorio N          os N símbolos com mais erro";
@@ -196,12 +198,18 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     }
 }
 
+/// Passa um mapa OMAP para o formato OCAD.
+fn exportar(o: &Opcoes) -> Resultado<()> {
+    mapcomposer_comum::ocd::gravar(Ficheiro::abrir(o.obrigatoria("mapa")?)?.raiz(), o.obrigatoria("saida")?)
+}
+
 fn main() -> ExitCode {
     let mut argumentos = std::env::args().skip(1);
     let resultado = match argumentos.next().as_deref() {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
         Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, false)),
         Some("converter") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, true)),
+        Some("exportar") => Opcoes::ler(argumentos).and_then(|o| exportar(&o)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())
