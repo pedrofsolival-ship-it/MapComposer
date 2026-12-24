@@ -7,7 +7,7 @@ use std::time::Instant;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
-use mapcomposer_issprom::{escolher_brancos, fixo, norma};
+use mapcomposer_issprom::{completar, escolher_brancos, fixo, norma};
 
 const AJUDA: &str = "Uso: mapcomposer acertar --mapa ENTRADA.omap --imagem IMAGEM.png --ppp N [opções]
 
@@ -51,6 +51,7 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
+    completar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
     let conta = o.opcional("ignorar").map(Imagem::abrir).transpose()?
         .map(|m| m.rgb.iter().map(|c| c[0] < 128).collect());

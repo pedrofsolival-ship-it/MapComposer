@@ -1,6 +1,6 @@
 //! Leitura e escrita de mapas no formato OMAP (OpenOrienteering Mapper).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -35,6 +35,8 @@ pub struct Ficheiro {
     raiz: Element,
     pub conjunto: Arc<Conjunto>,
     pub escala: u32,
+    /// Símbolos acrescentados: só se gravam os que tiverem objetos.
+    acrescentados: Vec<String>,
 }
 
 pub type Resultado<T> = Result<T, String>;
@@ -68,6 +70,26 @@ pub fn com_filhos_mut<'a>(e: &'a mut Element, nome: &str, fazer: &mut dyn FnMut(
     }
 }
 
+/// Atualiza o número de elementos escrito numa lista.
+fn contar(lista: &mut Element, nome: &str) {
+    let n = lista.children.iter().filter(|c| c.as_element().is_some_and(|e| e.name == nome)).count();
+    if lista.attributes.contains_key("count") {
+        lista.attributes.insert("count".into(), n.to_string());
+    }
+}
+
+/// Desce uma posição todas as cores a partir da prioridade dada, em todo o ficheiro.
+fn abrir_lugar(e: &mut Element, prioridade: i32) {
+    for (nome, valor) in e.attributes.iter_mut() {
+        if nome == "priority" || nome.ends_with("color") {
+            if let Some(p) = valor.parse::<i32>().ok().filter(|&p| p >= prioridade) {
+                *valor = (p + 1).to_string();
+            }
+        }
+    }
+    e.children.iter_mut().filter_map(XMLNode::as_mut_element).for_each(|f| abrir_lugar(f, prioridade));
+}
+
 fn descendentes<'a>(e: &'a Element, nome: &str, saida: &mut Vec<&'a Element>) {
     for filho in e.children.iter().filter_map(XMLNode::as_element) {
         if filho.name == nome {
@@ -85,13 +107,61 @@ impl Ficheiro {
         let raiz = Element::parse(BufReader::new(ficheiro)).map_err(|e| erro(&e))?;
         let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok())
             .ok_or_else(|| erro(&"falta a escala"))?;
-        Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala })
+        Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala, acrescentados: Vec::new() })
     }
 
     /// Altera cores ou símbolos do ficheiro.
     pub fn alterar(&mut self, alteracao: impl FnOnce(&mut Element)) {
         alteracao(&mut self.raiz);
         self.conjunto = Arc::new(Conjunto::ler(&self.raiz));
+    }
+
+    /// Acrescenta um símbolo tirado de outro, se ainda não existir.
+    pub fn acrescentar_simbolo(&mut self, base: &str, codigo: &str, nome: &str, alteracao: impl FnOnce(&mut Element)) -> Resultado<()> {
+        if self.conjunto.por_codigo.contains_key(codigo) {
+            return Ok(());
+        }
+        let ids = simbolos_do_mapa(&self.raiz).filter_map(|s| s.attributes.get("id")?.parse::<u32>().ok());
+        let id = ids.max().unwrap_or(0) + 1;
+        let mut novo = simbolos_do_mapa(&self.raiz).find(|s| s.attributes.get("code").is_some_and(|c| c == base))
+            .ok_or_else(|| format!("Símbolo inexistente no modelo: {base}"))?.clone();
+        novo.attributes.insert("id".into(), id.to_string());
+        novo.attributes.insert("code".into(), codigo.into());
+        novo.attributes.insert("name".into(), nome.into());
+        novo.children.retain(|c| c.as_element().is_none_or(|e| e.name != "description"));
+        alteracao(&mut novo);
+        self.acrescentados.push(codigo.into());
+        self.alterar(|raiz| com_filhos_mut(raiz, "symbols", &mut |lista| {
+            lista.children.push(XMLNode::Element(novo.clone()));
+            contar(lista, "symbol");
+        }));
+        Ok(())
+    }
+
+    /// Acrescenta uma cor logo por baixo de outra, se ainda não existir. Devolve a prioridade dela.
+    pub fn acrescentar_cor(&mut self, por_baixo_de: &str, nome: &str, cmyk: [f64; 4]) -> Resultado<u8> {
+        let procurar = |nome: &str| self.conjunto.nomes_das_cores.iter().find(|(_, n)| *n == nome).map(|(&p, _)| p);
+        if let Some(p) = procurar(nome) {
+            return Ok(p);
+        }
+        let nova = procurar(por_baixo_de).ok_or_else(|| format!("Cor inexistente no modelo: {por_baixo_de}"))? + 1;
+        let rgb = [0, 1, 2].map(|e| 1.0 - (cmyk[e] + cmyk[3]).min(1.0));
+        let mut cor = elemento("color", &[("priority", nova.to_string()), ("name", nome.into()), ("c", cmyk[0].to_string()),
+            ("m", cmyk[1].to_string()), ("y", cmyk[2].to_string()), ("k", cmyk[3].to_string()), ("opacity", "1".into())]);
+        cor.children.push(XMLNode::Element(elemento("cmyk", &[("method", "custom".into())])));
+        cor.children.push(XMLNode::Element(elemento("rgb", &[("method", "cmyk".into()), ("r", rgb[0].to_string()),
+            ("g", rgb[1].to_string()), ("b", rgb[2].to_string())])));
+        self.alterar(|raiz| {
+            abrir_lugar(raiz, nova as i32);
+            com_filhos_mut(raiz, "colors", &mut |cores| {
+                let lugar = cores.children.iter().position(|c| {
+                    c.as_element().and_then(|c| c.attributes.get("priority")).is_some_and(|p| p.parse() == Ok(nova as i32 + 1))
+                }).unwrap_or(cores.children.len());
+                cores.children.insert(lugar, XMLNode::Element(cor.clone()));
+                contar(cores, "color");
+            });
+        });
+        Ok(nova)
     }
 
     /// Objetos do mapa, exceto os textos. ppp: resolução da imagem a que passam as coordenadas.
@@ -147,6 +217,12 @@ impl Ficheiro {
             parte.children = nos.take().unwrap_or_default();
             parte.attributes.insert("count".into(), parte.children.len().to_string());
         });
+        let usados: HashSet<&str> = objetos.iter().map(|o| o.codigo.as_str()).collect();
+        com_filhos_mut(&mut raiz, "symbols", &mut |lista| {
+            lista.children.retain(|s| s.as_element().and_then(|s| s.attributes.get("code"))
+                .is_none_or(|c| usados.contains(c.as_str()) || !self.acrescentados.contains(c)));
+            contar(lista, "symbol");
+        });
         // Alguns programas recusam o nome antigo das coordenadas locais.
         com_filhos_mut(&mut raiz, "projected_crs", &mut |p| {
             if p.attributes.get("id").map(String::as_str) == Some("Local coordinates") {
@@ -199,5 +275,50 @@ pub fn tipo_do_simbolo(s: &Simbolo) -> Tipo {
         Simbolo::Ponto(_) => Tipo::Ponto,
         s if s.e_area() => Tipo::Area,
         _ => Tipo::Linha,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    const MAPA: &str = r#"<map><georeferencing scale="4000"/><colors count="2">
+        <color priority="0" name="Preto" c="0" m="0" y="0" k="1"/><color priority="1" name="Verde" c="1" m="0" y="1" k="0"/></colors>
+        <symbols count="2"><symbol type="4" id="0" code="410"><area_symbol inner_color="1"/></symbol>
+        <symbol type="2" id="7" code="515"><line_symbol color="0" line_width="400"/></symbol></symbols>
+        <parts><part><objects count="1"><object type="1" symbol="7"><coords>0 0;100 0;</coords></object></objects></part></parts></map>"#;
+
+    fn ficheiro() -> Ficheiro {
+        let raiz = Element::parse(MAPA.as_bytes()).unwrap();
+        Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala: 4000, acrescentados: Vec::new() }
+    }
+
+    #[test]
+    fn uma_cor_nova_empurra_as_de_baixo() {
+        let mut f = ficheiro();
+        assert_eq!(f.acrescentar_cor("Preto", "Verde-escuro", [0.8, 0.0, 0.9, 0.4]), Ok(1));
+        assert_eq!(f.acrescentar_cor("Preto", "Verde-escuro", [0.8, 0.0, 0.9, 0.4]), Ok(1));
+        assert_eq!(f.conjunto.nomes_das_cores[&2], "Verde");
+        assert_eq!(f.conjunto.por_codigo["410"].cor_principal(), Some(2));
+        assert_eq!(f.conjunto.por_codigo["515"].cor_principal(), Some(0));
+    }
+
+    #[test]
+    fn os_simbolos_acrescentados_so_se_gravam_se_forem_usados() {
+        let mut f = ficheiro();
+        for codigo in ["515.1", "515.2"] {
+            f.acrescentar_simbolo("515", codigo, "Muro", |s| com_filhos_mut(s, "line_symbol", &mut |l| {
+                l.attributes.insert("line_width".into(), "700".into());
+            })).unwrap();
+        }
+        let mut objetos = f.objetos(300.0);
+        assert_eq!(objetos.len(), 1);
+        objetos[0].codigo = "515.1".into();
+        let caminho = std::env::temp_dir().join(format!("mapcomposer-{}.omap", std::process::id()));
+        f.gravar(&caminho, &objetos, 300.0).unwrap();
+        let lido = Ficheiro::abrir(&caminho).unwrap();
+        std::fs::remove_file(&caminho).unwrap();
+        assert!(lido.conjunto.por_codigo.contains_key("515.1") && !lido.conjunto.por_codigo.contains_key("515.2"));
+        assert_eq!(lido.objetos(300.0)[0].codigo, "515.1");
     }
 }

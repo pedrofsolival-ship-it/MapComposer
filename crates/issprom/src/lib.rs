@@ -6,21 +6,42 @@
 use mapcomposer_comum::conferir::Norma;
 use mapcomposer_comum::mapa::{Mapa, Peca};
 use mapcomposer_comum::medida::medir;
-use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro};
+use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Resultado};
 use xmltree::Element;
+
+/// Bordo tracejado dos caminhos não pavimentados (505), quando o caminho não é uma linha só.
+pub const BORDO_DE_CAMINHO: &str = "505.9";
+/// Vegetação impenetrável da edição 2019-2, que falta no conjunto de símbolos do Mapper.
+pub const IMPENETRAVEL: &str = "411";
+
+/// Acrescenta ao ficheiro os símbolos de que as regras precisam e que ele não tenha.
+pub fn completar(ficheiro: &mut Ficheiro) -> Resultado<()> {
+    // Cor medida em duas exportações do OCAD: (0, 115, 74) e (0, 128, 83).
+    let verde = ficheiro.acrescentar_cor("Brown 100%", "Dark green", [1.0, 0.0, 0.2, 0.52])?;
+    ficheiro.acrescentar_simbolo("410", IMPENETRAVEL, "Vegetation: impassable (ISSprOM 2019-2)", |s| {
+        com_filhos_mut(s, "area_symbol", &mut |a| por(a, "inner_color", verde));
+    })?;
+    ficheiro.acrescentar_simbolo("501.1", BORDO_DE_CAMINHO, "Unpaved footpath or track, edge", |s| {
+        com_filhos_mut(s, "line_symbol", &mut |l| por(l, "line_width", 140));
+    })
+}
+
+fn por(e: &mut Element, atributo: &str, valor: impl ToString) {
+    e.attributes.insert(atributo.into(), valor.to_string());
+}
 
 pub fn norma() -> Norma {
     Norma {
         familias: vec![
             vec!["101", "102", "103"],
             vec!["305", "306"],
-            vec!["515", "515.9", "513.7", "513.1", "513.2", "501.1"],
+            vec!["515", "515.9", "513.7", "513.1", "513.2", "501.1", BORDO_DE_CAMINHO],
             vec!["408.3", "406.2", "410.1"],
             vec!["417", "418", "419"],
         ],
         lisos: vec!["101", "102", "103", "305", "306", "601.5", "302.6"],
         areas: vec![
-            "521.3", "522.3", "501.11", "501.5", "301.3", "301.1", "302.1", "214", "520", "410", "408", "406", "401", "403", "405",
+            "521.3", "522.3", "501.11", "501.5", "301.3", "301.1", "302.1", "214", "520", IMPENETRAVEL, "410", "408", "406", "401", "403", "405",
         ],
         linhas: vec!["501.1", "513.7", "515", "101", "102", "305", "410.1", "408.3", "406.2"],
         pontos: vec!["204.9", "513.8", "204", "205", "524", "109"],
