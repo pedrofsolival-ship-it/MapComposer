@@ -1,5 +1,6 @@
 //! Que símbolo tem cada traço.
 
+use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca, Rgb};
@@ -605,7 +606,13 @@ impl Procura<'_> {
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
         let mut tracos = self.taludes(tracos, mapa);
         tracos.retain(|t| t.comprimento() > 0.2 * mm);
-        let (compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
+        let (mut compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
+        // Um traço curto encostado a uma curva mostra o lado que desce. No encontro dos dois, o meio do traço da
+        // curva foge para o lado dele: passa-se a direito.
+        let declives: Vec<Option<Declive>> = curtos.iter().map(|t| declive(t, &compridos, mm)).collect();
+        for d in declives.iter().flatten() {
+            compridos[d.curva].endireitar_em(d.lugar, 0.5 * mm, 0.12 * mm);
+        }
         let liso = Procura { ajuste: Ajuste { angulo: 65.0, tolerancia: 0.04 * mm, ..self.ajuste }, ..*self };
         let codigos = |t: &Traco| {
             // Uma linha tracejada tem falhas à vista, e uma contínua, nenhuma.
@@ -624,20 +631,23 @@ impl Procura<'_> {
         let castanhos = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.12 * mm);
         blocos::acrescentar_castanhos(&blocos::blocos(&castanho.mascara.menos(&castanhos), &castanho.cobertura, mm, 1.4), mapa, mm);
         let feito = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.05 * mm);
-        let curtos: Vec<Traco> = curtos.into_iter().filter(|t| !feito.perto(t.pontos[t.pontos.len() / 2])).collect();
         let mut lista = Vec::new();
-        // Um traço curto encostado a uma curva mostra o lado que desce.
-        let mut declives = Vec::new();
-        for t in curtos {
-            match declive(&t, &compridos, mm) {
-                Some((p, angulo)) => declives.extend(mapa.peca_de(Objeto {
-                    codigo: "101.1".into(), tipo: Tipo::Ponto, aneis: vec![vec![Vertice::em(p, 0)]], angulo,
-                }).ok().map(|p| vec![p])),
-                None if t.comprimento() > 0.4 * mm => lista.push((codigos(&t), t)),
-                None => {}
+        let mut moldes = Vec::new();
+        for (t, declive) in curtos.into_iter().zip(declives) {
+            if let Some(d) = declive {
+                let p = compridos[d.curva].pontos[d.lugar];
+                moldes.push(Molde {
+                    valores: vec![p[0], p[1], d.angulo], passos: vec![0.05 * mm, 0.05 * mm, 0.1],
+                    fazer: Box::new(|v: &[f64]| Some(Objeto {
+                        codigo: "101.1".into(), tipo: Tipo::Ponto, aneis: vec![vec![Vertice::em([v[0], v[1]], 0)]], angulo: v[2],
+                    })),
+                });
+            } else if t.comprimento() > 0.4 * mm && !feito.perto(t.pontos[t.pontos.len() / 2]) {
+                lista.push((codigos(&t), t));
             }
         }
         liso.escolher(mapa, lista);
+        let declives: Vec<Vec<Peca>> = mapa.afinar(&moldes, 3).into_iter().map(|m| m.map(|m| m.1).into_iter().collect()).collect();
         mapa.escolher(&declives, |_| 2.0);
     }
 
@@ -735,26 +745,33 @@ impl Procura<'_> {
     }
 }
 
-/// Posição e ângulo do traço de declive, se o traço curto sair de lado de uma curva.
-fn declive(t: &Traco, curvas: &[Traco], mm: f64) -> Option<(Ponto, f64)> {
+/// Traço que mostra o lado que desce: em que curva está, em que ponto dela, e o ângulo.
+struct Declive {
+    curva: usize,
+    lugar: usize,
+    angulo: f64,
+}
+
+/// O traço de declive, se o traço curto sair de lado de uma curva.
+fn declive(t: &Traco, curvas: &[Traco], mm: f64) -> Option<Declive> {
     let n = t.comprimento();
     if !(0.2 * mm..0.9 * mm).contains(&n) {
         return None;
     }
     let (a, b) = (t.pontos[0], t.pontos[t.pontos.len() - 1]);
-    let mut melhor: Option<(f64, Ponto, f64)> = None;
+    let mut melhor: Option<(f64, Declive)> = None;
     for (base, fim) in [(a, b), (b, a)] {
         let u = unitario(menos(fim, base));
-        for c in curvas {
-            let Some((i, d)) = c.pontos.iter().map(|&p| norma(menos(p, base))).enumerate().min_by(|x, y| x.1.total_cmp(&y.1)) else { continue };
-            if d > 0.3 * mm || i <= 4 || i + 5 >= c.pontos.len() || melhor.is_some_and(|m| m.0 <= d) {
+        for (curva, c) in curvas.iter().enumerate() {
+            let Some((lugar, d)) = c.pontos.iter().map(|&p| norma(menos(p, base))).enumerate().min_by(|x, y| x.1.total_cmp(&y.1)) else { continue };
+            if d > 0.3 * mm || lugar <= 4 || lugar + 5 >= c.pontos.len() || melhor.as_ref().is_some_and(|m| m.0 <= d) {
                 continue;
             }
-            let v = unitario(menos(c.pontos[i + 4], c.pontos[i - 4]));
+            let v = unitario(menos(c.pontos[lugar + 4], c.pontos[lugar - 4]));
             if escalar(u, v).abs() < 0.5 {
-                melhor = Some((d, c.pontos[i], u[1].atan2(u[0]) + std::f64::consts::FRAC_PI_2));
+                melhor = Some((d, Declive { curva, lugar, angulo: u[1].atan2(u[0]) + std::f64::consts::FRAC_PI_2 }));
             }
         }
     }
-    melhor.map(|m| (m.1, m.2))
+    melhor.map(|m| m.1)
 }

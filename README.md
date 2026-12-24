@@ -48,9 +48,15 @@ python -m mapcomposer.converter mapa.png mapa.omap --simbolos "ISSprOM 2019_4000
 
 Para obter um ficheiro OCAD, abrir o `.omap` no OpenOrienteering Mapper e gravar como "OCAD version 12".
 
-## Acerto fino (Rust)
+## Conversor em Rust
 
-O conversor está a passar para Rust. A primeira parte já feita recebe o `.omap` acabado de reconhecer e aproxima-o da imagem:
+Faz a conversão completa, sem Python, a partir da imagem original:
+
+```
+cargo run --release -- converter --imagem mapa.png --ppp 500 --simbolos "ISSprOM 2019_4000.omap" --saida mapa.omap --tramas tramas.png --comparacao diferencas.png
+```
+
+Primeiro reconhece os símbolos: cada hipótese é desenhada sobre o mapa e fica a que mais o aproxima da imagem. Depois faz o acerto fino, que também se pode usar sozinho num `.omap` já reconhecido:
 
 ```
 cargo run --release -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
@@ -66,6 +72,7 @@ Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vér
 | `c` | confere cada objeto: símbolo, pontas, vértices em falta, partes que faltam |
 | `s` | acerta as medidas dos símbolos (raios, larguras, intervalos) |
 | `p` | acaba o ajuste por frações de píxel |
+| `e` | endireita: tira os vértices que a imagem não pede e os bicos entre curvas seguidas |
 
 A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 

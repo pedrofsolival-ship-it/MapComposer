@@ -33,7 +33,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
-                         (por omissão: rrdtrscrcrpe em converter, rrdtrrccr em acertar)
+                         (por omissão: rrdtrscrcrpep em converter, rrdtrrccr em acertar)
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -190,7 +190,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     if ajuste {
         let conta = achado.tramas.v.iter().map(|t| !t).collect();
-        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpe")
+        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpep")
     } else {
         ficheiro.gravar(saida, &objetos, ppp)
     }
