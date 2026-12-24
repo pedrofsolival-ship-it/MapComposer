@@ -28,6 +28,12 @@ pub enum Cor {
     Verde30,
     VerdeEscuro,
     Roxo,
+    // Áreas com pontos, que têm a cor de outra (ver tramas.rs).
+    AbertoComArvores,
+    IrregularComArvores,
+    PavimentoComArvores,
+    PavimentoComPontos,
+    Areia,
 }
 
 use Cor::*;
@@ -46,6 +52,16 @@ impl Cor {
     /// Só aparece em traços e em símbolos pontuais (o verde e o azul também podem encher áreas).
     pub fn de_traco(self) -> bool {
         matches!(self, Preto | Castanho | Azul | Verde | RoxoEscuro)
+    }
+
+    /// A cor de uma área com pontos, sem eles.
+    pub fn sem_pontos(self) -> Cor {
+        match self {
+            AbertoComArvores => TerrenoAberto,
+            IrregularComArvores | Areia => TerrenoIrregular,
+            PavimentoComArvores | PavimentoComPontos => Pavimento,
+            c => c,
+        }
     }
 }
 
@@ -80,6 +96,20 @@ fn lisos(imagem: &Imagem) -> Mascara {
     Grelha { largura: l, altura: a, v }
 }
 
+/// O valor de uma cor que só aparece em faixas com dois ou três píxeis de largura.
+fn estreita(imagem: &Imagem, cor: Cor) -> Option<Rgb> {
+    let r = REFERENCIA.iter().find(|r| r.0 == cor)?.1.map(f32::from);
+    let l = imagem.largura;
+    let mut contagem: HashMap<[u8; 3], usize> = HashMap::new();
+    for k in 0..imagem.rgb.len().saturating_sub(l + 1) {
+        let c = imagem.rgb[k];
+        if euclides(c.map(f32::from), r) < 25.0 && [k + 1, k + l, k + l + 1].iter().all(|&q| (0..3).all(|e| imagem.rgb[q][e].abs_diff(c[e]) <= 1)) {
+            *contagem.entry(c).or_default() += 1;
+        }
+    }
+    contagem.into_iter().filter(|c| c.1 >= 20).max_by_key(|&(c, n)| (n, c)).map(|c| c.0.map(f32::from))
+}
+
 impl Paleta {
     pub fn aprender(imagem: &Imagem) -> Self {
         let lisos = lisos(imagem);
@@ -112,6 +142,10 @@ impl Paleta {
                 cores.push((REFERENCIA[k].0, achadas[i].0.map(f32::from)));
             }
         }
+        // As sebes desta cor são tão estreitas que podem não ter nenhum píxel cercado de iguais.
+        if cores.iter().all(|c| c.0 != VerdeEscuro) {
+            cores.extend(estreita(imagem, VerdeEscuro).map(|c| (VerdeEscuro, c)));
+        }
         // Os traços podem não ter nenhuma zona lisa: a cor é a mais repetida perto da de referência.
         for &(cor, r) in &REFERENCIA[..TRACOS] {
             if cores.iter().any(|c| c.0 == cor) {
@@ -129,6 +163,7 @@ impl Paleta {
     }
 
     pub fn de(&self, cor: Cor) -> Rgb {
+        let cor = cor.sem_pontos();
         self.cores.iter().find(|c| c.0 == cor).map(|c| c.1)
             .unwrap_or_else(|| REFERENCIA.iter().find(|r| r.0 == cor).unwrap().1.map(f32::from))
     }

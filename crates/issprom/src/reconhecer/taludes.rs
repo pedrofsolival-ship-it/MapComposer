@@ -61,6 +61,11 @@ pub fn separar(tracos: Vec<Traco>, mm: f64) -> (Vec<Talude>, Vec<Traco>) {
             continue;
         }
         lista.sort_unstable();
+        // Um traço solto mais adiante não é do talude: fica o maior grupo de riscos seguidos.
+        lista = lista.chunk_by(|a, b| ((b.0 - a.0) as f64) < 2.6 * PASSO * mm).max_by_key(|g| g.len()).unwrap().to_vec();
+        if lista.len() < MINIMO {
+            continue;
+        }
         let passos: Vec<f64> = lista.windows(2).map(|w| (w[1].0 - w[0].0) as f64 / (PASSO * mm)).collect();
         // Alguns riscos podem faltar ou estar a mais: quem confirma é o desenho.
         if !(0.7..1.35).contains(&mediana(&passos)) {

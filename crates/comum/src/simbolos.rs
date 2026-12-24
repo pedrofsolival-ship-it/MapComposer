@@ -57,6 +57,16 @@ pub struct SimboloLinha {
     pub meio: Option<Meio>,
 }
 
+impl SimboloLinha {
+    /// De que lado da linha estão os símbolos repetidos: positivo à direita de quem a segue (y para
+    /// baixo), negativo à esquerda e zero se for dos dois.
+    pub fn lado(&self) -> f64 {
+        let ys: Vec<f64> = self.meio.iter().flat_map(|m| &m.ponto.elementos).flat_map(|e| &e.1).flat_map(|t| &t.pontos).map(|p| p[1]).collect();
+        let media = ys.iter().sum::<f64>() / ys.len().max(1) as f64;
+        if media.abs() > 0.02 * self.largura { media.signum() } else { 0.0 }
+    }
+}
+
 /// Símbolo repetido ao longo de uma linha.
 #[derive(Debug)]
 pub struct Meio {

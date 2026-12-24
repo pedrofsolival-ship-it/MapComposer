@@ -79,7 +79,8 @@ impl<T: Copy + Send + Sync> Grelha<T> {
         Grelha { largura: self.largura, altura: self.altura, v: origem.par_iter().map(|&k| self.v[k as usize]).collect() }
     }
 
-    fn transposta(&self) -> Self {
+    /// Com as linhas no lugar das colunas.
+    pub fn transposta(&self) -> Self {
         let (l, a) = (self.largura, self.altura);
         let mut v = Vec::with_capacity(l * a);
         for x in 0..l {
@@ -202,13 +203,40 @@ impl Mascara {
     /// Os píxeis a não mais do que r da máscara.
     pub fn dilatar(&self, r: f64) -> Self {
         let q = (r * r) as f32 + 1e-3;
-        self.nao().distancias().0.de(|d| d <= q)
+        self.por_ladrilhos(r, |m| m.nao().distancias().0.de(|d| d <= q))
     }
 
     /// Os píxeis da máscara a mais do que r de fora dela.
     pub fn erodir(&self, r: f64) -> Self {
         let q = (r * r) as f32 + 1e-3;
-        self.distancias().0.de(|d| d > q)
+        self.por_ladrilhos(r, |m| m.distancias().0.de(|d| d > q))
+    }
+
+    /// Faz uma operação que só depende dos píxeis até à distância r, parte a parte. As partes todas
+    /// cheias ou todas vazias, que são quase todas, ficam como estão.
+    fn por_ladrilhos(&self, r: f64, fazer: impl Fn(&Self) -> Self + Sync) -> Self {
+        const LADO: usize = 256;
+        let (l, a, margem) = (self.largura, self.altura, r.max(0.0).ceil() as usize + 1);
+        let mut saida = Grelha::nova(l, a, false);
+        saida.v.par_chunks_mut(l * LADO).enumerate().for_each(|(k, faixa)| {
+            let (y0, y1) = (k * LADO, ((k + 1) * LADO).min(a));
+            for x0 in (0..l).step_by(LADO) {
+                let x1 = (x0 + LADO).min(l);
+                let j = Janela {
+                    x0: x0.saturating_sub(margem) as i32, y0: y0.saturating_sub(margem) as i32,
+                    x1: (x1 + margem).min(l) as i32, y1: (y1 + margem).min(a) as i32,
+                };
+                let parte = self.recortar(j);
+                let primeiro = parte.v[0];
+                let igual = parte.v.iter().all(|&v| v == primeiro);
+                let feita = if igual { parte } else { fazer(&parte) };
+                for y in y0..y1 {
+                    let de = (y - j.y0 as usize) * feita.largura + x0 - j.x0 as usize;
+                    faixa[(y - y0) * l + x0..(y - y0) * l + x1].copy_from_slice(&feita.v[de..de + x1 - x0]);
+                }
+            }
+        });
+        saida
     }
 
     /// A parte da máscara em que cabe um disco de raio r.
@@ -305,8 +333,42 @@ impl Mascara {
         self.ou(&buracos)
     }
 
-    /// Reduz os traços a linhas com um píxel de espessura (Zhang e Suen).
+    /// Reduz os traços a linhas com um píxel de espessura.
+    ///
+    /// O método de Zhang e Suen dá linhas mais limpas, mas apaga traços inclinados com dois píxeis de
+    /// largura. Nesses sítios fica o resultado do de Guo e Hall.
     pub fn esqueleto(&self) -> Self {
+        let limpo = self.adelgacar(|p, vez| {
+            let n = p.iter().filter(|&&b| b).count();
+            let grupos = (0..8).filter(|&i| !p[i] && p[(i + 1) % 8]).count();
+            let (c, e, b, d) = (p[0], p[6], p[4], p[2]);
+            (2..=6).contains(&n) && grupos == 1
+                && if vez == 0 { !(c && d && b) && !(d && b && e) } else { !(c && d && e) && !(c && b && e) }
+        });
+        let inteiro = self.adelgacar(|p, vez| {
+            let grupos = [0, 2, 4, 6].iter().filter(|&&i| !p[i] && (p[i + 1] || p[(i + 2) % 8])).count();
+            let pares = |de: usize| (0..4).filter(|i| p[(2 * i + de) % 8] || p[(2 * i + de + 1) % 8]).count();
+            let i = if vez == 0 { 4 } else { 0 };
+            grupos == 1 && (2..=3).contains(&pares(7).min(pares(0))) && !((p[i] || p[i + 1] || !p[(i + 3) % 8]) && p[(i + 2) % 8])
+        });
+        // Perdeu-se um traço onde o outro resultado tem um que está mais longe do que a espessura.
+        let raio = self.distancias().0;
+        let perdidos = inteiro.com(&limpo.dilatar(3.0), |i, l| i && !l);
+        if !perdidos.v.contains(&true) {
+            return limpo;
+        }
+        let (longe, origem) = limpo.nao().distancias();
+        let mut sem = perdidos;
+        sem.v.par_iter_mut().enumerate().filter(|(_, p)| **p).for_each(|(k, p)| {
+            let r = if longe.v[k] < LONGE { raio.v[origem[k] as usize].sqrt() } else { 0.0 };
+            *p = longe.v[k].sqrt() > 1.6 * r + 2.0;
+        });
+        let sitios = sem.so_manchas(true, |m| m.area >= 4).dilatar(5.0);
+        inteiro.e(&sitios).ou(&limpo.menos(&sitios))
+    }
+
+    /// Tira os píxeis da orla que o critério indicar, em duas vezes alternadas, até não sair nenhum.
+    fn adelgacar(&self, sai: impl Fn([bool; 8], usize) -> bool + Sync) -> Self {
         let (l, a) = (self.largura + 2, self.altura + 2);
         let mut v = vec![false; l * a];
         for y in 0..self.altura {
@@ -317,14 +379,7 @@ impl Mascara {
         loop {
             let mut mudou = false;
             for vez in 0..2 {
-                let tirar: Vec<usize> = activos.par_iter().copied().filter(|&k| {
-                    let p = volta.map(|d| v[(k as isize + d) as usize]);
-                    let n = p.iter().filter(|&&b| b).count();
-                    let trocas = (0..8).filter(|&i| !p[i] && p[(i + 1) % 8]).count();
-                    let (c, e, b, d) = (p[0], p[6], p[4], p[2]);
-                    (2..=6).contains(&n) && trocas == 1
-                        && if vez == 0 { !(c && d && b) && !(d && b && e) } else { !(c && d && e) && !(c && b && e) }
-                }).collect();
+                let tirar: Vec<usize> = activos.par_iter().copied().filter(|&k| sai(volta.map(|d| v[(k as isize + d) as usize]), vez)).collect();
                 mudou |= !tirar.is_empty();
                 tirar.into_iter().for_each(|k| v[k] = false);
                 activos.retain(|&k| v[k]);
@@ -566,5 +621,27 @@ mod testes {
         let aberta = m.abrir(3.0);
         assert_eq!(aberta.em(10, 20), Some(false));
         assert_eq!(aberta.em(30, 13), Some(true));
+    }
+
+    #[test]
+    fn um_traco_inclinado_nao_desaparece() {
+        for largura in 1..6 {
+            let mut m = Mascara::nova(60, 60, false);
+            (5..50).for_each(|k| (0..largura).for_each(|d| m.por(k + d, k, true)));
+            let c = m.esqueleto().caminhos();
+            assert_eq!(c.len(), 1, "largura {largura}: {c:?}");
+            assert!(c[0].len() >= 40, "largura {largura}: {}", c[0].len());
+        }
+    }
+
+    #[test]
+    fn dilatar_e_erodir_por_partes_da_o_mesmo() {
+        let mut m = Mascara::nova(600, 300, false);
+        m.disco([255.0, 256.0], 20.0);
+        m.disco([500.0, 10.0], 4.0);
+        m.risco(&[[10.0, 250.0], [590.0, 262.0]], 3.0);
+        let q = 7.3f32 * 7.3 + 1e-3;
+        assert!(m.dilatar(7.3) == m.nao().distancias().0.de(|d| d <= q));
+        assert!(m.erodir(7.3) == m.distancias().0.de(|d| d > q));
     }
 }

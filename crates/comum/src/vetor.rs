@@ -84,7 +84,7 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
 }
 
 /// Curva de Bézier com as pontas e as direções dadas (Schneider), e o afastamento de cada ponto a ela.
-fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
+pub fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
     let (a, b) = (p[0], p[p.len() - 1]);
     let mut s = vec![0.0];
     for w in p.windows(2) {
@@ -167,12 +167,36 @@ fn troco(p: &[Ponto], a: &Ajuste, saida: &mut Anel) {
     }
 }
 
+/// Quatro curvas, se os pontos formarem um círculo.
+fn circulo(p: &[Ponto], a: &Ajuste) -> Option<Anel> {
+    let n = p.len() as f64;
+    let c = vezes(p.iter().fold([0.0; 2], |s, &q| soma(s, q)), 1.0 / n);
+    let r = p.iter().map(|&q| norma(menos(q, c))).sum::<f64>() / n;
+    if r > 4.0 * a.braco || p.iter().any(|&q| (norma(menos(q, c)) - r).abs() > (1.5 * a.tolerancia).max(0.12 * r).min(1.5)) {
+        return None;
+    }
+    const MAO: f64 = 0.552_284_75;
+    // Pela mesma ordem dos pontos.
+    let giro: f64 = (0..p.len()).map(|i| cruz(menos(p[i], c), menos(p[(i + 1) % p.len()], c))).sum::<f64>().signum();
+    let inicio = menos(p[0], c);
+    let base = inicio[1].atan2(inicio[0]);
+    Some((0..4).flat_map(|k| {
+        let em = |k: usize| { let t = base + giro * k as f64 * std::f64::consts::FRAC_PI_2; [r * t.cos(), r * t.sin()] };
+        let lado = |u: Ponto, s: f64| soma(u, vezes([-u[1] * giro, u[0] * giro], s * MAO));
+        let (u, v) = (em(k), em(k + 1));
+        [Vertice::em(soma(c, u), CURVA), Vertice::em(soma(c, lado(u, 1.0)), 0), Vertice::em(soma(c, lado(v, -1.0)), 0)]
+    }).collect())
+}
+
 /// Converte pontos seguidos numa linha de retas e curvas. Num contorno fechado não se repete o
 /// primeiro ponto, nem nos dados nem no resultado.
 pub fn vetorizar(pontos: &[Ponto], fechado: bool, a: &Ajuste) -> Anel {
     if pontos.len() < 6 {
         return if fechado { pontos.iter().map(|&p| Vertice::em(p, 0)).collect() }
             else { vec![Vertice::em(pontos[0], 0), Vertice::em(pontos[pontos.len() - 1], 0)] };
+    }
+    if let Some(anel) = fechado.then(|| circulo(pontos, a)).flatten() {
+        return anel;
     }
     let mut p = pontos.to_vec();
     let mut cantos = quinas(&p, fechado, a);
@@ -274,6 +298,14 @@ mod testes {
         let anel = vetorizar(&m.contornos()[0], true, &AJUSTE);
         assert!(anel.len() <= 24 && anel.iter().filter(|v| v.curvo()).count() >= 3, "{}", anel.len());
         assert!(maior_desvio(&anel, |p| ((p[0] - 50.0).hypot(p[1] - 50.0) - 35.0).abs()) < 1.2);
+    }
+
+    #[test]
+    fn um_circulo_pequeno_fica_redondo() {
+        let p: Vec<Ponto> = (0..60).map(|i| i as f64 * std::f64::consts::TAU / 60.0).map(|t| [30.0 + 9.0 * t.cos(), 20.0 - 9.0 * t.sin()]).collect();
+        let anel = vetorizar(&p, true, &AJUSTE);
+        assert_eq!(anel.len(), 12);
+        assert!(maior_desvio(&anel, |p| ((p[0] - 30.0).hypot(p[1] - 20.0) - 9.0).abs()) < 0.1);
     }
 
     #[test]

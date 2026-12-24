@@ -6,13 +6,61 @@ use mapcomposer_comum::vetor::{cruzamento, reta, vetorizar, Ajuste};
 use rayon::prelude::*;
 
 use super::cores::Cor::{self, *};
+use super::tramas::{encostar, Manchas, Trama};
 
 /// Da cor impressa por cima para a de baixo, com o símbolo da área.
-const ORDEM: [(Cor, &str); 17] = [
-    (Roxo, "714"), (Edificio, "521"), (Cobertura, "522"), (Transito, "501.11"), (Pavimento, "501.5"), (Agua, "301.3"),
+const ORDEM: [(Cor, &str); 22] = [
+    (Roxo, "714"), (Edificio, "521"), (Cobertura, "522"), (Transito, "501.11"),
+    (PavimentoComArvores, "501.3"), (PavimentoComPontos, "501.30"), (Pavimento, "501.5"), (Agua, "301.3"),
     (Azul, "301.1"), (AguaPouca, "302.1"), (Rocha, "214"), (Interdita, "520"), (VerdeEscuro, "411"), (Verde, "410"),
-    (Verde60, "408"), (Verde30, "406"), (TerrenoAberto, "401"), (TerrenoIrregular, "403"), (Branco, "405"),
+    (Verde60, "408"), (Verde30, "406"), (AbertoComArvores, "402"), (TerrenoAberto, "401"),
+    (IrregularComArvores, "404"), (Areia, "213"), (TerrenoIrregular, "403"), (Branco, "405"),
 ];
+
+/// O símbolo com a mesma cor e sem a trama.
+pub fn sem_trama(codigo: &str) -> &str {
+    match codigo {
+        "402" => "401",
+        "404" | "213" => "403",
+        "501.3" | "501.30" => "501.5",
+        _ => codigo,
+    }
+}
+
+/// Junta as tramas às superfícies. Devolve as que não têm cor própria: símbolo e polígonos.
+pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64) -> Vec<(String, Vec<Anel>)> {
+    let ajuste = Ajuste { braco: 0.36 * mm, tolerancia: 0.06 * mm, angulo: 38.0 };
+    let nada = Mascara::nova(superficies.largura, superficies.altura, false);
+    let mut soltas = Vec::new();
+    if tramas.is_empty() {
+        return soltas;
+    }
+    let manchas = Manchas::de(superficies);
+    for t in tramas {
+        let zona = encostar(&t, &manchas);
+        match ORDEM.iter().find(|o| t.fundo.is_some() && o.1 == t.codigo) {
+            Some(&(cor, _)) => superficies.v.par_iter_mut().zip(&zona.v).filter(|(_, z)| **z).for_each(|(c, _)| *c = cor),
+            None => soltas.extend(poligonos(&zona.fechar(0.1 * mm), &nada, &nada, mm, &ajuste).into_iter().map(|p| (t.codigo.clone(), p))),
+        }
+    }
+    soltas
+}
+
+/// As partes de uma tinta de traços que são áreas. O que é estreito é um traço.
+fn largas(tinta: &Mascara, cores: &Grelha<Cor>, cor: Cor, mm: f64) -> Mascara {
+    if cor != Verde {
+        return tinta.abrir(0.25 * mm).dilatar(1.5).e(tinta);
+    }
+    // Uma sebe com uma vedação a meio só é larga se se juntarem os dois lados.
+    let preto = cores.de(|c| c == Preto);
+    let ponte = tinta.dilatar(0.14 * mm).e(&preto).ou(tinta);
+    let nucleo = ponte.abrir(0.25 * mm);
+    let (etiquetas, manchas) = tinta.abrir(0.12 * mm).manchas(false);
+    let mut dentro = vec![0usize; manchas.len() + 1];
+    etiquetas.v.iter().zip(&nucleo.v).filter(|(_, n)| **n).for_each(|(e, _)| dentro[*e as usize] += 1);
+    let partes = etiquetas.de(|e| e > 0 && dentro[e as usize] as f64 > 0.5 * manchas[e as usize - 1].area as f64);
+    partes.ou(&nucleo).dilatar(1.5).e(tinta)
+}
 
 /// A cor da área em cada píxel. `escondido`: onde há símbolos que não deixam ver a área.
 pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelha<Cor> {
@@ -22,7 +70,7 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
     let partes: Vec<Mascara> = ORDEM.par_iter().map(|&(cor, _)| {
         let mut m = cores.com(escondido, |c, e| c == cor && !e);
         if cor.de_traco() {
-            m = m.abrir(0.25 * mm).dilatar(1.5).e(&m); // o que é estreito é um traço
+            m = largas(&m, cores, cor, mm);
         }
         // Os meios-tons entre duas cores fazem fios com um ou dois píxeis.
         let m = if cor.de_traco() { m.abrir(0.06 * mm) } else { m.abrir(0.06 * mm).ou(&m.e(&junto)) };
@@ -49,23 +97,27 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
 }
 
 /// Os polígonos, de baixo para cima: símbolo e anéis, com o de fora primeiro.
-pub fn extrair_areas(mapa: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Vec<(&'static str, Vec<Anel>)> {
+pub fn extrair_areas(mapa: &Grelha<Cor>, cores: &Grelha<Cor>, escondido: &Mascara, apagado: &Mascara, mm: f64) -> Vec<(&'static str, Vec<Anel>)> {
     let ajuste = Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0 };
     // As cores de baixo continuam um pouco por baixo das de cima, para não ficarem frestas.
     let mut acima = Grelha::nova(mapa.largura, mapa.altura, false);
+    // O contorno roxo vê-se: a área não continua por baixo do muro que tiver ao lado.
+    let roxo = cores.de(|c| matches!(c, Roxo | RoxoEscuro)).fechar(0.3 * mm);
     let mascaras: Vec<Mascara> = ORDEM.iter().map(|&(cor, _)| {
         let propria = mapa.de(|c| c == cor);
         // As que têm contorno acabam no limite certo: ele também se desenharia por cima das outras.
-        let inteira = if matches!(cor, Branco | Edificio | Cobertura | Roxo) { propria.clone() } else { propria.ou(&propria.dilatar(0.15 * mm).e(&acima)) };
+        let inteira = if cor == Roxo {
+            propria.e(&roxo)
+        } else if matches!(cor, Branco | Edificio | Cobertura) { propria.clone() } else { propria.ou(&propria.dilatar(0.15 * mm).e(&acima)) };
         acima = acima.ou(&propria);
         inteira
     }).collect();
     mascaras.par_iter().zip(ORDEM).rev().flat_map_iter(|(m, (_, codigo))| {
-        poligonos(m, escondido, mm, &ajuste).into_iter().map(move |p| (codigo, p))
+        poligonos(m, escondido, apagado, mm, &ajuste).into_iter().map(move |p| (codigo, p))
     }).collect()
 }
 
-fn poligonos(mascara: &Mascara, escondido: &Mascara, mm: f64, ajuste: &Ajuste) -> Vec<Vec<Anel>> {
+fn poligonos(mascara: &Mascara, escondido: &Mascara, apagado: &Mascara, mm: f64, ajuste: &Ajuste) -> Vec<Vec<Anel>> {
     let limpa = mascara.tapar(|b| (b.area as f64) < 0.05 * mm * mm);
     let (_, manchas) = limpa.manchas(false);
     let etiquetas = limpa.manchas(false).0;
@@ -74,12 +126,31 @@ fn poligonos(mascara: &Mascara, escondido: &Mascara, mm: f64, ajuste: &Ajuste) -
         let forma = etiquetas.recortar(j).de(|e| e == m.etiqueta);
         let mut aneis: Vec<(f64, Anel)> = forma.contornos().iter().map(|c| {
             let pontos: Vec<Ponto> = c.iter().map(|p| [p[0] + j.x0 as f64, p[1] + j.y0 as f64]).collect();
-            let pontos = continuar_por_baixo(pontos, escondido, mm);
+            let pontos = continuar_por_baixo(saltar(pontos, apagado, mm), escondido, mm);
             (area(&pontos).abs(), vetorizar(&pontos, true, ajuste))
         }).filter(|(a, anel)| *a > 0.03 * mm * mm && vertices(anel).len() >= if anel.iter().any(|v| v.curvo()) { 2 } else { 3 }).collect();
         aneis.sort_by(|a, b| b.0.total_cmp(&a.0));
         (!aneis.is_empty()).then(|| aneis.into_iter().map(|a| a.1).collect())
     }).collect()
+}
+
+/// Entre as riscas de uma trama, o contorno vai a direito de uma parte à vista à seguinte.
+fn saltar(mut p: Vec<Ponto>, apagado: &Mascara, mm: f64) -> Vec<Ponto> {
+    let tapado = |q: Ponto| apagado.em(q[0].round() as i32, q[1].round() as i32).unwrap_or(false);
+    let Some(inicio) = p.iter().position(|&q| !tapado(q)) else { return p };
+    p.rotate_left(inicio);
+    let (mut saida, mut k) = (Vec::with_capacity(p.len()), 0);
+    while k < p.len() {
+        let fim = (k..p.len()).find(|&i| !tapado(p[i])).unwrap_or(p.len());
+        if fim > k && norma(menos(p[fim % p.len()], p[k])) < 0.6 * mm {
+            saida.extend(a_direito(p[k - 1], p[fim % p.len()]));
+        } else {
+            saida.extend(&p[k..fim]);
+        }
+        saida.extend(p.get(fim));
+        k = fim + 1;
+    }
+    saida
 }
 
 /// Onde uma árvore tapa o contorno, os lados que se veem continuam a direito até se cruzarem.
@@ -113,8 +184,10 @@ fn continuar_por_baixo(mut p: Vec<Ponto>, escondido: &Mascara, mm: f64) -> Vec<P
             continue;
         };
         let (de, ate) = (antes[antes.len() - 1], depois[0]);
+        let coberto = |q: Ponto| (-2..=2).any(|dy| (-2..=2).any(|dx| escondido.em(q[0].round() as i32 + dx, q[1].round() as i32 + dy).unwrap_or(true)));
         let quina = cruzamento(r, s).filter(|&x| {
-            escalar(menos(x, de), r.1) > -1.5 && escalar(menos(ate, x), s.1) > -1.5 && escondido.em(x[0].round() as i32, x[1].round() as i32).unwrap_or(true)
+            escalar(menos(x, de), r.1) > -1.5 && escalar(menos(ate, x), s.1) > -1.5 && coberto(x)
+                && a_direito(de, x).chain(a_direito(x, ate)).all(coberto)
         });
         // Sem cruzamento à vista, só se vai a direito se os dois lados forem o mesmo.
         let mesmo = escalar(r.1, s.1) > 0.97 && escalar(unitario(menos(ate, de)), r.1) > 0.97;

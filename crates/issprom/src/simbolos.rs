@@ -21,6 +21,8 @@ pub const PILAR_ALONGADO: &str = "522.2";
 pub const PONTO_REDONDO: &str = "204.9";
 /// Pavimento com uma trama de pontos cinzentos.
 pub const PONTOS_CINZENTOS: &str = "501.30";
+/// A mesma trama sem o pavimento, para pôr sobre outra cor.
+pub const PONTOS_CINZENTOS_SOLTOS: &str = "501.31";
 
 fn por(e: &mut Element, atributo: &str, valor: impl ToString) {
     e.attributes.insert(atributo.into(), valor.to_string());
@@ -51,7 +53,12 @@ pub fn completar(f: &mut Ficheiro) -> Resultado<()> {
         em_todos(s, "line_symbol", |l| l.children.retain(|c| c.as_element().is_none_or(|c| c.name != "mid_symbol")));
     })?;
     f.acrescentar_simbolo("501.1", BORDO_DE_CAMINHO, "Unpaved footpath or track, edge", |s| {
-        em_todos(s, "line_symbol", |l| por(l, "line_width", 140));
+        em_todos(s, "line_symbol", |l| {
+            por(l, "line_width", 140);
+            l.attributes.insert("dashed".into(), "true".into());
+            por(l, "dash_length", 2000);
+            por(l, "break_length", 250);
+        });
     })
 }
 
@@ -66,6 +73,8 @@ pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
         match s.attributes.get("code").map(String::as_str) {
             Some("521.3") => em_todos(s, "area_symbol", |a| por(a, "inner_color", cinzento)), // o modelo tem 60 %
             // Raio interior e espessura dos anéis e largura das sebes, medidos em exportações do OCAD.
+            // O OCAD roda qualquer símbolo pontual; o Mapper, só os que o dizem.
+            Some("311") => em_todos(s, "point_symbol", |p| por(p, "rotatable", true)),
             Some("530") => em_todos(s, "point_symbol", |p| {
                 por(p, "inner_radius", 280);
                 por(p, "outer_width", 220);
@@ -102,6 +111,7 @@ pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
         em_todos(s, "point_symbol", |p| por(p, "inner_radius", 240));
     })?;
     f.acrescentar_simbolo("501.3", PONTOS_CINZENTOS, "Paved area with gray dots", |s| em_todos(s, "point_symbol", |p| por(p, "inner_color", cinzento)))?;
+    f.acrescentar_simbolo(PONTOS_CINZENTOS, PONTOS_CINZENTOS_SOLTOS, "Gray dots", |s| em_todos(s, "area_symbol", |a| por(a, "inner_color", -1)))?;
     f.acrescentar_simbolo("521.3", TRIANGULO, "Bridge or tunnel entrance (ISSprOM 2019-2: 512.1)", |s| {
         em_todos(s, "area_symbol", |a| por(a, "inner_color", preto));
     })?;

@@ -8,24 +8,32 @@ use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
-use mapcomposer_comum::omap::{Ficheiro, Resultado};
+use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
 use mapcomposer_issprom::{completar, escolher_brancos, fixo, norma};
 
-const AJUDA: &str = "Uso: mapcomposer acertar --mapa ENTRADA.omap --imagem IMAGEM.png --ppp N [opções]
+const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 
-Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
+  converter    da imagem ao mapa vetorial, já ajustado (reconhecer e depois acertar)
+               --imagem, --ppp, --simbolos, --saida
+  reconhecer   só o reconhecimento dos símbolos
+               --imagem, --ppp, --simbolos, --saida
+  acertar      ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois
+               --mapa, --imagem, --ppp
 
-  --mapa FICHEIRO        mapa .omap a ajustar
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
+  --simbolos FICHEIRO    conjunto de símbolos ISSprOM do OpenOrienteering Mapper (.omap)
+  --tramas FICHEIRO      PNG a criar com os pontos e as riscas das tramas a branco
+  --mapa FICHEIRO        mapa .omap a ajustar
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
   --recorte X,Y,L,A      trabalha só nesta parte da imagem, em píxeis
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
-                         c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
+                         c: conferência e acerto do que mudou;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
+                         (por omissão: rrdtrscrcrpe em converter, rrdtrrccr em acertar)
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -48,14 +56,17 @@ impl Opcoes {
         self.opcional(nome).ok_or_else(|| format!("Falta --{nome}"))
     }
 
+    fn ppp(&self) -> Resultado<f64> {
+        Ok(self.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?)
+    }
+
     fn opcional(&self, nome: &str) -> Option<&str> {
         self.0.get(nome).map(String::as_str)
     }
 }
 
 fn acertar(o: &Opcoes) -> Resultado<()> {
-    let inicio = Instant::now();
-    let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
+    let ppp = o.ppp()?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
     completar(&mut ficheiro)?;
     let mut imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
@@ -78,7 +89,14 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
         }
     }
     let conta = mascara.map(|m| m.rgb.iter().map(|c| c[0] < 128).collect());
-    let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), &objetos, ppp)?;
+    ajustar(o, ficheiro, imagem, conta, &objetos, "rrdtrrccr")
+}
+
+/// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
+fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
+    let inicio = Instant::now();
+    let ppp = o.ppp()?;
+    let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), objetos, ppp)?;
     mapa.aprender_cores();
     let norma = norma();
     let mostrar = |mapa: &Mapa, passo: &str| {
@@ -87,7 +105,7 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or("rrdtrrccr").chars() {
+    for passo in o.opcional("passos").unwrap_or(passos).chars() {
         match passo {
             'r' => {
                 mapa.refinar(1, None, &fixo);
@@ -147,23 +165,35 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     Ok(())
 }
 
-fn reconhecer(o: &Opcoes) -> Resultado<()> {
+/// Reconhece os símbolos da imagem. Com `ajuste`, segue logo para o acerto.
+fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     let inicio = Instant::now();
-    let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
+    let ppp = o.ppp()?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
     mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
-    ficheiro.gravar(o.obrigatoria("saida")?, &objetos, ppp)?;
+    let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
+    let objetos = achado.objetos;
+    let saida = o.obrigatoria("saida")?;
+    if let Some(saida) = o.opcional("tramas") {
+        let t = &achado.tramas;
+        Imagem { largura: t.largura, altura: t.altura, rgb: t.v.iter().map(|&t| [if t { 255 } else { 0 }; 3]).collect() }.gravar(saida)?;
+    }
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
-    Ok(())
+    if ajuste {
+        let conta = achado.tramas.v.iter().map(|t| !t).collect();
+        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpe")
+    } else {
+        ficheiro.gravar(saida, &objetos, ppp)
+    }
 }
 
 fn main() -> ExitCode {
     let mut argumentos = std::env::args().skip(1);
     let resultado = match argumentos.next().as_deref() {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
-        Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o)),
+        Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, false)),
+        Some("converter") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, true)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())

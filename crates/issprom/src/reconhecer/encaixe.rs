@@ -311,14 +311,29 @@ impl Observada {
         let azul = self.tinta(Cor::Azul, 40.0, 110.0);
         if azul.v.iter().any(|&v| v > 0.9) {
             let livre = self.livre(&[Cor::Preto, Cor::Verde], &azul);
-            let quadro: Vec<Setor> = (0..4).map(|k| Setor::traco(mm, [-0.4, 0.325, 0.4, 0.325], 0.18, PI / 2.0 * k as f64)).collect();
-            let fora: Vec<Setor> = (0..4).map(|k| Setor::traco(mm, [-0.4, 0.56, 0.4, 0.56], 0.1, PI / 2.0 * k as f64)).collect();
+            let lados = |y: f64, largura: f64, giro: f64| -> Vec<Setor> {
+                (0..4).map(|k| Setor::traco(mm, [-0.4, y, 0.4, y], largura, giro + PI / 2.0 * k as f64)).collect()
+            };
+            // O quadrado pode estar rodado.
+            const GIROS: usize = 18;
+            let giros: Vec<(f64, Vec<Setor>, Vec<Setor>)> = (0..GIROS).map(|k| {
+                let giro = PI / 2.0 * k as f64 / GIROS as f64;
+                (giro, lados(0.325, 0.18, giro), lados(0.56, 0.1, giro))
+            }).collect();
+            let quadrado = |s: &Sitio| {
+                giros.iter().filter_map(|(giro, quadro, fora)| {
+                    let p = s.pintados(&azul, quadro, 0.7, 0.6, 0)?;
+                    (s.sujos(&azul, fora, 0.4).0 <= 1).then_some((p.nota, *giro))
+                }).max_by(|a, b| a.0.total_cmp(&b.0))
+            };
             let vazio = Setor::disco(mm, 0.12);
             let onde = azul.media(0.45 * mm).de(|v| v > 0.3 && v < 0.95);
             achados.extend(procurar(&onde, &livre, margem, 0.6 * mm, 0.7, |s| {
-                let p = s.pintados(&azul, &quadro, 0.7, 0.6, 0)?;
-                (s.media(&azul, &vazio).0 < 0.3 && s.sujos(&azul, &fora, 0.4).0 <= 1).then_some(p.nota)
-            }).into_iter().map(|(_, x, y)| Achado { codigo: "311", x, y, angulo: 0.0 }));
+                (s.media(&azul, &vazio).0 < 0.3).then(|| quadrado(s)).flatten().map(|q| q.0)
+            }).into_iter().map(|(_, x, y)| {
+                let angulo = quadrado(&Sitio { x: x.round() as i32, y: y.round() as i32, livre: &livre }).map_or(0.0, |q| q.1);
+                Achado { codigo: "311", x, y, angulo }
+            }));
         }
         achados
     }
