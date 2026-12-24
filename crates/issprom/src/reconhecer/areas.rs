@@ -60,9 +60,9 @@ fn largas(tinta: &Mascara, cores: &Grelha<Cor>, cor: Cor, mm: f64) -> Mascara {
     if cor != Verde {
         return tinta.abrir(0.25 * mm).dilatar(1.5).e(tinta);
     }
-    // Uma sebe com uma vedação a meio só é larga se se juntarem os dois lados.
-    let preto = cores.de(|c| c == Preto);
-    let ponte = tinta.dilatar(0.14 * mm).e(&preto).ou(tinta);
+    // Uma sebe com uma vedação ou uma curva de nível a meio só é larga se se juntarem os dois lados.
+    let traco = cores.de(|c| matches!(c, Preto | Castanho));
+    let ponte = tinta.dilatar(0.14 * mm).e(&traco).ou(tinta);
     let nucleo = ponte.abrir(0.25 * mm);
     let (etiquetas, manchas) = tinta.abrir(0.12 * mm).manchas(false);
     let mut dentro = vec![0usize; manchas.len() + 1];
@@ -77,6 +77,7 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
     // Do que fica quase todo debaixo de um símbolo só se veem bocadinhos.
     let junto = escondido.dilatar(2.0);
     let preto = cores.de(|c| c == Preto);
+    let traco = cores.de(|c| matches!(c, Preto | Castanho));
     let partes: Vec<Mascara> = ORDEM.par_iter().map(|&(cor, _)| {
         let mut m = cores.com(escondido, |c, e| c == cor && !e);
         if cor.de_traco() {
@@ -94,7 +95,7 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
         // Um passeio com um caminho tracejado ao meio fica em bocados: contam juntos. Os cinzentos dos
         // edifícios e o branco também aparecem nas beiras dos traços pretos.
         let aos_bocados = !matches!(cor, Edificio | Cobertura | Branco);
-        let (grupos, _) = m.dilatar(0.14 * mm).e(&preto).ou(&m).manchas(false);
+        let (grupos, _) = m.dilatar(0.14 * mm).e(&traco).ou(&m).manchas(false);
         let mut do_grupo = vec![0usize; grupos.v.iter().max().map_or(0, |&g| g as usize) + 1];
         let mut grupo_de = vec![0usize; manchas.len() + 1];
         for ((&e, &g), _) in etiquetas.v.iter().zip(&grupos.v).zip(&m.v).filter(|(_, m)| **m) {
@@ -113,7 +114,35 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
         mapa.v.par_iter_mut().zip(&m.v).filter(|(_, m)| **m).for_each(|(c, _)| *c = cor);
     }
     let falta = mapa.de(|c| c == Preto);
-    if falta.v.iter().all(|&f| f) { mapa.de(|_| Branco) } else { mapa.preencher(&falta) }
+    if falta.v.iter().all(|&f| f) { mapa.de(|_| Branco) } else { preencher(&mapa, &falta, &preto.ou(escondido)) }
+}
+
+/// Dá a cada píxel em falta a cor da área mais próxima, sem passar para o outro lado de um traço preto: uma tira
+/// estreita ao longo de um edifício é do que continua para lá dela, e não do edifício.
+fn preencher(mapa: &Grelha<Cor>, falta: &Mascara, preto: &Mascara) -> Grelha<Cor> {
+    let l = mapa.largura;
+    let (_, origem) = falta.distancias();
+    let (lados, manchas) = preto.nao().manchas(true);
+    // Os lados em que há píxeis cuja área mais próxima fica do outro lado do traço, e os que têm alguma área.
+    let mut trocados = vec![0usize; manchas.len() + 1];
+    let mut com_area = vec![false; manchas.len() + 1];
+    for (k, &lado) in lados.v.iter().enumerate().filter(|(_, l)| **l > 0) {
+        let lado = lado as usize;
+        com_area[lado] |= !falta.v[k];
+        trocados[lado] += usize::from(lados.v[origem[k] as usize] as usize != lado);
+    }
+    let mut saida = mapa.clone();
+    saida.v.par_iter_mut().zip(&origem).for_each(|(c, &o)| *c = mapa.v[o as usize]);
+    let quais: Vec<_> = manchas.iter().filter(|m| com_area[m.etiqueta as usize] && trocados[m.etiqueta as usize] > 0).collect();
+    let certos: Vec<(usize, Cor)> = quais.par_iter().flat_map_iter(|m| {
+        let j = m.janela;
+        let lado = lados.recortar(j).de(|e| e == m.etiqueta);
+        let (_, perto) = lado.com(&falta.recortar(j), |dentro, falta| !dentro || falta).distancias();
+        let global = move |k: usize| (j.y0 as usize + k / j.largura()) * l + j.x0 as usize + k % j.largura();
+        lado.v.into_iter().enumerate().filter(|(_, dentro)| *dentro).map(|(k, _)| (global(k), mapa.v[global(perto[k] as usize)])).collect::<Vec<_>>()
+    }).collect();
+    certos.into_iter().for_each(|(k, c)| saida.v[k] = c);
+    saida
 }
 
 /// Os polígonos, de baixo para cima: símbolo e anéis, com o de fora primeiro.
@@ -230,4 +259,26 @@ fn a_direito(p: Ponto, q: Ponto) -> impl Iterator<Item = Ponto> {
 
 fn area(p: &[Ponto]) -> f64 {
     (0..p.len()).map(|i| { let q = p[(i + 1) % p.len()]; p[i][0] * q[1] - q[0] * p[i][1] }).sum::<f64>() / 2.0
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn uma_tira_ao_longo_de_um_edificio_nao_e_do_edificio() {
+        // Um edifício, o contorno preto e, para lá dele, um canal branco com uma parte tão estreita que se perdeu.
+        let mut mapa = Grelha::nova(40, 60, Preto);
+        let mut preto = Mascara::nova(40, 60, false);
+        for y in 0..60 {
+            (0..15).for_each(|x| mapa.por(x, y, Edificio));
+            (15..18).for_each(|x| preto.por(x, y, true));
+            (24..40).for_each(|x| preto.por(x, y, true));
+        }
+        (45..60).for_each(|y| (18..24).for_each(|x| mapa.por(x, y, Branco)));
+        let cheio = preencher(&mapa, &mapa.de(|c| c == Preto), &preto);
+        assert_eq!(cheio.em(19, 5), Some(Branco));
+        assert_eq!(cheio.em(15, 5), Some(Edificio));
+        assert_eq!(cheio.em(5, 5), Some(Edificio));
+    }
 }

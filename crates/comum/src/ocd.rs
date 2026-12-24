@@ -24,6 +24,9 @@ const TEXTO: u8 = 4;
 const CURVA: u32 = 1;
 const TRACO: u32 = 32;
 const FIM_DE_ANEL: u32 = 16;
+/// Marca do OCAD, no y: dali partem os símbolos da linha, a começar a meio intervalo. (A das quinas, 1, põe o
+/// primeiro à distância das pontas.)
+const PONTO_DE_TRACO: i32 = 8;
 
 /// Dados com os números do menos para o mais significativo, como o OCAD os lê.
 #[derive(Default)]
@@ -110,7 +113,8 @@ fn coordenadas(objeto: &Element, area: bool) -> Vec<(i32, i32)> {
         let marca = v.next().unwrap_or(0) as u32;
         // Numa curva, os dois pontos seguintes ao da marca são os que lhe dão a forma.
         let em_x = [0, 2, 1][em_curva];
-        let em_y = if em_curva > 0 { 0 } else { i32::from(marca & TRACO != 0) | if anel_novo { 2 } else { 0 } };
+        let traco = if marca & TRACO != 0 { PONTO_DE_TRACO } else { 0 };
+        let em_y = if em_curva > 0 { 0 } else if anel_novo { traco | 2 } else { traco };
         saida.push((medida(x) << 8 | em_x, medida(-y) << 8 | em_y));
         em_curva = if em_curva > 0 { em_curva - 1 } else if marca & CURVA != 0 { 2 } else { 0 };
         anel_novo = area && marca & FIM_DE_ANEL != 0;
@@ -572,6 +576,6 @@ mod testes {
         };
         // O buraco começa com a marca 2 e o eixo dos y aponta para cima.
         assert_eq!(pontos(0), [(0, 0, 0, 0), (100, 0, 0, 0), (100, 101, 0, 0), (0, 0, 0, 0), (20, 10, 0, 2), (30, 10, 0, 0), (30, 20, 0, 0), (20, 10, 0, 0)]);
-        assert_eq!(pontos(1), [(0, 0, 0, 0), (50, 0, 1, 0), (100, -50, 2, 0), (100, -100, 0, 1), (300, -100, 0, 0)]);
+        assert_eq!(pontos(1), [(0, 0, 0, 0), (50, 0, 1, 0), (100, -50, 2, 0), (100, -100, 0, 8), (300, -100, 0, 0)]);
     }
 }

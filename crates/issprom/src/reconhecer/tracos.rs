@@ -61,12 +61,46 @@ impl Traco {
         unitario(menos(self.pontos[b], self.pontos[a]))
     }
 
+    /// Estica ou encolhe a ponta, a direito.
+    pub fn esticar(&mut self, fim: bool, quanto: f64, braco: usize) {
+        if !fim {
+            self.inverter();
+        }
+        let u = self.direcao(true, braco);
+        if quanto < 0.0 {
+            let fica = self.pontos.len().saturating_sub((-quanto).round() as usize).max(2);
+            self.pontos.truncate(fica);
+            self.larguras.truncate(fica);
+        } else {
+            let (p, w) = (self.pontos[self.pontos.len() - 1], self.larguras[self.larguras.len() - 1]);
+            for k in 1..=quanto.round() as usize {
+                self.pontos.push(soma(p, vezes(u, k as f64)));
+                self.larguras.push(w);
+            }
+        }
+        if !fim {
+            self.inverter();
+        }
+    }
+
+    /// A quina mais viva a não mais do que `alcance` pontos de k. A direção mede-se num braço para cada lado.
+    pub fn quina_perto(&self, k: usize, alcance: usize, braco: usize) -> Option<usize> {
+        let n = self.pontos.len();
+        let cosseno = |j: usize| {
+            let (antes, depois) = (menos(self.pontos[j], self.pontos[j - braco]), menos(self.pontos[j + braco], self.pontos[j]));
+            escalar(unitario(antes), unitario(depois))
+        };
+        (k.saturating_sub(alcance).max(braco)..(k + alcance + 1).min(n.saturating_sub(braco)))
+            .map(|j| (cosseno(j), j)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| m.0 < 0.8).map(|m| m.1)
+    }
+
     pub fn parte(&self, a: usize, b: usize) -> Self {
         Traco::novo(self.pontos[a..b].to_vec(), self.larguras[a..b].to_vec(), false)
     }
 
-    /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte.
-    pub fn por_largura(&self, limites: &[f64], mm: f64) -> Vec<(usize, Traco)> {
+    /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte. Uma mudança que não
+    /// chegue a `passageira` mm, com a mesma largura antes e depois, é outro traço que se encostou a este.
+    pub fn por_largura(&self, limites: &[f64], passageira: f64, mm: f64) -> Vec<(usize, Traco)> {
         let n = self.pontos.len();
         let meia = ((0.25 * mm) as usize).max(1);
         let mut classe: Vec<usize> = (0..n).map(|i| {
@@ -75,7 +109,12 @@ impl Traco {
         }).collect();
         loop {
             let t = trocos(&classe);
-            let Some(&(a, b)) = t.iter().filter(|(a, b)| b - a < n && ((b - a) as f64) < 0.9 * mm).min_by_key(|(a, b)| b - a) else { break };
+            let curta = |k: usize| {
+                let c = |k: usize| (t[k].1 - t[k].0) as f64;
+                let entre_iguais = k > 0 && k + 1 < t.len() && classe[t[k - 1].0] == classe[t[k + 1].0] && c(k - 1).min(c(k + 1)) > c(k);
+                t.len() > 1 && c(k) < if entre_iguais { passageira.max(0.9) } else { 0.9 } * mm
+            };
+            let Some((a, b)) = (0..t.len()).filter(|&k| curta(k)).map(|k| t[k]).min_by_key(|(a, b)| b - a) else { break };
             // Os pontos em cima de uma linha média não a interrompem: fica com a classe da parte maior ao lado.
             let k = t.iter().position(|&x| x == (a, b)).unwrap();
             let antes = k.checked_sub(1).map(|k| t[k]);
@@ -180,13 +219,26 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
     }
     // Onde há um risco ou um ponto encostado, só a beira do outro lado diz por onde passa a linha.
     let vizinhanca = (0.8 * mm) as usize;
-    for i in 0..n {
-        let largura = mediana(&larguras[i.saturating_sub(vizinhanca)..(i + vizinhanca + 1).min(n)]);
-        if larguras[i] > 1.25 * largura + 0.5 / mm {
-            let meia = largura * mm / 2.0;
-            let [a, b] = lados[i];
-            desvios[i] = (if a < b { a - meia } else { meia - b }).clamp(-0.12 * mm, 0.12 * mm);
-        }
+    let locais: Vec<f64> = (0..n).map(|i| mediana(&larguras[i.saturating_sub(vizinhanca)..(i + vizinhanca + 1).min(n)])).collect();
+    let largo = |i: usize| larguras[i] > 1.25 * locais[i] + 0.5 / mm;
+    let no_meio: Vec<Ponto> = (0..n).map(|i| soma(pontos[i], vezes(normais[i], desvios[i]))).collect();
+    // Mas um ponto inteiro sobra dos dois lados: vê-se pela reta entre o antes e o depois dele, que lhe passa ao meio.
+    let atravessa = |i: usize| -> bool {
+        let perto = (0.55 * mm) as usize;
+        let antes = (i.saturating_sub(perto)..i).rev().find(|&k| !largo(k)).and_then(|k| k.checked_sub(2));
+        let depois = (i..n.min(i + perto)).find(|&k| !largo(k)).map(|k| k + 2).filter(|&k| k < n);
+        let (Some(j), Some(k)) = (antes, depois) else { return false };
+        let u = unitario(menos(no_meio[k], no_meio[j]));
+        let d = menos(no_meio[j], pontos[i]);
+        let reta = escalar(d, [-u[1], u[0]]) * escalar([-u[1], u[0]], normais[i]).signum();
+        let [a, b] = lados[i];
+        let meia = locais[i] * mm / 2.0;
+        a + b < 0.72 * mm && (a - reta).min(b + reta) > meia + 0.08 * mm
+    };
+    for i in (0..n).filter(|&i| largo(i)).filter(|&i| !atravessa(i)).collect::<Vec<_>>() {
+        let meia = locais[i] * mm / 2.0;
+        let [a, b] = lados[i];
+        desvios[i] = (if a < b { a - meia } else { meia - b }).clamp(-0.12 * mm, 0.12 * mm);
     }
     // Alisa os desvios: num cruzamento, o traço que atravessa puxa a linha para o lado dele.
     let alisados: Vec<Ponto> = (0..n).map(|i| {
@@ -447,5 +499,25 @@ mod testes {
         let certo = 33f64.hypot(80.0);
         assert!((caminho[80] - certo).abs() < 0.02 * certo, "{} em vez de {certo}", caminho[80]);
         assert_eq!(caminho.len(), 81);
+    }
+
+    #[test]
+    fn a_linha_do_muro_passa_pelo_meio_do_ponto_inteiro_e_ao_lado_do_meio_ponto() {
+        const MM: f64 = 20.0;
+        let beira = |distancia: f64| (0.5 - distancia).clamp(0.0, 1.0) as f32;
+        for meio_ponto in [false, true] {
+            // Um muro de 0,28 mm em y = 20, com um ponto de 0,6 mm: inteiro, ou só a metade de baixo.
+            let mut cobertura = Grelha::nova(120, 40, 0f32);
+            for (x, y) in (0..120).flat_map(|x| (0..40).map(move |y| (x, y))) {
+                let (px, py) = (f64::from(x) - 60.0, f64::from(y) - 20.0);
+                let ponto = if meio_ponto && py < 0.0 { 0.0 } else { beira(px.hypot(py) - 0.3 * MM) };
+                let muro = if px.abs() < 50.0 { beira(py.abs() - 0.14 * MM) } else { 0.0 };
+                cobertura.por(x, y, ponto.max(muro));
+            }
+            let tracos = tracar(&cobertura.de(|c| c > 0.5), &cobertura, MM);
+            assert_eq!(tracos.len(), 1);
+            let fuga = tracos[0].pontos.iter().map(|p| (p[1] - 20.0).abs()).fold(0.0, f64::max);
+            assert!(fuga < 1.2, "a linha foge {fuga} px (meio ponto: {meio_ponto})");
+        }
     }
 }

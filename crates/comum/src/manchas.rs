@@ -333,6 +333,29 @@ impl Mascara {
         self.ou(&buracos)
     }
 
+    /// Acrescenta os píxeis de `dentro` até à distância r, dos mais próximos para os mais distantes, sem juntar o
+    /// que está separado: entre duas partes fica sempre uma linha por preencher.
+    pub fn engrossar(&self, dentro: &Self, r: f64) -> Self {
+        let distancia = self.nao().distancias().0;
+        let mut faltam: Vec<usize> = (0..self.v.len()).filter(|&k| !self.v[k] && dentro.v[k] && f64::from(distancia.v[k]) <= r * r + 1e-3).collect();
+        faltam.sort_by(|&a, &b| distancia.v[a].total_cmp(&distancia.v[b]));
+        let mut saida = self.clone();
+        loop {
+            let antes = faltam.len();
+            faltam.retain(|&k| {
+                let (x, y) = ((k % self.largura) as i32, (k / self.largura) as i32);
+                let vazio = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)].map(|(i, j)| saida.em(x + i, y + j) != Some(true));
+                // Um só grupo de vizinhos cheios, com uma só parte vazia à volta: não junta nem fecha nada.
+                let grupos = [0, 2, 4, 6].into_iter().filter(|&i| vazio[i] && !(vazio[i + 1] && vazio[(i + 2) % 8])).count();
+                saida.v[k] = grupos == 1;
+                !saida.v[k]
+            });
+            if faltam.len() == antes {
+                return saida;
+            }
+        }
+    }
+
     /// Reduz os traços a linhas com um píxel de espessura.
     ///
     /// O método de Zhang e Suen dá linhas mais limpas, mas apaga traços inclinados com dois píxeis de

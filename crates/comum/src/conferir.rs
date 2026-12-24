@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Forma, Janela, Tela, Tinta};
+use crate::desenho::{falhas_em, Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::{tipo_do_simbolo, Tipo};
 use crate::simbolos::Simbolo;
 use crate::refino::{pegas, Fixo};
+use crate::simbolos::{Simbolo, Tracejado};
 
 /// Píxeis errados a menos que justificam uma alteração.
 const GANHO: f64 = 3.0;
@@ -417,6 +418,10 @@ impl Conferente<'_> {
                 candidatos.retain(|c| largura(c) <= largura(&peca));
             }
         }
+        // Um tracejado com as falhas um pouco ao lado fica pior do que uma linha contínua, mas é um tracejado.
+        if tracejado(&peca).is_some() && self.falhas_a_vista(&peca) {
+            candidatos.retain(|c| tracejado(c).is_some());
+        }
         if candidatos.is_empty() {
             return;
         }
@@ -442,6 +447,30 @@ impl Conferente<'_> {
                 self.aceitar(i, nova, None);
             }
         }
+    }
+
+    /// Se a imagem mostra, ao longo da linha, pelo menos metade das falhas que o símbolo tem.
+    fn falhas_a_vista(&self, peca: &Peca) -> bool {
+        let (Some(t), Some(cor)) = (tracejado(peca), self.cor_do_codigo(&peca.codigo)) else { return false };
+        let mapa = self.vista.mapa;
+        let micra = mapa.mm / 1000.0;
+        let anel = &peca.aneis[0];
+        let p: Vec<Ponto> = lados(anel, false).into_iter().flat_map(|v| pontos_do_lado(anel, v)).collect();
+        let total: f64 = p.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
+        let previstas = falhas_em(total, t.traco * micra, t.falha * micra, t.meias_pontas);
+        // Para cada ponto, a que distância da cor do símbolo está a imagem, na linha e ao lado dela.
+        let perfil: Vec<[f32; 2]> = p.windows(2).filter(|w| w[0] != w[1]).map(|w| {
+            let u = unitario(menos(w[1], w[0]));
+            let em = |d: f64| {
+                let q = soma(w[0], vezes([-u[1], u[0]], d));
+                let (x, y) = (q[0].round() as i32, q[1].round() as i32);
+                let dentro = x >= 0 && y >= 0 && (x as usize) < mapa.imagem.largura && (y as usize) < mapa.imagem.altura;
+                if dentro { distancia(mapa.alvo(x, y), cor) } else { 0.0 }
+            };
+            let lado = 0.3 * mapa.mm;
+            [[-0.7, 0.0, 0.7].into_iter().map(em).fold(f32::MAX, f32::min), em(-lado).max(em(lado))]
+        }).collect();
+        previstas > 0.0 && interrupcoes(&perfil, 2.5 * t.falha * micra) as f64 >= (0.5 * previstas).max(1.0)
     }
 
     /// Símbolo da área com a cor que a imagem mostra onde esta está à vista, se for outra.
@@ -816,6 +845,20 @@ fn mediana(amostra: &mut [Rgb]) -> Rgb {
     })
 }
 
+/// Quantas vezes a linha se interrompe, sem contar as interrupções mais compridas do que o limite.
+/// O perfil tem, para cada ponto, a diferença entre a cor do símbolo e a da imagem, na linha e ao lado dela.
+fn interrupcoes(perfil: &[[f32; 2]], limite: f64) -> usize {
+    let clara = |p: &[f32; 2]| p[0] > 0.5 * p[1];
+    perfil.chunk_by(|a, b| clara(a) == clara(b)).filter(|g| clara(&g[0]) && (g.len() as f64) < limite).count()
+}
+
+fn tracejado(peca: &Peca) -> Option<Tracejado> {
+    match &*peca.simbolo {
+        Simbolo::Linha(l) => l.tracejado,
+        _ => None,
+    }
+}
+
 /// Pontos ao longo de um lado, a cerca de um píxel uns dos outros.
 fn pontos_do_lado(anel: &[Vertice], v: usize) -> Vec<Ponto> {
     if anel[v].curvo() {
@@ -1002,6 +1045,15 @@ mod testes {
         let mascara: Vec<bool> = (0..200).map(|k| (3..15).contains(&(k % 20)) && (2..8).contains(&(k / 20))).collect();
         let p = simplificar(&contorno(&mascara, 20), 0.8);
         assert!((4..=5).contains(&p.len()), "{p:?}");
+    }
+
+    #[test]
+    fn so_contam_as_interrupcoes_curtas() {
+        // Traços de 20 píxeis com falhas de 3, e no fim um espaço que já não é uma falha do símbolo.
+        let mut perfil: Vec<[f32; 2]> = (0..92).map(|k| [if k % 23 < 20 { 30.0 } else { 180.0 }, 200.0]).collect();
+        assert_eq!(interrupcoes(&perfil, 7.5), 4);
+        perfil.extend([[180.0, 200.0]; 12]);
+        assert_eq!(interrupcoes(&perfil, 7.5), 3);
     }
 
     #[test]

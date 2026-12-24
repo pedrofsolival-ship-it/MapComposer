@@ -382,15 +382,21 @@ impl Desenhador {
             return (0..=n as usize).map(|j| total * j as f64 / n).collect();
         }
         // Regra do OCAD, medida num mapa exportado por ele: entre dois pontos de traço ficam tantos símbolos quantos
-        // os que lá cabem, e a linha tem sempre pelo menos um, no troço mais comprido.
+        // os que lá cabem, a meio intervalo de cada ponto de traço; e a linha tem sempre pelo menos um, no troço
+        // mais comprido.
         let limites: Vec<f64> = [0.0].into_iter().chain(divisoes.iter().copied()).chain([total]).collect();
-        let saida: Vec<f64> = limites.windows(2)
-            .flat_map(|w| posicoes(w[1] - w[0], fim, passo, false).into_iter().map(move |d| w[0] + d)).collect();
+        let ultimo = limites.len() - 2;
+        let no_troco = |i: usize, sempre: bool| {
+            let pontas = [i == 0, i == ultimo].map(|ponta| if ponta { fim } else { passo / 2.0 });
+            let de = limites[i];
+            posicoes(limites[i + 1] - de, pontas, passo, sempre).into_iter().map(move |d| de + d)
+        };
+        let saida: Vec<f64> = (0..=ultimo).flat_map(|i| no_troco(i, false)).collect();
         if !saida.is_empty() || !meio.sempre {
             return saida;
         }
-        limites.windows(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
-            .map(|w| posicoes(w[1] - w[0], fim, passo, true).into_iter().map(|d| w[0] + d).collect()).unwrap_or_default()
+        let comprido = |i: usize| limites[i + 1] - limites[i];
+        (0..=ultimo).max_by(|&i, &j| comprido(i).total_cmp(&comprido(j))).map(|i| no_troco(i, true).collect()).unwrap_or_default()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,20 +495,21 @@ pub fn comprimento_do_lado(anel: &[Vertice], v: usize) -> f64 {
     achatar(&lado).windows(2).map(|w| norma(menos(w[1], w[0]))).sum()
 }
 
-/// Onde o Mapper põe os símbolos ao longo de um troço.
-pub fn posicoes(comprimento: f64, fim: f64, passo: f64, sempre: bool) -> Vec<f64> {
+/// Onde ficam os símbolos ao longo de um troço, dada a distância das pontas dele ao primeiro e ao último.
+pub fn posicoes(comprimento: f64, pontas: [f64; 2], passo: f64, sempre: bool) -> Vec<f64> {
     if comprimento <= 0.0 {
         return Vec::new();
     }
-    let cabem = (comprimento - 2.0 * fim).max(0.0) / passo;
+    let fora = pontas[0] + pontas[1];
+    let cabem = (comprimento - fora).max(0.0) / passo;
     let (baixo, alto) = (cabem.floor(), cabem.ceil());
-    let erro = |k: f64| (comprimento - k * passo - 2.0 * fim).abs();
+    let erro = |k: f64| (comprimento - k * passo - fora).abs();
     let n = if erro(baixo) < erro(alto) { baixo } else { alto };
-    if !(sempre || alto > 0.0 || comprimento > 2.0 * fim - passo / 2.0) {
+    if !(sempre || alto > 0.0 || comprimento > fora - passo / 2.0) {
         return Vec::new();
     }
-    let escala = comprimento / (n * passo + 2.0 * fim);
-    (0..=n as usize).map(|i| (fim + i as f64 * passo) * escala).collect()
+    let escala = comprimento / (n * passo + fora);
+    (0..=n as usize).map(|i| (pontas[0] + i as f64 * passo) * escala).collect()
 }
 
 struct Caminho<'a> {
@@ -535,7 +542,7 @@ impl<'a> Caminho<'a> {
     fn divisao(&self, traco: f64, falha: f64, meias_pontas: bool) -> impl Iterator<Item = (f64, f64)> {
         // Com meios traços nas pontas, cabe mais uma falha no mesmo comprimento.
         let inicio = if meias_pontas { traco / 2.0 } else { 0.0 };
-        let falhas = ((self.total() + falha) / (traco + falha) - if meias_pontas { falha / (traco + falha) } else { 1.0 }).round().max(0.0);
+        let falhas = falhas_em(self.total(), traco, falha, meias_pontas);
         let escala = self.total() / if meias_pontas { falhas.max(1.0) * (traco + falha) } else { (falhas + 1.0) * traco + falhas * falha };
         let total = self.total();
         (0..=falhas as usize).map(move |j| {
@@ -550,6 +557,11 @@ impl<'a> Caminho<'a> {
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()
     }
+}
+
+/// Quantas falhas tem uma linha tracejada com este comprimento, pela regra do OCAD.
+pub fn falhas_em(comprimento: f64, traco: f64, falha: f64, meias_pontas: bool) -> f64 {
+    ((comprimento + falha) / (traco + falha) - if meias_pontas { falha / (traco + falha) } else { 1.0 }).round().max(0.0)
 }
 
 /// A linha deslocada d para o lado.
@@ -619,9 +631,16 @@ mod testes {
     }
 
     #[test]
-    fn os_simbolos_repetidos_seguem_a_regra_do_mapper() {
-        assert_eq!(posicoes(7.5, 1.875, 3.75, false), [1.875, 5.625]);
-        assert!(posicoes(1.0, 1.875, 3.75, false).is_empty());
-        assert_eq!(posicoes(1.0, 1.875, 3.75, true).len(), 1);
+    fn os_simbolos_repetidos_seguem_a_regra_do_ocad() {
+        assert_eq!(posicoes(7.5, [1.875; 2], 3.75, false), [1.875, 5.625]);
+        assert!(posicoes(1.0, [1.875; 2], 3.75, false).is_empty());
+        assert_eq!(posicoes(1.0, [1.875; 2], 3.75, true).len(), 1);
+        // Riscos de escarpas (a cada 0,75 mm) medidos num mapa feito no OCAD: entre dois pontos de traço, entre duas
+        // pontas e da ponta a um ponto de traço.
+        let certo = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.05);
+        assert!(certo(&posicoes(3.30, [0.375; 2], 0.75, false), &[0.42, 1.24, 2.07, 2.89]));
+        assert!(certo(&posicoes(2.90, [0.18; 2], 0.75, false), &[0.19, 1.02, 1.86, 2.69]));
+        assert!(certo(&posicoes(2.49, [0.18, 0.375], 0.75, false), &[0.17, 0.83, 1.50, 2.16]));
+        assert!(posicoes(0.34, [0.375; 2], 0.75, false).is_empty());
     }
 }

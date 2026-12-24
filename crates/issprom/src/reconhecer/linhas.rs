@@ -1,5 +1,6 @@
 //! Que símbolo tem cada traço.
 
+use mapcomposer_comum::desenho::falhas_em;
 use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
@@ -85,9 +86,10 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, fi
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
-    let escadas = p.explicado(mapa);
+    // As escadas e os contornos dos edifícios.
+    let contornos = p.explicado(mapa);
     p.campos_de_blocos(&preto, mapa);
-    p.grossos(&preto, &escadas, mapa);
+    p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
@@ -144,7 +146,7 @@ impl Procura<'_> {
                 return s.lado() * lado * sentido > 0.0;
             }
             let linha = achatar(&p.aneis[0]);
-            let [direita, esquerda] = self.tinta_ao_lado(&linha, 0.62 * alcance * self.mm);
+            let [direita, esquerda] = self.tinta_ao_lado(&linha, 0.62 * alcance * self.mm, if &*p.codigo == "513.2" { 0.7 } else { 0.4 } * self.mm);
             let ((deste, riscos), (outro, _)) = if s.lado() > 0.0 { (direita, esquerda) } else { (esquerda, direita) };
             // Os riscos de uma escarpa são tantos, a cada 0,75 mm, que têm de se ver.
             let comprido: f64 = linha.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
@@ -235,16 +237,28 @@ impl Procura<'_> {
             let fuga = t.pontos[i..=j].iter().map(|&r| { let d = menos(r, p); (u[0] * d[1] - u[1] * d[0]).abs() }).fold(0.0, f64::max);
             (u, fuga)
         };
-        let lados: Vec<[bool; 2]> = (0..n).map(|k| {
+        let mut lados: Vec<[bool; 2]> = (0..n).map(|k| {
             // Junto a um ponto, o meio do traço foge para o lado dele: conta-se a partir de um pouco mais longe.
             let b = braco.min(k).min(n - 1 - k).max(1);
             let (i, j) = (k.saturating_sub(b), (k + b).min(n - 1));
             let (mut u, fuga) = corda(i, j);
             let mut meio = vezes(soma(t.pontos[i], t.pontos[j]), 0.5);
+            // Numa curva, o meio da corda fica para dentro: a flecha cresce com o quadrado do comprimento.
+            let maior = braco * 5 / 3;
+            let mut curva = false;
+            if b == braco && k >= maior && k + maior < n {
+                let outro = vezes(soma(t.pontos[k - maior], t.pontos[k + maior]), 0.5);
+                let flecha = vezes(menos(meio, outro), (b * b) as f64 / (maior * maior - b * b) as f64);
+                let certo = soma(meio, flecha);
+                curva = norma(menos(certo, t.pontos[k])) < 0.06 * self.mm;
+                if curva || norma(flecha) < 0.12 * self.mm {
+                    meio = certo;
+                }
+            }
             // Perto de uma quina segue-se só o lado em que se está. Antes e depois de um ponto, o traço tem a
             // mesma direção; antes e depois de uma quina, não.
             let (antes, depois) = (i.saturating_sub(braco), (j + braco).min(n - 1));
-            let quina = fuga > 0.06 * self.mm && i - antes > 2 && depois - j > 2 && escalar(corda(antes, i).0, corda(j, depois).0) < 0.9;
+            let quina = !curva && fuga > 0.06 * self.mm && i - antes > 2 && depois - j > 2 && escalar(corda(antes, i).0, corda(j, depois).0) < 0.9;
             if quina {
                 // A reta que passa pelo traço já para lá do ponto, se este lá estiver, prolongada até aqui.
                 let (perto, longe) = (braco, braco * 5 / 3);
@@ -267,33 +281,50 @@ impl Procura<'_> {
             let lado = vezes([-u[1], u[0]], longe);
             [1.0, -1.0].map(|s| self.o.claridade.valor(soma(meio, vezes(lado, s))) < 100.0)
         }).collect();
+        // O serrilhado da imagem abre falhas de um ou dois píxeis dentro de um ponto.
+        for lado in [0, 1] {
+            for k in 1..n {
+                let ate = (k..n.min(k + (0.12 * self.mm) as usize + 1)).find(|&j| lados[j][lado]).unwrap_or(k);
+                if lados[k - 1][lado] {
+                    lados[k..ate].iter_mut().for_each(|l| l[lado] = true);
+                }
+            }
+        }
         // A corda do círculo (raio de 0,3 mm) a esta distância do centro, com folga: um risco é mais estreito.
         let corda_minima = 0.55 * 2.0 * (0.09 - (longe / self.mm).powi(2)).max(0.012).sqrt();
         // Um triângulo encostado ao muro não é um ponto dele.
         let blocos: Vec<Ponto> = mapa.pecas.iter().flatten().filter(|p| p.codigo.starts_with("208") || &*p.codigo == TRIANGULO).map(|p| p.caixa.centro()).collect();
         let de_bloco = |p: Ponto| blocos.iter().any(|&b| norma(menos(b, p)) < 0.55 * self.mm);
-        let centros = |serve: &dyn Fn([bool; 2]) -> bool| -> Vec<f64> {
-            let (mut saida, mut inicio, mut riscos) = (Vec::new(), None, 0);
+        let centros = |serve: &dyn Fn([bool; 2]) -> bool| -> (Vec<f64>, Vec<f64>) {
+            let (mut saida, mut inicio, mut riscos) = (Vec::new(), None, Vec::new());
             for k in 0..=n {
                 match (inicio, k < n && serve(lados[k])) {
                     (None, true) => inicio = Some(k),
-                    (Some(a), false) => {
+                    (Some(mut a), false) => {
+                        let mut k = k;
+                        // Onde o muro curva, parte do ponto só tem tinta de um dos lados.
+                        if lados[a] == [true; 2] && k - a > 2 && (caminho[k - 1] - caminho[a]) / self.mm < corda_minima {
+                            let algum = |l: &[bool; 2]| l[0] || l[1];
+                            a -= lados[..a].iter().rev().take_while(|l| algum(l)).count();
+                            k += lados[k..].iter().take_while(|l| algum(l)).count();
+                        }
                         let largura = (caminho[k - 1] - caminho[a]) / self.mm;
-                        if (corda_minima..0.62).contains(&largura) && a > 0 && k < n && !de_bloco(t.pontos[(a + k) / 2]) {
+                        if (corda_minima..0.7).contains(&largura) && a > 0 && k < n && !de_bloco(t.pontos[(a + k) / 2]) {
                             saida.push((caminho[a] + caminho[k - 1]) / 2.0);
                         }
-                        riscos += usize::from(largura < corda_minima);
+                        if largura < corda_minima {
+                            riscos.push((caminho[a] + caminho[k - 1]) / 2.0);
+                        }
                         inicio = None;
                     }
                     _ => {}
                 }
             }
-            // São os riscos de uma escarpa.
-            if riscos > 3 && riscos > 2 * saida.len() { Vec::new() } else { saida }
+            (saida, riscos)
         };
         // A maior série de pontos à distância certa: numa linha curta, o símbolo encolhe ou estica mais.
-        let certa = if caminho[n - 1] < 2.2 * passo { 0.72..1.28 } else { 0.8..1.25 };
-        let serie = |c: Vec<f64>| -> Vec<f64> {
+        let certa = if caminho[n - 1] < 2.7 * passo { 0.72..1.3 } else { 0.8..1.25 };
+        let serie = |(c, riscos): (Vec<f64>, Vec<f64>)| -> Vec<f64> {
             let melhor = (0..c.len()).map(|i| {
                 let mut esta = vec![c[i]];
                 for &x in &c[i + 1..] {
@@ -308,7 +339,13 @@ impl Procura<'_> {
                 }
                 esta
             }).max_by_key(Vec::len).unwrap_or_default();
-            // Se entre eles houver vários mais, são os riscos de uma escarpa.
+            // Com muitos riscos por perto, é uma escarpa.
+            let (Some(a), Some(b)) = (melhor.first(), melhor.last()) else { return melhor };
+            let riscos = riscos.iter().filter(|&&r| r > a - passo && r < b + passo).count();
+            if riscos > 3 && riscos > 2 * melhor.len() {
+                return Vec::new();
+            }
+            // Se entre eles houver vários mais, também.
             let (dentro, fora): (Vec<f64>, Vec<f64>) = c.iter()
                 .filter(|x| melhor.first() <= Some(x) && Some(x) <= melhor.last().as_ref()).partition(|x| melhor.contains(x));
             if fora.len() > 1 && fora.len() as f64 > 0.4 * dentro.len() as f64 { Vec::new() } else { melhor }
@@ -332,7 +369,9 @@ impl Procura<'_> {
         let (n, total) = (t.pontos.len(), caminho[caminho.len() - 1]);
         let distancia = if pontos.len() > 1 { (pontos[pontos.len() - 1] - pontos[0]) / (pontos.len() - 1) as f64 } else { passo };
         let fim = fim * distancia / passo;
-        let tapado = |s: f64| s <= 0.0 || s >= total || caminho.iter().position(|&c| c >= s).is_some_and(|k| lados[k][0] && lados[k][1]);
+        let folga = (0.08 * self.mm) as usize;
+        let tapado = |s: f64| s <= 0.0 || s >= total || caminho.iter().position(|&c| c >= s)
+            .is_some_and(|k| lados[k.saturating_sub(folga)..n.min(k + folga + 1)].iter().all(|l| l[0] || l[1]));
         let perto = 0.4 * self.mm;
         while pontos[0] - fim > perto && tapado(pontos[0] - distancia) {
             pontos.insert(0, pontos[0] - distancia);
@@ -446,28 +485,42 @@ impl Procura<'_> {
         let (a, b) = (primeiro.saturating_sub(folga), (ultimo + folga).min(n));
         let resto = (1.3 * mm) as usize;
         let (a, b) = (if a > resto { a } else { 0 }, if n - b > resto { b } else { n });
+        // Um símbolo não acaba logo a seguir a uma quina: acaba nela.
+        let [a, b] = [a, b].map(|k| if k == 0 || k == n { k } else { t.quina_perto(k, resto, (0.45 * mm) as usize).unwrap_or(k) });
         [(0, (a + 1).min(n)), (a, b), (b.saturating_sub(1), n)].into_iter().filter(|(i, j)| j - i > 2).map(|(i, j)| t.parte(i, j)).collect()
     }
 
-    /// Que parte da linha tem preto à direita e à esquerda, à distância dada, e em quantos troços.
-    fn tinta_ao_lado(&self, linha: &[Ponto], distancia: f64) -> [(f64, usize); 2] {
-        let (mut tinta, mut trocos, mut havia, mut total) = ([0.0; 2], [0; 2], [false; 2], 0.0f64);
+    /// Que parte da linha tem riscos ou pontos à direita e à esquerda, à distância dada, e quantos. Um troço de
+    /// preto mais comprido do que `maior` é outro traço, ao lado deste.
+    fn tinta_ao_lado(&self, linha: &[Ponto], distancia: f64, maior: f64) -> [(f64, usize); 2] {
+        let (mut tinta, mut trocos, mut seguido, mut total) = ([0.0; 2], [0; 2], [0.0; 2], 0.0f64);
+        let mut acabar = |i: usize, seguido: &mut [f64; 2]| {
+            if seguido[i] > 0.0 && seguido[i] <= maior {
+                tinta[i] += seguido[i];
+                trocos[i] += 1;
+            }
+            seguido[i] = 0.0;
+        };
         for w in linha.windows(2) {
             let d = menos(w[1], w[0]);
             let n = norma(d).ceil().max(1.0) as usize;
+            let passo = norma(d) / n as f64;
             let u = unitario(d);
             let lado = vezes([-u[1], u[0]], distancia);
             for k in 0..n {
                 let p = soma(w[0], vezes(d, k as f64 / n as f64));
                 for (i, q) in [soma(p, lado), menos(p, lado)].into_iter().enumerate() {
-                    let ha = self.o.claridade.valor(q) < 100.0;
-                    tinta[i] += f64::from(u8::from(ha));
-                    trocos[i] += usize::from(ha && !havia[i]);
-                    havia[i] = ha;
+                    if self.o.claridade.valor(q) < 100.0 {
+                        seguido[i] += passo;
+                    } else {
+                        acabar(i, &mut seguido);
+                    }
                 }
-                total += 1.0;
+                total += passo;
             }
         }
+        acabar(0, &mut seguido);
+        acabar(1, &mut seguido);
         [0, 1].map(|i| (tinta[i] / total.max(1.0), trocos[i]))
     }
 
@@ -527,16 +580,16 @@ impl Procura<'_> {
     }
 
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
-    fn grossos(&self, preto: &Pintura, escadas: &Mascara, mapa: &mut Mapa) {
+    fn grossos(&self, preto: &Pintura, contornos: &Mascara, mapa: &mut Mapa) {
         let mm = self.mm;
         // Uma mancha pouco comprida é um símbolo cheio, que se procura depois.
-        // As escadas são só de traços finos: o que houver de grosso junto delas é um muro encostado.
-        let nucleo = preto.mascara.menos(&self.explicado(mapa).menos(escadas)).abrir(0.14 * mm).so_manchas(true, |m| {
+        // As escadas e os contornos são só de traços finos: o que houver de grosso junto deles é um muro encostado.
+        let nucleo = preto.mascara.menos(&self.explicado(mapa).menos(contornos)).abrir(0.14 * mm).so_manchas(true, |m| {
             let j = m.janela;
             f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
         });
-        // A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
-        let grosso = nucleo.dilatar(0.1 * mm).e(&preto.mascara);
+        // A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles, sem juntar dois muros próximos.
+        let grosso = nucleo.engrossar(&preto.mascara, 0.1 * mm);
         let raio = grosso.distancia();
         let tracos = tracar(&grosso, &preto.cobertura, mm);
         let mut lista = Vec::new();
@@ -547,7 +600,7 @@ impl Procura<'_> {
             if comprido < 0.7 * mm || comprido < 1.3 * mm && maior > 0.25 * mm {
                 continue;
             }
-            for (classe, parte) in t.por_largura(&[0.31, 0.56], mm) {
+            for (classe, parte) in t.por_largura(&[0.31, 0.56], 1.6, mm) {
                 let comprido = parte.comprimento();
                 if classe > 1 && comprido > 0.6 * mm {
                     lista.push((vec![MURALHA, "515"], parte));
@@ -575,6 +628,43 @@ impl Procura<'_> {
         e
     }
 
+    /// Os traços finos que passam por entre os riscos de uma escarpa. Os riscos cortam-nos aos bocados.
+    /// `resto`: o preto fora do alcance deles, que se segue à parte. Devolve também onde estão os riscos.
+    fn por_entre_riscos(&self, preto: &Pintura, resto: &Mascara, mapa: &Mapa) -> (Vec<Traco>, Mascara) {
+        let mm = self.mm;
+        let mut faixa = Mascara::nova(self.o.largura(), self.o.altura(), false);
+        let mut riscos = faixa.clone();
+        for p in mapa.pecas.iter().flatten() {
+            let (true, Simbolo::Linha(s)) = (matches!(&*p.codigo, "201" | "202.1"), &*p.simbolo) else { continue };
+            let Some((_, alcance)) = COM_RISCOS.iter().find(|c| *c.0 == *p.codigo) else { continue };
+            // Do fim do traço da escarpa até um pouco depois da ponta dos riscos.
+            let (perto, longe) = (0.24 * mm, (alcance + 0.1) * mm);
+            for w in achatar(&p.aneis[0]).windows(2) {
+                let d = menos(w[1], w[0]);
+                let u = unitario(d);
+                let lado = vezes([-u[1], u[0]], s.lado());
+                let desvio = vezes(lado, (perto + longe) / 2.0);
+                faixa.risco(&[soma(w[0], desvio), soma(w[1], desvio)], (longe - perto) / 2.0);
+                // Há um risco onde o preto vai de uma ponta à outra.
+                let sitios = (perto as usize + 1)..=((alcance - 0.12) * mm) as usize;
+                let passos = (2.0 * norma(d)).ceil() as usize;
+                for k in 0..=passos {
+                    let p = soma(w[0], vezes(d, k as f64 / passos.max(1) as f64));
+                    let pretos = sitios.clone().filter(|&r| preto.mascara.perto(soma(p, vezes(lado, r as f64)))).count();
+                    if pretos as f64 > 0.8 * sitios.clone().count() as f64 {
+                        riscos.risco(&[p, soma(p, vezes(lado, longe))], 1.0);
+                    }
+                }
+            }
+        }
+        if !faixa.v.contains(&true) {
+            return (Vec::new(), riscos);
+        }
+        let bocados = tracar(&preto.mascara.e(&faixa).menos(&riscos).menos(resto), &preto.cobertura, mm);
+        let compridos = continuar(bocados, &riscos, mm, 0.1, 0.45).into_iter().filter(|t| t.comprimento() > 1.8 * mm).collect();
+        (compridos, riscos)
+    }
+
     fn finos(&self, preto: &Pintura, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         let mm = self.mm;
         for volta in 0..3 {
@@ -585,13 +675,21 @@ impl Procura<'_> {
             }
             let resto = preto.mascara.menos(&explicado).so_manchas(true, |m| m.area as f64 >= 0.015 * mm * mm);
             let mut tracos = tracar(&resto, &preto.cobertura, mm);
+            if volta == 0 {
+                let mais = self.por_entre_riscos(preto, &resto, mapa);
+                if !mais.0.is_empty() {
+                    tracos.extend(mais.0);
+                    tracos = continuar(tracos, &mais.1, mm, 0.1, 0.45);
+                }
+            }
             tracos.iter_mut().for_each(|t| self.ate_ao_traco(t, &explicado, preto));
             let mut lista: Vec<(Vec<&'static str>, Traco)> = Vec::new();
             if volta == 0 {
                 let (series, resto) = self.tracejados(tracos);
                 tracos = resto;
-                for (t, membros) in series {
+                for (mut t, membros) in series {
                     let codigos = if t.largura() < 0.175 { vec![BORDO_DE_CAMINHO, "506"] } else { vec!["506", BORDO_DE_CAMINHO] };
+                    self.com_tantos_riscos(&mut t, membros.len(), codigos[0], mapa);
                     // Se não for um caminho tracejado, os traços voltam a ser cada um por si.
                     if !self.escolher(mapa, vec![(codigos, t)]).is_empty() {
                         tracos.extend(membros);
@@ -600,11 +698,12 @@ impl Procura<'_> {
             }
             let minimo = [2.0, 0.8, 0.25][volta] * mm;
             for t in tracos {
-                for (classe, parte) in t.por_largura(&[0.178, 0.31], mm) {
+                for (classe, parte) in t.por_largura(&[0.178, 0.31], 0.9, mm) {
                     if parte.comprimento() < minimo {
                         continue;
                     }
                     let mut codigos = match classe {
+                        0 if parte.largura() < 0.14 => vec!["501.1"],
                         0 => vec!["501.1", MURO_LISO],
                         1 => vec![MURO_LISO, "513.1", "513.2", "518", "516", "501.1", "202.3", "202.1"],
                         _ => vec!["515", MURO_LISO, "513.1", "513.2", "202.3", "202.1", "201"],
@@ -751,6 +850,22 @@ impl Procura<'_> {
         (series, resto)
     }
 
+    /// O número de riscos de uma linha tracejada sai do comprimento dela: se por um píxel ou dois o símbolo ficar
+    /// com mais ou menos riscos do que os que se veem, acerta-se nas pontas.
+    fn com_tantos_riscos(&self, t: &mut Traco, riscos: usize, codigo: &str, mapa: &Mapa) {
+        let Some(Simbolo::Linha(s)) = mapa.conjunto.por_codigo.get(codigo).map(|s| &**s) else { return };
+        let Some(d) = s.tracejado else { return };
+        let (traco, falha) = (d.traco / 1000.0 * self.mm, d.falha / 1000.0 * self.mm);
+        let comprimento = caminho_liso(&t.pontos).last().copied().unwrap_or(0.0);
+        let falta = (0..=(0.35 * self.mm) as i32).flat_map(|k| [f64::from(k), -f64::from(k)])
+            .find(|k| falhas_em(comprimento + k, traco, falha, d.meias_pontas) + 1.0 == riscos as f64);
+        if let Some(falta) = falta.filter(|f| *f != 0.0) {
+            let braco = (0.4 * self.mm) as usize;
+            t.esticar(true, (falta / 2.0).ceil() + falta.signum(), braco);
+            t.esticar(false, (falta / 2.0).floor(), braco);
+        }
+    }
+
     /// Onde a tinta de cima não deixa ver as que lá passam por baixo.
     fn tapado(&self, tintas: &[Cor]) -> Mascara {
         let mut m = self.o.cores.de(|c| tintas.contains(&c));
@@ -808,7 +923,8 @@ impl Procura<'_> {
         let mut compridos = continuar_aos_bocados(compridos, &tapado.ou(&castanho.mascara), &castanho.mascara, mm);
         if compridos.len() < antes {
             let perto = |t: &Traco| { let p = t.pontos[t.pontos.len() / 2]; compridos.iter().any(|c| c.pontos.iter().any(|&q| norma(menos(p, q)) < 0.22 * mm)) };
-            curtos.retain(|t| !perto(t) || !tapado.dilatar(1.5).perto(t.pontos[0]) || !tapado.dilatar(1.5).perto(t.pontos[t.pontos.len() - 1]));
+            let junto = tapado.dilatar(1.5);
+            curtos.retain(|t| !junto.perto(t.pontos[0]) || !junto.perto(t.pontos[t.pontos.len() - 1]) || !perto(t));
         }
         // Um traço curto encostado a uma curva mostra o lado que desce. No encontro dos dois, o meio do traço da
         // curva foge para o lado dele: passa-se a direito.
@@ -894,6 +1010,30 @@ impl Procura<'_> {
         mapa.escolher(&grupos, |_| 8.0);
     }
 
+    /// Onde começa e acaba cada parte de um meridiano. Continua por baixo do que o tapa, e só se interrompe
+    /// onde se vê que não está lá.
+    fn seguir_meridiano(&self, x: f64, azul: &Mascara, tapado: &Mascara) -> Vec<[f64; 2]> {
+        let mm = self.mm;
+        let mut partes: Vec<[f64; 2]> = Vec::new();
+        // Desde o último píxel azul: quantos sem nada à vista, e quantos ao todo.
+        let (mut vazios, mut sem_azul) = (f64::MAX, f64::MAX);
+        for y in 0..self.o.altura() {
+            let y = y as f64;
+            if [-1.0, 0.0, 1.0].iter().any(|d| azul.perto([x + d, y])) {
+                match partes.last_mut() {
+                    Some(p) if vazios < 0.35 * mm && sem_azul < 4.0 * mm => p[1] = y,
+                    _ => partes.push([y, y]),
+                }
+                (vazios, sem_azul) = (0.0, 0.0);
+            } else {
+                sem_azul += 1.0;
+                vazios += f64::from(u8::from(!tapado.perto([x, y])));
+            }
+        }
+        partes.retain(|p| p[1] - p[0] > 0.5 * mm);
+        partes
+    }
+
     fn azuis(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
         let mm = self.mm;
         let azul = Pintura::de(self.o, superficies, Cor::Azul);
@@ -903,7 +1043,7 @@ impl Procura<'_> {
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
         let tracos = continuar(tracar(&mascara, &azul.cobertura, mm), &tapado, mm, 0.3, 1.2);
         let mut norte: Vec<[f64; 3]> = Vec::new();
-        let mut agua = Vec::new();
+        let mut agua: Vec<(Vec<&'static str>, Traco)> = Vec::new();
         for t in tracos {
             let (p, q) = (t.pontos[0], t.pontos[t.pontos.len() - 1]);
             let mut xs: Vec<f64> = t.pontos.iter().map(|p| p[0]).collect();
@@ -927,6 +1067,15 @@ impl Procura<'_> {
         }
         let mut linhas = Vec::new();
         for mut m in meridianos {
+            let alto: f64 = m.iter().map(|t| t[2] - t[1]).sum();
+            if alto > 6.0 * mm {
+                // É de certeza um meridiano: segue-se a coluna toda, e o que lá houver de azul é dele.
+                let x = m.iter().map(|t| t[0] * (t[2] - t[1])).sum::<f64>() / alto;
+                let partes = self.seguir_meridiano(x, &mascara, &tapado);
+                agua = agua.into_iter().flat_map(|(codigos, t)| fora_da_coluna(t, x, &partes, mm).into_iter().map(move |t| (codigos.clone(), t))).collect();
+                linhas.extend(partes.into_iter().map(|p| vec![Vertice::em([x, p[0]], 0), Vertice::em([x, p[1]], 0)]));
+                continue;
+            }
             let x = m.iter().max_by(|a, b| (a[2] - a[1]).total_cmp(&(b[2] - b[1]))).unwrap()[0];
             m.sort_by(|a, b| a[1].total_cmp(&b[1]));
             let mut partes: Vec<[f64; 2]> = Vec::new();
@@ -949,6 +1098,29 @@ impl Procura<'_> {
         let liso = Procura { ajuste: Ajuste { angulo: 55.0, ..self.ajuste }, ..*self };
         liso.escolher(mapa, agua);
     }
+}
+
+/// O que resta de um traço de água depois de tirado o que vai ao longo de um meridiano. Só cruzá-lo não conta.
+fn fora_da_coluna(t: Traco, x: f64, partes: &[[f64; 2]], mm: f64) -> Vec<Traco> {
+    let n = t.pontos.len();
+    let na_coluna = |k: usize| {
+        let p = t.pontos[k];
+        (p[0] - x).abs() < 0.14 * mm && partes.iter().any(|a| a[0] - 1.0 <= p[1] && p[1] <= a[1] + 1.0)
+    };
+    let (mut saida, mut inicio, mut k) = (Vec::new(), 0, 0);
+    while k < n {
+        let fim = (k..n).find(|&i| !na_coluna(i)).unwrap_or(n);
+        if fim - k > (0.7 * mm) as usize {
+            saida.push((inicio, k));
+            inicio = fim;
+        }
+        k = fim.max(k + 1);
+    }
+    if saida.is_empty() {
+        return vec![t];
+    }
+    saida.push((inicio, n));
+    saida.into_iter().filter(|(a, b)| (b - a) as f64 > 0.6 * mm).map(|(a, b)| t.parte(a, b)).collect()
 }
 
 /// Traço que mostra o lado que desce: em que curva está, em que ponto dela, e o ângulo.
