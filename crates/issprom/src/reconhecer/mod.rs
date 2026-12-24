@@ -230,6 +230,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());
     vedacoes::juntar_riscos(&mut objetos, o.mm);
+    areas::contornos_da_agua(&mut objetos, &superficies, o.mm);
     tracejados::acertar(&mut objetos, &ficheiro.conjunto, |p| o.claridade.valor(p), o.mm);
     vedacoes::acertar_escarpas(&mut objetos, |p| o.claridade.valor(p) < 100.0, o.mm);
     objetos.extend(soltas.into_iter().map(|(codigo, aneis)| area(&codigo, aneis)));

@@ -2,11 +2,14 @@
 
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
+use mapcomposer_comum::omap::{Objeto, Tipo};
 use mapcomposer_comum::vetor::{cruzamento, reta, vetorizar, Ajuste};
 use rayon::prelude::*;
 
 use super::cores::Cor::{self, *};
 use super::tramas::{encostar, Manchas, Trama};
+use super::vedacoes::Linha;
+use crate::simbolos::{CONTORNO_DA_AGUA, MURO_LISO};
 
 /// Da cor impressa por cima para a de baixo, com o símbolo da área.
 const ORDEM: [(Cor, &str); 22] = [
@@ -53,6 +56,22 @@ pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64)
         }
     }
     soltas
+}
+
+/// O traço preto à beira da água funda é o contorno dela, que não se pode passar, e não um muro liso.
+pub fn contornos_da_agua(objetos: &mut [Objeto], superficies: &Grelha<Cor>, mm: f64) {
+    objetos.par_iter_mut().filter(|o| o.tipo == Tipo::Linha && o.codigo == MURO_LISO).for_each(|o| {
+        let linha = Linha::nova(o.aneis[0].clone());
+        let n = (linha.total() / 2.0).ceil().max(4.0) as usize;
+        let de_um_lado = (0..n).filter(|&k| {
+            let (p, u) = linha.em(linha.total() * (k as f64 + 0.5) / n as f64);
+            let agua = [0.3, -0.3].map(|d| superficies.perto(soma(p, vezes([-u[1], u[0]], d * mm))));
+            agua.iter().filter(|c| matches!(c, Agua | Azul)).count() == 1
+        }).count();
+        if de_um_lado as f64 > 0.85 * n as f64 {
+            o.codigo = CONTORNO_DA_AGUA.into();
+        }
+    });
 }
 
 /// As partes de uma tinta de traços que são áreas. O que é estreito é um traço.
@@ -280,5 +299,18 @@ mod testes {
         assert_eq!(cheio.em(19, 5), Some(Branco));
         assert_eq!(cheio.em(15, 5), Some(Edificio));
         assert_eq!(cheio.em(5, 5), Some(Edificio));
+    }
+
+    #[test]
+    fn so_o_traco_a_beira_da_agua_e_contorno_dela() {
+        const MM: f64 = 20.0;
+        let mut mapa = Grelha::nova(200, 100, Pavimento);
+        (0..100).for_each(|y| (0..50).for_each(|x| mapa.por(x, y, Agua)));
+        // A margem, um muro que entra pela água a meio e outro longe dela.
+        let mut objetos: Vec<Objeto> = [[[50.0, 0.0], [50.0, 90.0]], [[20.0, 40.0], [90.0, 40.0]], [[90.0, 0.0], [90.0, 90.0]]].iter().map(|l| Objeto {
+            codigo: MURO_LISO.into(), tipo: Tipo::Linha, aneis: vec![l.map(|p| Vertice::em(p, 0)).to_vec()], angulo: 0.0,
+        }).collect();
+        contornos_da_agua(&mut objetos, &mapa, MM);
+        assert_eq!(objetos.iter().map(|o| o.codigo.as_str()).collect::<Vec<_>>(), [CONTORNO_DA_AGUA, MURO_LISO, MURO_LISO]);
     }
 }

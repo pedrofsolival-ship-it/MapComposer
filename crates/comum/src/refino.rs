@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use crate::desenho::{Forma, Janela, Tela, VAZIO};
 use crate::geometria::*;
-use crate::mapa::{Mapa, Peca, Rgb, Vista};
+use crate::mapa::{escura, Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
 
 const PASSO: f64 = 0.5; // píxeis, para medir as derivadas
@@ -230,6 +230,7 @@ impl<'a> Zona<'a> {
         for (i, r) in resto.iter_mut().enumerate() {
             let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
             let alvo = mapa.alvo(x, y);
+            // Onde há uma trama, compara-se com o que o resto do mapa lá põe.
             *r = if mapa.conta(x, y) { [r[0] - alvo[0], r[1] - alvo[1], r[2] - alvo[2]] } else { [0.0; 3] };
         }
         Azulejo { em_volta, resto }
@@ -254,7 +255,7 @@ impl<'a> Zona<'a> {
         let (l, fino) = (j.largura(), antes.fino);
         let peso = peso / (fino * fino) as f32;
         let mut linha = vec![[0.0f32; 3]; l];
-        let mut mexida = vec![false; l];
+        let (mut mexida, mut preta) = (vec![false; l], vec![false; l]);
         for y in 0..j.altura() {
             let faixa = y * fino * l * fino..(y + 1) * fino * l * fino;
             let (a, b) = (&antes.v[faixa.clone()], &depois.v[faixa]);
@@ -269,12 +270,14 @@ impl<'a> Zona<'a> {
                         linha[x][e] += (d[e] - c[e]) * peso;
                     }
                     mexida[x] = true;
+                    preta[x] |= escura(c) || escura(d);
                 }
             }
             for x in 0..l {
                 if std::mem::take(&mut mexida[x]) {
-                    let v = std::mem::take(&mut linha[x]);
-                    if mapa.conta(j.x0 + x as i32, j.y0 + y as i32) {
+                    let (v, preta) = (std::mem::take(&mut linha[x]), std::mem::take(&mut preta[x]));
+                    let (gx, gy) = (j.x0 + x as i32, j.y0 + y as i32);
+                    if mapa.conta(gx, gy) || preta && mapa.sem_preto(gx, gy) {
                         saida.push((k, (y * l + x) as u32, v));
                     }
                 }

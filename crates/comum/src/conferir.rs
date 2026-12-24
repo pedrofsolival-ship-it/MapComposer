@@ -13,7 +13,6 @@ use rayon::prelude::*;
 use crate::desenho::{falhas_em, Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
-use crate::medida::erro_do_pixel;
 use crate::omap::{tipo_do_simbolo, Tipo};
 use crate::refino::{pegas, Fixo};
 use crate::simbolos::{Simbolo, Tracejado};
@@ -29,6 +28,8 @@ const BLOCO: i32 = 48;
 pub struct Norma {
     /// Símbolos que se confundem uns com os outros.
     pub familias: Vec<Vec<&'static str>>,
+    /// Uma linha lisa e, a seguir, as que são ela com pontos ou riscos.
+    pub com_pontos: Vec<Vec<&'static str>>,
     /// Linhas que podem continuar umas nas outras, com outro símbolo.
     pub trocos: Vec<Vec<&'static str>>,
     /// Linhas que nunca têm quinas.
@@ -199,15 +200,15 @@ fn series<T>(grupos: HashMap<(i32, i32), Vec<T>>) -> Vec<Vec<Vec<T>>> {
 
 impl Vista<'_> {
     /// Erro de cada píxel de uma janela.
-    fn erro(&self, j: Janela) -> Vec<f32> {
+    pub(crate) fn erro(&self, j: Janela) -> Vec<f32> {
         let cores = self.mapa.colorir(&self.desenhar(j, None));
-        self.erro_das_cores(j, &cores)
+        self.erro_das_cores(j, &cores, Mapa::erro)
     }
 
-    fn erro_das_cores(&self, j: Janela, cores: &[Rgb]) -> Vec<f32> {
+    fn erro_das_cores(&self, j: Janela, cores: &[Rgb], medida: Medida) -> Vec<f32> {
         cores.iter().enumerate().map(|(i, &c)| {
             let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
-            if self.mapa.conta(x, y) { erro_do_pixel(c, self.mapa.alvo(x, y)) } else { 0.0 }
+            medida(self.mapa, x, y, c)
         }).collect()
     }
 }
@@ -217,9 +218,13 @@ struct Bloco {
     erro: Vec<f32>,
 }
 
+/// Quanto está errada a cor desenhada num píxel do mapa.
+type Medida = fn(&Mapa, i32, i32, Rgb) -> f32;
+
 /// Compara versões de um objeto: quanto sobe ou desce o erro quando cada uma se junta ao resto do mapa.
 pub(crate) struct Comparador<'a> {
     vista: &'a Vista<'a>,
+    medida: Medida,
     fora: Option<usize>,
     zona: Option<Janela>,
     blocos: RefCell<HashMap<(i32, i32), Bloco>>,
@@ -227,12 +232,17 @@ pub(crate) struct Comparador<'a> {
 
 impl<'a> Comparador<'a> {
     pub fn novo(vista: &'a Vista<'a>, fora: Option<usize>, zona: Option<Janela>) -> Self {
-        Comparador { vista, fora, zona, blocos: RefCell::new(HashMap::new()) }
+        Comparador { vista, medida: Mapa::erro, fora, zona, blocos: RefCell::new(HashMap::new()) }
     }
 
     /// Outro, que só olha para uma parte da imagem.
     pub fn na_zona(&self, zona: Janela) -> Self {
-        Comparador::novo(self.vista, self.fora, Some(zona))
+        Comparador { medida: self.medida, ..Comparador::novo(self.vista, self.fora, Some(zona)) }
+    }
+
+    /// Outro, para o qual trocar duas cores parecidas é um erro como os outros. O custo é o número de píxeis errados.
+    pub fn em_tons(&self) -> Self {
+        Comparador { medida: Mapa::outro_tom, ..Comparador::novo(self.vista, self.fora, self.zona) }
     }
 
     pub fn mapa(&self) -> &'a Mapa {
@@ -264,7 +274,7 @@ impl<'a> Comparador<'a> {
                     x1: ((chave.0 + 1) * BLOCO).min(limite.x1), y1: ((chave.1 + 1) * BLOCO).min(limite.y1),
                 };
                 let fundo = self.vista.desenhar(j, self.fora);
-                let erro = self.vista.erro_das_cores(j, &mapa.colorir(&fundo));
+                let erro = self.vista.erro_das_cores(j, &mapa.colorir(&fundo), self.medida);
                 Bloco { fundo, erro }
             });
             let mut tela = bloco.fundo.clone();
@@ -285,7 +295,7 @@ impl<'a> Comparador<'a> {
                         continue;
                     }
                     let (gx, gy) = (j.x0 + x as i32, j.y0 + y as i32);
-                    if !mapa.conta(gx, gy) {
+                    if !mapa.conta(gx, gy) && !mapa.sem_preto(gx, gy) {
                         continue;
                     }
                     let mut cor = [0.0f32; 3];
@@ -296,7 +306,7 @@ impl<'a> Comparador<'a> {
                         }
                     }
                     let cor = cor.map(|v| v / (fino * fino) as f32);
-                    total += (erro_do_pixel(cor, mapa.alvo(gx, gy)) - bloco.erro[y * l + x]) as f64;
+                    total += ((self.medida)(mapa, gx, gy, cor) - bloco.erro[y * l + x]) as f64;
                 }
             }
         }
@@ -338,6 +348,7 @@ impl Conferente<'_> {
             return;
         }
         if !(self.fixo)(&peca) {
+            self.juntar_pedacos(i);
             self.trocar_simbolo(i);
             match peca.tipo {
                 Tipo::Ponto => {}
@@ -366,6 +377,10 @@ impl Conferente<'_> {
     fn aceitar(&mut self, i: usize, nova: Peca, zona: Option<Janela>) {
         let caixa = zona.map_or_else(|| nova.caixa.unir(self.peca(i).caixa), |z| z.caixa());
         self.vista.mudadas.insert(i, Some(Arc::new(nova)));
+        self.atualizar(caixa);
+    }
+
+    fn atualizar(&mut self, caixa: Caixa) {
         let Some(j) = self.vista.mapa.janela(caixa) else { return };
         if j.pixeis() > 1_000_000 {
             return; // o mapa do erro fica desatualizado; as tentativas seguintes decidem na mesma
@@ -398,6 +413,14 @@ impl Conferente<'_> {
     fn com_simbolo(&self, codigo: &str, peca: &Peca) -> Option<Peca> {
         let simbolo = self.vista.mapa.conjunto.por_codigo.get(codigo)?;
         Some(Peca::nova(&self.vista.mapa.desenhador, codigo.into(), simbolo.clone(), peca.tipo, peca.aneis.clone(), peca.angulo))
+    }
+
+    fn juntar_pedacos(&mut self, i: usize) {
+        let codigo = self.peca(i).codigo.clone();
+        let Some(familia) = self.norma.com_pontos.iter().find(|f| f.contains(&&*codigo)) else { return };
+        if let Some(caixa) = self.vista.juntar_pedacos(i, familia, self.ruido.minimo) {
+            self.atualizar(caixa);
+        }
     }
 
     fn trocar_simbolo(&mut self, i: usize) {
@@ -831,7 +854,7 @@ impl Conferente<'_> {
     }
 }
 
-fn distancia(a: Rgb, b: Rgb) -> f32 {
+pub(crate) fn distancia(a: Rgb, b: Rgb) -> f32 {
     (0..3).map(|e| (a[e] - b[e]).abs()).fold(0.0, f32::max)
 }
 
@@ -902,7 +925,7 @@ fn com_vertice(anel: &[Vertice], v: usize, t: f64, d: f64, modo: Divisao) -> (An
 }
 
 /// A parte de uma linha aberta entre dois sítios, dados pelo início do lado e pelo parâmetro nele.
-fn troco(anel: &[Vertice], (v0, t0): (usize, f64), (v1, t1): (usize, f64)) -> Anel {
+pub(crate) fn troco(anel: &[Vertice], (v0, t0): (usize, f64), (v1, t1): (usize, f64)) -> Anel {
     let cortar = |anel: &[Vertice], v: usize, t: f64| match t {
         0.0 => (anel.to_vec(), v),
         _ => com_vertice(anel, v, t, 0.0, if anel[v].curvo() { Divisao::Curva } else { Divisao::Quina }),

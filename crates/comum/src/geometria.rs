@@ -100,6 +100,15 @@ pub fn achatar(anel: &[Vertice]) -> Vec<Ponto> {
     saida
 }
 
+/// A linha percorrida ao contrário.
+pub fn invertida(anel: &[Vertice]) -> Anel {
+    let mut saida: Anel = anel.iter().rev().map(|v| Vertice { marca: v.marca & !CURVA, ..*v }).collect();
+    for v in lados(anel, false).into_iter().filter(|&v| anel[v].curvo()) {
+        saida[anel.len() - 1 - (v + 3)].marca |= CURVA;
+    }
+    saida
+}
+
 /// Uma curva pequena com as pegas para trás ou mais compridas do que ela: dá um nó em vez de uma curva.
 pub fn embaracada([a, b, c, d]: [Ponto; 4], mm: f64) -> bool {
     let corda = menos(d, a);
@@ -175,6 +184,16 @@ impl Caixa {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn inverter_duas_vezes_da_a_mesma_linha() {
+        let mut a: Anel = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0], [9.0, 0.0]].map(|p| Vertice::em(p, 0)).to_vec();
+        a[0].marca = CURVA;
+        a[3].marca = TRACO;
+        let b = invertida(&a);
+        assert_eq!(b.iter().map(|v| (v.x, v.marca)).collect::<Vec<_>>(), [(9.0, 0), (4.0, CURVA | TRACO), (3.0, 0), (1.0, 0), (0.0, 0)]);
+        assert_eq!(invertida(&b), a);
+    }
 
     #[test]
     fn a_curva_do_ultimo_lado_fecha_no_primeiro_vertice() {

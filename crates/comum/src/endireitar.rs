@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use crate::conferir::Comparador;
 use crate::geometria::*;
-use crate::mapa::{Mapa, Peca, Vista};
+use crate::mapa::{escura, Mapa, Peca, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::Tipo;
 use crate::refino::Fixo;
@@ -27,6 +27,9 @@ const POR_TORCAO: [f64; 2] = [0.05, 0.012];
 const AMPLITUDE: f64 = 0.7;
 /// O que um contorno se pode afastar, em mm, e o que se pode afastar onde a imagem não conta.
 const DESVIO: [f64; 2] = [0.1, 0.04];
+/// Área, em mm², que pode mudar para outro tom parecido quando um contorno se afasta mais do que isso: ao todo e por
+/// cada vértice a menos.
+const OUTRO_TOM: [f64; 2] = [0.06, 0.01];
 /// Lados mais compridos do que isto, em mm, não fazem um ziguezague.
 const LADO_CURTO: f64 = 0.9;
 /// Parte do que se aceita por cada torção em cada passagem: primeiro o que quase não custa, para uma
@@ -235,9 +238,14 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
     let mut peca = (**vista.peca(i)?).clone();
     let comparador = Comparador::novo(vista, Some(i), None);
     let area = peca.tipo == Tipo::Area;
-    let mut tirados = 0;
+    let (mut tirados, mut mudou) = (0, false);
     for k in 0..peca.aneis.len() {
         let mut nos = abrir(&peca.aneis[k]);
+        if let Some(novos) = (!area && peca.simbolo.linha_simples()).then(|| a_meio_de_um_lado(&nos)).flatten() {
+            let mut aneis = peca.aneis.clone();
+            aneis[k] = fechar(&novos);
+            (nos, peca, mudou) = (novos, peca.com_aneis(&mapa.desenhador, aneis), true);
+        }
         let desatados;
         (nos, peca, desatados) = desatada(&comparador, peca, k, nos);
         tirados += desatados;
@@ -260,8 +268,21 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
             tirados += antes - nos.len();
         }
     }
-    let nova = (tirados > 0).then(|| peca.com_aneis(&mapa.desenhador, peca.aneis.clone()))?;
+    let nova = (mudou || tirados > 0).then(|| peca.com_aneis(&mapa.desenhador, peca.aneis.clone()))?;
     Some((nova, tirados))
+}
+
+/// Uma linha que acaba onde começa, se isso for numa quina, passa a começar a meio do maior lado direito: nas pontas não
+/// há união, e a quina ficava com um dente.
+fn a_meio_de_um_lado(nos: &[No]) -> Option<Vec<No>> {
+    let n = nos.len() - 1;
+    if n < 3 || norma(menos(nos[0].p, nos[n].p)) > 1e-3 || viragem(direcoes(&nos[n - 1], &nos[n])[1], direcoes(&nos[0], &nos[1])[0]).abs() < 15.0 {
+        return None;
+    }
+    let lado = |j: usize| norma(menos(nos[j + 1].p, nos[j].p));
+    let maior = (0..n).filter(|&j| nos[j].curva.is_none()).max_by(|&a, &b| lado(a).total_cmp(&lado(b)))?;
+    let meio = No { p: vezes(soma(nos[maior].p, nos[maior + 1].p), 0.5), marca: 0, curva: None };
+    Some([&[meio], &nos[maior + 1..n], &nos[..=maior], &[meio]].concat())
 }
 
 /// Área que se aceita, em píxeis, para desfazer uma torção completa.
@@ -429,8 +450,11 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
             let nova = peca.com_aneis(&mapa.desenhador, aneis);
             let mais = if curva.is_some() { por_curva } else if quina.is_some() { mm * mm * POR_VERTICE } else { 0.0 };
             let sobe = local.custo(&nova).0 - atual + mais;
-            // Se o desenho ficar igual ou melhor, não importa quanto a linha se desviou.
-            (sobe <= if perto { aceita } else { 0.0 }).then_some((sobe, novos, nova))
+            // Se o desenho ficar igual ou melhor, não importa quanto a linha se desviou. Entre duas áreas de cores
+            // parecidas o erro mal se nota, mas a mudança vê-se.
+            let serve = sobe <= if perto { aceita } else { 0.0 };
+            let tons = || { let c = local.em_tons(); c.custo(&nova).0 - c.custo(peca).0 };
+            (serve && (perto || !area || tons() < mm * mm * (OUTRO_TOM[0] + OUTRO_TOM[1] * n as f64))).then_some((sobe, novos, nova))
         }).min_by(|x, y| x.0.total_cmp(&y.0));
         if let Some((_, novos, nova)) = melhor {
             return Some((novos, nova));
@@ -439,16 +463,19 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
     None
 }
 
-/// Quanto pesa no erro um píxel do lado errado do caminho: pouco, entre duas cores parecidas.
+/// Quanto pesa no erro um píxel do lado errado do caminho: pouco, entre duas cores parecidas. Um contorno que passa por
+/// baixo de um muro separa as cores que se veem para lá dele, e não uma delas do preto; os pontos de uma trama também não contam.
 fn contraste(mapa: &Mapa, pontos: &[Ponto]) -> f64 {
     let cor = |p: Ponto| {
         let (x, y) = (p[0].round() as i32, p[1].round() as i32);
-        (x >= 0 && y >= 0 && x < mapa.imagem.largura as i32 && y < mapa.imagem.altura as i32).then(|| mapa.alvo(x, y))
+        let dentro = x >= 0 && y >= 0 && x < mapa.imagem.largura as i32 && y < mapa.imagem.altura as i32;
+        (dentro && mapa.conta(x, y)).then(|| mapa.alvo(x, y)).filter(|c| !escura(c))
     };
+    let longe = (0.8 * mapa.mm / 2.5).ceil() as usize;
     let pesos: Vec<f64> = pontos.windows(2).filter_map(|w| {
         let d = unitario(menos(w[1], w[0]));
-        let lado = vezes([-d[1], d[0]], 2.5);
-        Some(erro_do_pixel(cor(soma(w[0], lado))?, cor(menos(w[0], lado))?) as f64)
+        let [a, b] = [2.5, -2.5].map(|l| (1..=longe).find_map(|k| cor(soma(w[0], vezes([-d[1], d[0]], l * k as f64)))));
+        Some(erro_do_pixel(a?, b?) as f64)
     }).collect();
     pesos.iter().sum::<f64>() / pesos.len().max(1) as f64
 }
@@ -505,6 +532,15 @@ mod testes {
         let mut mapa = Mapa::novo(imagem, None, Arc::new(conjunto), &[objeto], 495.3).unwrap();
         mapa.endireitar(&|_| false);
         mapa.objetos()[0].aneis[0].len()
+    }
+
+    #[test]
+    fn uma_linha_fechada_nao_comeca_numa_quina() {
+        let quadro = nos(&[[0.0, 0.0], [30.0, 0.0], [30.0, 40.0], [0.0, 30.0], [0.0, 0.0]]);
+        let novos = a_meio_de_um_lado(&quadro).unwrap();
+        assert_eq!(novos.iter().map(|n| n.p).collect::<Vec<_>>(), [[30.0, 20.0], [30.0, 40.0], [0.0, 30.0], [0.0, 0.0], [30.0, 0.0], [30.0, 20.0]]);
+        assert!(a_meio_de_um_lado(&novos).is_none());
+        assert!(a_meio_de_um_lado(&quadro[..4]).is_none());
     }
 
     #[test]
