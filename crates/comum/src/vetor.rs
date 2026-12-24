@@ -17,6 +17,8 @@ pub struct Ajuste {
     /// Se as quinas abertas que uma curva apertada também explica são curvas, como na vegetação e nas curvas de
     /// nível. Os edifícios e os muros têm quinas dessas.
     pub natural: bool,
+    /// Se os pontos são o eixo de um traço, e não um contorno.
+    pub eixo: bool,
 }
 
 /// Reta ajustada: um ponto, a direção e o maior afastamento.
@@ -64,9 +66,12 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
             continue;
         }
         let x = cruzamento((ca, ua), (cb, ub)).unwrap_or(p[i]);
-        // Numa quina, as duas retas ajustam-se bem e cruzam-se em cima da linha.
-        let nota = angulo - 12.0 * ea.max(eb) - 8.0 * norma(menos(x, p[i]));
-        if nota > 0.6 * a.angulo && norma(menos(x, p[i])) < 0.34 * a.braco {
+        // Numa quina, as duas retas ajustam-se bem e cruzam-se em cima da linha. O eixo de um traço recua nos bicos
+        // agudos, tanto mais quanto mais fechados forem.
+        let recuo = if a.eixo && angulo > 90.0 { (std::f64::consts::FRAC_1_SQRT_2 / ((180.0 - angulo) / 2.0).to_radians().sin()).min(2.4) } else { 1.0 };
+        let longe = norma(menos(x, p[i])) / recuo;
+        let nota = angulo - 12.0 * ea.max(eb) - 8.0 * longe;
+        if nota > 0.6 * a.angulo && longe < 0.34 * a.braco {
             achadas.push((nota, i, x));
         }
     }
@@ -133,6 +138,9 @@ fn curva_apertada(em: impl Fn(i64) -> Ponto, antes: usize, depois: usize, outras
     curva < 1.6 * retas
 }
 
+/// Com menos pontos do que estes não se divide mais uma curva.
+const POUCOS: usize = 12;
+
 /// Curva de Bézier com as pontas e as direções dadas (Schneider), e o afastamento de cada ponto a ela.
 pub fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
     let (a, b) = (p[0], p[p.len() - 1]);
@@ -161,7 +169,15 @@ pub fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
         if !(serve(x) && serve(y)) {
             (x, y) = (corda / 3.0, corda / 3.0);
         }
-        c = [a, soma(a, vezes(t0, x)), menos(b, vezes(t1, y)), b];
+        let com = |x: f64, y: f64| [a, soma(a, vezes(t0, x)), menos(b, vezes(t1, y)), b];
+        c = com(x, y);
+        // As direções das pontas são incertas e a curva pode dar um nó. Isso não acontece se as pegas não passarem do
+        // sítio onde se cruzam.
+        let (d, giro) = (menos(b, a), cruz(t0, t1));
+        let (ate_x, ate_y) = (cruz(d, t1) / giro, cruz(t0, d) / giro);
+        if embaracada(c, f64::INFINITY) && giro.abs() > 0.05 && ate_x > 0.0 && ate_y > 0.0 {
+            c = com(x.min(ate_x), y.min(ate_y));
+        }
         let finos: Vec<Ponto> = (0..60).map(|i| bezier(&c, i as f64 / 59.0)).collect();
         longe.clear();
         let (mut maior, ultimo) = (0usize, p.len() - 1);
@@ -178,7 +194,7 @@ pub fn uma_curva(p: &[Ponto], t0: Ponto, t1: Ponto) -> ([Ponto; 4], Vec<f64>) {
 fn curvas(p: &[Ponto], t0: Ponto, t1: Ponto, tolerancia: f64, nivel: usize, saida: &mut Vec<[Ponto; 4]>) {
     let (c, longe) = uma_curva(p, t0, t1);
     let (pior, d) = longe.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
-    if *d <= tolerancia || p.len() < 12 {
+    if *d <= tolerancia || p.len() < POUCOS {
         saida.push(c);
         return;
     }
@@ -324,7 +340,7 @@ mod testes {
     use super::*;
     use crate::manchas::Mascara;
 
-    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0, natural: false };
+    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0, natural: false, eixo: false };
     const NATURAL: Ajuste = Ajuste { natural: true, ..AJUSTE };
 
     fn maior_desvio(anel: &Anel, certo: impl Fn(Ponto) -> f64) -> f64 {
@@ -347,6 +363,16 @@ mod testes {
             let d = [v.x - 60.0, v.y - 60.0];
             assert!(((d[0] * c + d[1] * s).abs() - 40.0).abs() < 0.8 && ((d[1] * c - d[0] * s).abs() - 22.0).abs() < 0.8);
         }
+    }
+
+    /// O eixo de um traço de 2,7 píxeis num bico de 35 graus: fica a 4 píxeis da ponta.
+    #[test]
+    fn um_bico_agudo_no_eixo_de_um_traco_vai_ate_a_ponta() {
+        let (s, c) = 17.5f64.to_radians().sin_cos();
+        let lado = |sinal: f64| (4..40).map(move |k| [sinal * k as f64 * s, k as f64 * c]);
+        let p: Vec<Ponto> = lado(-1.0).rev().chain([[0.0, 3.8]]).chain(lado(1.0)).collect();
+        let linha = vetorizar(&p, false, &Ajuste { eixo: true, ..AJUSTE });
+        assert!(linha.len() == 3 && norma(linha[1].p()) < 1.0, "{linha:?}");
     }
 
     #[test]
@@ -395,6 +421,14 @@ mod testes {
             let anel = vetorizar(&m.contornos()[0], true, &NATURAL);
             assert!(anel.iter().any(|v| norma(menos(v.p(), [60.2, 59.7])) < 1.2), "{giro}: {anel:?}");
         }
+    }
+
+    /// Poucos pontos com direções mal medidas nas pontas: a curva não pode dar uma volta sobre si.
+    #[test]
+    fn uma_curva_curta_nao_da_um_no() {
+        let p = [[15.0, 9.9], [13.9, 10.1], [12.9, 10.0], [12.4, 10.6], [11.9, 11.3], [11.4, 12.2]];
+        let (c, _) = uma_curva(&p, unitario([-1.0, 0.1]), unitario([-0.6, 0.8]));
+        assert!(!embaracada(c, 19.5), "{c:?}");
     }
 
     #[test]

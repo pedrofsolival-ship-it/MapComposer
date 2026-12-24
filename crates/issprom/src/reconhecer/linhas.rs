@@ -83,7 +83,7 @@ fn escuro(c: &Rgb) -> bool {
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
 pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
-    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
+    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false, eixo: true } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     // As escadas e os contornos dos edifícios.
@@ -542,7 +542,8 @@ impl Procura<'_> {
     /// Se um traço preto passa pelo meio da mancha: é um ponto de um muro, não um bloco encostado a um traço.
     fn atravessado(&self, centro: Ponto) -> bool {
         const PASSOS: usize = 72;
-        [0.45, 0.5, 0.55, 0.6].iter().all(|raio| {
+        // As pontas de um triângulo de blocos chegam a 0,64 mm do centro; um traço continua para lá delas.
+        [0.45, 0.5, 0.55, 0.6, 0.7].iter().all(|raio| {
             let preto: Vec<bool> = (0..PASSOS).map(|k| {
                 let (s, c) = (k as f64 / PASSOS as f64 * std::f64::consts::TAU).sin_cos();
                 self.o.claridade.valor(soma(centro, vezes([c, s], raio * self.mm))) < 100.0
@@ -570,7 +571,7 @@ impl Procura<'_> {
             let grupos: Vec<Vec<Peca>> = achados.into_iter().filter_map(|o| mapa.peca_de(o).ok()).filter(|p| {
                 !self.atravessado(p.caixa.centro())
             }).map(|p| vec![p]).collect();
-            mapa.escolher(&grupos, |p| 0.35 * p.caixa.tamanho());
+            mapa.escolher(&grupos, |p| 0.82 * blocos::area_do_triangulo(&p.codigo).unwrap_or(0.0) * self.mm * self.mm);
         }
         let livre = preto.mascara.menos(&self.explicado(mapa));
         let ja: Vec<Objeto> = mapa.pecas.iter().flatten().filter(|p| p.tipo == Tipo::Ponto).map(|p| {
@@ -730,6 +731,19 @@ impl Procura<'_> {
             }
             self.escolher(mapa, lista);
         }
+        self.finos_junto_a_muros(preto, mapa);
+    }
+
+    /// Os traços finos ao lado de um muro ou de uma vedação, no espaço que se guarda para os pontos e riscos deles.
+    fn finos_junto_a_muros(&self, preto: &Pintura, mapa: &mut Mapa) {
+        let mm = self.mm;
+        let explicado = self.explicado(mapa);
+        let por_desenhar = preto.mascara.menos(&mapa.onde(escuro).dilatar(0.075 * mm)).e(&explicado);
+        let lista = tracar(&por_desenhar, &preto.cobertura, mm).into_iter().filter(|t| {
+            // Mais comprido do que um risco, e mais largo do que a beira de um traço um pouco fora do sítio.
+            t.comprimento() > 0.9 * mm && (0.07..0.178).contains(&t.largura())
+        }).map(|t| (vec!["501.1"], t)).collect();
+        self.escolher(mapa, lista);
     }
 
     /// Pilares, triângulos, pedras e linhas de pontos.

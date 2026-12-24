@@ -23,6 +23,8 @@ pub fn norma() -> Norma {
             vec!["408.3", "406.2", "410.1"],
             vec!["417", "418", ARVORE_ESCURA, "419"],
         ],
+        com_pontos: vec![vec!["513.7", "513.1", "513.2", "516"], vec!["515", "518"]],
+        tracejar_pelo_erro: false,
         trocos: vec![vec!["104", TALUDE_SEM_RISCOS, "101"], vec!["515", "515.9"]],
         lisos: vec!["101", "102", "103", "305", "306", "601.5", "302.6"],
         areas: vec![

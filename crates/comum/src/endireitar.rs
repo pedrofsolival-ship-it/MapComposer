@@ -11,12 +11,12 @@ use rayon::prelude::*;
 
 use crate::conferir::Comparador;
 use crate::geometria::*;
-use crate::mapa::{Mapa, Peca, Vista};
+use crate::mapa::{escura, Mapa, Peca, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::Tipo;
 use crate::refino::Fixo;
 use crate::simbolos::Simbolo;
-use crate::vetor::uma_curva;
+use crate::vetor::{cruzamento, uma_curva};
 
 /// Área de erro, em mm², que se aceita por cada vértice a menos.
 const POR_VERTICE: f64 = 0.005;
@@ -27,6 +27,9 @@ const POR_TORCAO: [f64; 2] = [0.05, 0.012];
 const AMPLITUDE: f64 = 0.7;
 /// O que um contorno se pode afastar, em mm, e o que se pode afastar onde a imagem não conta.
 const DESVIO: [f64; 2] = [0.1, 0.04];
+/// Área, em mm², que pode mudar para outro tom parecido quando um contorno se afasta mais do que isso: ao todo e por
+/// cada vértice a menos.
+const OUTRO_TOM: [f64; 2] = [0.06, 0.01];
 /// Lados mais compridos do que isto, em mm, não fazem um ziguezague.
 const LADO_CURTO: f64 = 0.9;
 /// Parte do que se aceita por cada torção em cada passagem: primeiro o que quase não custa, para uma
@@ -34,6 +37,9 @@ const LADO_CURTO: f64 = 0.9;
 const FOLGAS: [f64; 4] = [0.0, 0.1, 0.4, 1.0];
 /// Vértices que se tiram de uma só vez.
 const MAIOR_JANELA: usize = 7;
+/// Uma ponta de linha que vira mais do que isto, em graus, num troço mais curto do que a espessura dela é
+/// um gancho: encheu um canto que faltava e nunca foi desenhado.
+const GANCHO: f64 = 40.0;
 
 /// Um vértice e o lado que começa nele.
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +94,10 @@ fn torcao(nos: &[No]) -> (f64, f64) {
         comprido += norma(menos(w[1].p, w[0].p));
     }
     (comprido, if retos { 0.0 } else { total - f64::abs(liquido) })
+}
+
+fn com_no(a: &No, b: &No, mm: f64) -> bool {
+    a.curva.is_some_and(|[c, d]| embaracada([a.p, c, d, b.p], mm))
 }
 
 impl Mapa {
@@ -206,6 +216,9 @@ fn sem_bico(c: &Comparador, peca: &Peca, k: usize, nos: &[No], j: usize, volta: 
                 if let (Some(q), Some(curva)) = (sai, novos[j].curva.as_mut()) {
                     curva[0] = soma(p, vezes(t, escala * norma(menos(q, nos[j].p)).max(1.0)));
                 }
+                if com_no(&novos[antes], &novos[j], mm) || com_no(&novos[j], &novos[depois], mm) {
+                    continue;
+                }
                 let mut aneis = peca.aneis.clone();
                 aneis[k] = fechar(&novos);
                 let nova = peca.com_aneis(&mapa.desenhador, aneis);
@@ -225,9 +238,17 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
     let mut peca = (**vista.peca(i)?).clone();
     let comparador = Comparador::novo(vista, Some(i), None);
     let area = peca.tipo == Tipo::Area;
-    let mut tirados = 0;
+    let (mut tirados, mut mudou) = (0, false);
     for k in 0..peca.aneis.len() {
         let mut nos = abrir(&peca.aneis[k]);
+        if let Some(novos) = (!area && peca.simbolo.linha_simples()).then(|| a_meio_de_um_lado(&nos)).flatten() {
+            let mut aneis = peca.aneis.clone();
+            aneis[k] = fechar(&novos);
+            (nos, peca, mudou) = (novos, peca.com_aneis(&mapa.desenhador, aneis), true);
+        }
+        let desatados;
+        (nos, peca, desatados) = desatada(&comparador, peca, k, nos);
+        tirados += desatados;
         for (volta, parte) in FOLGAS.into_iter().enumerate() {
             let antes = nos.len();
             if area && volta > 0 {
@@ -247,8 +268,99 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
             tirados += antes - nos.len();
         }
     }
-    let nova = (tirados > 0).then(|| peca.com_aneis(&mapa.desenhador, peca.aneis.clone()))?;
+    let nova = (mudou || tirados > 0).then(|| peca.com_aneis(&mapa.desenhador, peca.aneis.clone()))?;
     Some((nova, tirados))
+}
+
+/// Uma linha que acaba onde começa, se isso for numa quina, passa a começar a meio do maior lado direito: nas pontas não
+/// há união, e a quina ficava com um dente.
+fn a_meio_de_um_lado(nos: &[No]) -> Option<Vec<No>> {
+    let n = nos.len() - 1;
+    if n < 3 || norma(menos(nos[0].p, nos[n].p)) > 1e-3 || viragem(direcoes(&nos[n - 1], &nos[n])[1], direcoes(&nos[0], &nos[1])[0]).abs() < 15.0 {
+        return None;
+    }
+    let lado = |j: usize| norma(menos(nos[j + 1].p, nos[j].p));
+    let maior = (0..n).filter(|&j| nos[j].curva.is_none()).max_by(|&a, &b| lado(a).total_cmp(&lado(b)))?;
+    let meio = No { p: vezes(soma(nos[maior].p, nos[maior + 1].p), 0.5), marca: 0, curva: None };
+    Some([&[meio], &nos[maior + 1..n], &nos[..=maior], &[meio]].concat())
+}
+
+/// Área que se aceita, em píxeis, para desfazer uma torção completa.
+fn por_torcao(peca: &Peca, mm: f64) -> f64 {
+    POR_TORCAO[usize::from(peca.tipo == Tipo::Area)] * mm * mm
+}
+
+/// O objeto sem ganchos nas pontas e com retas no lugar das curvas embaraçadas. Devolve também quantos eram.
+fn desatada(c: &Comparador, mut peca: Peca, k: usize, mut nos: Vec<No>) -> (Vec<No>, Peca, usize) {
+    let mapa = c.mapa();
+    let aceita = por_torcao(&peca, mapa.mm);
+    let mut contados = 0;
+    let trocar = |peca: &Peca, novos: &[No]| {
+        let mut aneis = peca.aneis.clone();
+        aneis[k] = fechar(novos);
+        let nova = peca.com_aneis(&mapa.desenhador, aneis);
+        (c.custo(&nova).0, nova)
+    };
+    let area = peca.tipo == Tipo::Area;
+    for a in 0..nos.len() - usize::from(!area) {
+        if !com_no(&nos[a], &nos[(a + 1) % nos.len()], mapa.mm) {
+            continue;
+        }
+        let mut novos = nos.clone();
+        novos[a].curva = None;
+        let (custo, nova) = trocar(&peca, &novos);
+        if custo - c.custo(&peca).0 <= aceita {
+            (nos, peca) = (novos, nova);
+            contados += 1;
+        }
+    }
+    if area || volta_ao_inicio(&peca.aneis[k]) {
+        return (nos, peca, contados);
+    }
+    for do_fim in [false, true] {
+        let virada = |nos: &[No]| if do_fim { invertida(nos) } else { nos.to_vec() };
+        let atual = c.custo(&peca).0;
+        let melhor = sem_gancho(&peca, &virada(&nos), mapa.mm).into_iter().map(|novos| {
+            let novos = virada(&novos);
+            let (custo, nova) = trocar(&peca, &novos);
+            (custo, novos, nova)
+        }).min_by(|x, y| x.0.total_cmp(&y.0)).filter(|m| m.0 - atual <= aceita);
+        if let Some((_, novos, nova)) = melhor {
+            contados += nos.len() - novos.len();
+            (nos, peca) = (novos, nova);
+        }
+    }
+    (nos, peca, contados)
+}
+
+/// A mesma linha, do fim para o princípio.
+fn invertida(nos: &[No]) -> Vec<No> {
+    (0..nos.len()).rev().map(|i| No { curva: i.checked_sub(1).and_then(|a| nos[a].curva).map(|[c, d]| [d, c]), ..nos[i] }).collect()
+}
+
+/// As linhas possíveis sem o gancho do princípio, se ele existir: mais curtas, iguais ou mais compridas.
+fn sem_gancho(peca: &Peca, nos: &[No], mm: f64) -> Vec<Vec<No>> {
+    let Simbolo::Linha(l) = &*peca.simbolo else { return Vec::new() };
+    let espessura = l.largura / 1000.0 * mm;
+    let (mut comprido, mut saida) = (0.0, Vec::new());
+    for j in 1..nos.len().saturating_sub(1) {
+        comprido += norma(menos(nos[j].p, nos[j - 1].p));
+        if comprido > espessura {
+            break;
+        }
+        let segue = direcoes(&nos[j], &nos[j + 1])[0];
+        let vira = |v: Ponto| norma(v) > 0.01 && viragem(unitario(v), segue).abs() > GANCHO;
+        if !vira(menos(nos[j].p, nos[0].p)) && !vira(menos(nos[j].p, nos[j - 1].p)) {
+            continue;
+        }
+        for t in [-0.5, -0.25, 0.0, 0.25] {
+            let mut novos = nos[j..].to_vec();
+            novos[0].p = soma(novos[0].p, vezes(segue, t * espessura));
+            novos[0].marca &= !TRACO;
+            saida.push(novos);
+        }
+    }
+    saida
 }
 
 /// Tira os vértices a seguir a `a`, tantos quantos se puder.
@@ -263,13 +375,14 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
     let mut custos: HashMap<usize, f64> = HashMap::new();
     for n in (1..=MAIOR_JANELA).rev() {
         let b = a + n + 1;
-        if b >= nos.len() || nos.len() - n < minimo || nos[a + 1..b].iter().any(|v| v.marca & TRACO != 0) {
+        if b >= nos.len() || nos.len() - n < minimo {
             continue;
         }
+        let contagem = nos[a + 1..b].iter().any(|v| v.marca & TRACO != 0);
         let (comprido, voltas) = torcao(&nos[a..=b]);
         let curtos = comprido < LADO_CURTO * mm * (n + 1) as f64;
         let torcido = curtos && voltas > 30.0;
-        if n > 1 && !torcido {
+        if (n > 1 || contagem) && !torcido {
             continue;
         }
         let caminho = achatar(&fechar(&[&nos[a..b], &[No { curva: None, ..nos[b] }]].concat()));
@@ -293,32 +406,55 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
         let arco = [menos(meio, p), menos(q, meio)].map(|v| if norma(v) > 0.1 { refletido(corda, unitario(v)) } else { corda });
         // Entre retas, uma curva é pouco provável: uma fachada não fica abaulada por uma fração de píxel.
         let por_curva = mm * mm * POR_VERTICE * if nos[a..b].iter().any(|v| v.curva.is_some()) { 0.2 } else { 1.5 };
-        let mut formas = vec![None];
+        // O que fica entre os dois: uma reta, uma curva ou duas retas com uma quina.
+        let mut formas = vec![(None, None)];
         for [u, v] in [pontas, vizinhas, arco] {
             if escalar(u, corda) > 0.3 && escalar(v, corda) > 0.3 {
                 let (c, _) = uma_curva(&pontos, u, v);
-                formas.push(Some([c[1], c[2]]));
+                formas.push((Some([c[1], c[2]]), None));
             }
         }
-        let zona = mapa.janela(Caixa::de(nos[a..=b].iter().flat_map(|v| std::iter::once(v.p).chain(v.curva.into_iter().flatten()))).alargar(1.2 * mm + 3.0));
+        if n > 1 {
+            let perto = Caixa::de(caminho.iter().copied()).alargar(desvio);
+            for (u, v) in [(pontas[0], pontas[1]), (vizinhas[0], vizinhas[1]), (pontas[0], vizinhas[1]), (vizinhas[0], pontas[1])] {
+                let quina = cruzamento((p, u), (q, v))
+                    .filter(|&x| escalar(menos(x, p), u) > 1.0 && escalar(menos(q, x), v) > 1.0 && perto.toca(&Caixa::de([x])));
+                formas.extend(quina.map(|x| (None, Some(x))));
+            }
+        }
+        // Sem um ponto de traço, os riscos e os pontos mudam de lugar em toda a linha.
+        let zona = if contagem { mapa.janela(peca.caixa.alargar(mm)) } else { mapa.janela(Caixa::de(nos[a..=b].iter().flat_map(|v| std::iter::once(v.p).chain(v.curva.into_iter().flatten()))).alargar(1.2 * mm + 3.0)) };
         let Some(zona) = zona else { continue }; // fora da imagem não há com que comparar
         let local = c.na_zona(zona);
         let atual = *custos.entry(n).or_insert_with(|| local.custo(peca).0);
-        let melhor = formas.into_iter().filter_map(|curva| {
-            let novo = achatar(&fechar(&[No { curva, ..nos[a] }, No { curva: None, ..nos[b] }]));
+        // O ponto de traço que sai pode passar para um dos vértices que ficam.
+        let marcas: &[[u8; 3]] = if contagem { &[[0; 3], [TRACO, 0, 0], [0, TRACO, 0], [0, 0, TRACO]] } else { &[[0; 3]] };
+        let melhor = formas.into_iter().flat_map(|f| marcas.iter().map(move |m| (f, m))).filter_map(|((curva, quina), marca)| {
+            if curva.is_some_and(|[c, d]| embaracada([p, c, d, q], mm)) {
+                return None;
+            }
+            if a == 0 && marca[0] != 0 || b + 1 == nos.len() && marca[2] != 0 || quina.is_none() && marca[1] != 0 {
+                return None; // nas pontas já começa uma contagem
+            }
+            let meio = quina.map(|p| No { p, marca: marca[1], curva: None });
+            let ficam = [Some(No { curva, marca: nos[a].marca | marca[0], ..nos[a] }), meio].into_iter().flatten();
+            let depois = No { marca: nos[b].marca | marca[2], ..nos[b] };
+            let novo = achatar(&fechar(&ficam.clone().chain([No { curva: None, ..depois }]).collect::<Vec<_>>()));
             let perto = caminho.iter().all(|&q| novo.windows(2).any(|w| distancia(q, w[0], w[1]) <= desvio));
             if cego && !perto {
                 return None;
             }
-            let mut novos = nos[..=a].to_vec();
-            novos[a].curva = curva;
-            novos.extend_from_slice(&nos[b..]);
+            let novos: Vec<No> = nos[..a].iter().copied().chain(ficam).chain([depois]).chain(nos[b + 1..].iter().copied()).collect();
             let mut aneis = peca.aneis.clone();
             aneis[k] = fechar(&novos);
             let nova = peca.com_aneis(&mapa.desenhador, aneis);
-            let sobe = local.custo(&nova).0 - atual + if curva.is_some() { por_curva } else { 0.0 };
-            // Se o desenho ficar igual ou melhor, não importa quanto a linha se desviou.
-            (sobe <= if perto { aceita } else { 0.0 }).then_some((sobe, novos, nova))
+            let mais = if curva.is_some() { por_curva } else if quina.is_some() { mm * mm * POR_VERTICE } else { 0.0 };
+            let sobe = local.custo(&nova).0 - atual + mais;
+            // Se o desenho ficar igual ou melhor, não importa quanto a linha se desviou. Entre duas áreas de cores
+            // parecidas o erro mal se nota, mas a mudança vê-se.
+            let serve = sobe <= if perto { aceita } else { 0.0 };
+            let tons = || { let c = local.em_tons(); c.custo(&nova).0 - c.custo(peca).0 };
+            (serve && (perto || !area || tons() < mm * mm * (OUTRO_TOM[0] + OUTRO_TOM[1] * n as f64))).then_some((sobe, novos, nova))
         }).min_by(|x, y| x.0.total_cmp(&y.0));
         if let Some((_, novos, nova)) = melhor {
             return Some((novos, nova));
@@ -327,16 +463,19 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
     None
 }
 
-/// Quanto pesa no erro um píxel do lado errado do caminho: pouco, entre duas cores parecidas.
+/// Quanto pesa no erro um píxel do lado errado do caminho: pouco, entre duas cores parecidas. Um contorno que passa por
+/// baixo de um muro separa as cores que se veem para lá dele, e não uma delas do preto; os pontos de uma trama também não contam.
 fn contraste(mapa: &Mapa, pontos: &[Ponto]) -> f64 {
     let cor = |p: Ponto| {
         let (x, y) = (p[0].round() as i32, p[1].round() as i32);
-        (x >= 0 && y >= 0 && x < mapa.imagem.largura as i32 && y < mapa.imagem.altura as i32).then(|| mapa.alvo(x, y))
+        let dentro = x >= 0 && y >= 0 && x < mapa.imagem.largura as i32 && y < mapa.imagem.altura as i32;
+        (dentro && mapa.conta(x, y)).then(|| mapa.alvo(x, y)).filter(|c| !escura(c))
     };
+    let longe = (0.8 * mapa.mm / 2.5).ceil() as usize;
     let pesos: Vec<f64> = pontos.windows(2).filter_map(|w| {
         let d = unitario(menos(w[1], w[0]));
-        let lado = vezes([-d[1], d[0]], 2.5);
-        Some(erro_do_pixel(cor(soma(w[0], lado))?, cor(menos(w[0], lado))?) as f64)
+        let [a, b] = [2.5, -2.5].map(|l| (1..=longe).find_map(|k| cor(soma(w[0], vezes([-d[1], d[0]], l * k as f64)))));
+        Some(erro_do_pixel(a?, b?) as f64)
     }).collect();
     pesos.iter().sum::<f64>() / pesos.len().max(1) as f64
 }
@@ -393,6 +532,25 @@ mod testes {
         let mut mapa = Mapa::novo(imagem, None, Arc::new(conjunto), &[objeto], 495.3).unwrap();
         mapa.endireitar(&|_| false);
         mapa.objetos()[0].aneis[0].len()
+    }
+
+    #[test]
+    fn uma_linha_fechada_nao_comeca_numa_quina() {
+        let quadro = nos(&[[0.0, 0.0], [30.0, 0.0], [30.0, 40.0], [0.0, 30.0], [0.0, 0.0]]);
+        let novos = a_meio_de_um_lado(&quadro).unwrap();
+        assert_eq!(novos.iter().map(|n| n.p).collect::<Vec<_>>(), [[30.0, 20.0], [30.0, 40.0], [0.0, 30.0], [0.0, 0.0], [30.0, 0.0], [30.0, 20.0]]);
+        assert!(a_meio_de_um_lado(&novos).is_none());
+        assert!(a_meio_de_um_lado(&quadro[..4]).is_none());
+    }
+
+    #[test]
+    fn um_gancho_na_ponta_e_uma_curva_com_um_no_desaparecem() {
+        let gancho = [[8.0, 33.0], [5.0, 30.0], [115.0, 30.0]];
+        assert_eq!(vertices_depois(&gancho, |_| 30), 2);
+        let no = |c, d| No { p: [0.0, 0.0], marca: 0, curva: Some([c, d]) };
+        let b = No { p: [4.0, 0.0], marca: 0, curva: None };
+        assert!(com_no(&no([-4.0, 1.0], [2.0, 5.0]), &b, 19.5));
+        assert!(!com_no(&no([1.5, 0.5], [3.0, 0.5]), &b, 19.5));
     }
 
     #[test]

@@ -1,220 +1,243 @@
-//! Junção: liga as linhas que a imagem interrompe porque outro símbolo passa por cima.
+//! Linhas com pontos ou riscos lidas aos pedaços: uma linha lisa e, encostados a ela, uns traços muito curtos.
 //!
-//! Quem desenha uma curva de nível não a corta debaixo de um caminho. Duas pontas do mesmo símbolo que
-//! se continuam passam a uma só linha, desde que a imagem não mostre um intervalo entre elas.
+//! O desenho fica quase igual, mas o símbolo é outro: um muro com pontos não é um muro liso com borrões. Aqui
+//! procura-se o símbolo que desenha a linha e os pedaços de uma vez, em toda a linha ou entre as quinas dela.
 
-use std::collections::HashSet;
+use std::sync::Arc;
 
-use crate::aliviar::ao_segmento;
-use crate::conferir::Comparador;
+use crate::conferir::{distancia, troco, Comparador};
 use crate::geometria::*;
-use crate::mapa::{Mapa, Peca};
+use crate::mapa::{Peca, Vista};
 use crate::omap::Tipo;
+use crate::simbolos::Simbolo;
 
-/// Maior intervalo entre duas pontas, em milímetros.
-const INTERVALO: f64 = 3.0;
-/// Com menos do que isto, em píxeis, as duas pontas são o mesmo sítio, sem ser preciso ver a imagem.
-const JUNTAS: f64 = 0.75;
-/// Com menos do que isto, as duas pontas passam a um só vértice: uma ponte tão curta seria um torcido.
-const ENCOSTADAS: f64 = 2.5;
-/// Cosseno do maior desvio entre a direção de uma ponta e a da outra.
-const EM_FRENTE: f64 = 0.7;
-/// Erro que a ligação pode trazer, em píxeis totalmente errados.
-const PRECO: f64 = 4.0;
+/// Maior tamanho de um pedaço e até onde pode estar da linha, em mm.
+const PEDACO: f64 = 1.3;
+const ENCOSTADO: f64 = 0.45;
+/// Ângulo a partir do qual um vértice é uma quina.
+const QUINA: f64 = 25.0;
+const QUINAS: usize = 10;
+/// Quantas versões de cada parte se ajustam à imagem antes de escolher.
+const MELHORES: usize = 6;
 
-/// Uma linha inteira a menos disto de outra do mesmo símbolo, em milímetros, está a mais.
-const EM_CIMA: f64 = 0.15;
+impl Vista<'_> {
+    /// Troca uma linha e os pedaços encostados a ela por linhas com símbolos, se o desenho não ficar pior.
+    /// `familia`: primeiro o símbolo liso e depois os outros. Devolve a zona que mudou.
+    pub(crate) fn juntar_pedacos(&mut self, i: usize, familia: &[&str], minimo: f64) -> Option<Caixa> {
+        let peca = self.peca(i)?.clone();
+        let anel = &peca.aneis[0];
+        if peca.tipo != Tipo::Linha || anel.len() < 2 || volta_ao_inicio(anel) || peca.caixa.tamanho() > 1.5e6 {
+            return None;
+        }
+        let soltos = self.pedacos(i, &peca);
+        if soltos.is_empty() && peca.simbolo.tem_meio() {
+            return None;
+        }
+        let antigos: Vec<(usize, Arc<Peca>)> = soltos.iter().filter_map(|&k| Some((k, self.peca(k)?.clone()))).collect();
+        let zona = antigos.iter().fold(peca.caixa, |c, (_, p)| c.unir(p.caixa)).alargar(self.mapa.mm);
+        let janela = self.mapa.janela(zona)?;
+        let total = |v: &Vista| v.erro(janela).iter().map(|&e| f64::from(e)).sum::<f64>();
+        let antes = total(self);
 
-/// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
-struct Ponta {
-    peca: usize,
-    inicio: bool,
-    p: Ponto,
-    d: Ponto,
+        soltos.iter().for_each(|&k| { self.mudadas.insert(k, None); });
+        let ja = self.novas.len();
+        let feito = self.melhor_divisao(i, &peca, familia, minimo, !soltos.is_empty()).filter(|partes| partes.iter().any(|p| p.simbolo.tem_meio()));
+        if let Some(partes) = feito {
+            let mut partes = partes.into_iter().map(Arc::new);
+            self.mudadas.insert(i, partes.next());
+            self.novas.extend(partes);
+            // O que os símbolos não desenham era outra coisa.
+            for (k, p) in &antigos {
+                if Comparador::novo(self, None, None).custo(p).0 < -0.5 * minimo {
+                    self.mudadas.insert(*k, Some(p.clone()));
+                }
+            }
+            let tirados = soltos.iter().filter(|k| self.peca(**k).is_none()).count();
+            for _ in 0..2 {
+                if let Some(nova) = self.peca(i).and_then(|p| self.ajustada(p, Some(i), 0.15)) {
+                    self.mudadas.insert(i, Some(Arc::new(nova)));
+                }
+                for n in ja..self.novas.len() {
+                    let esta = self.novas.remove(n);
+                    let nova = self.ajustada(&esta, None, 0.15).map_or(esta, Arc::new);
+                    self.novas.insert(n, nova);
+                }
+            }
+            // Cada objeto a menos vale tanto como a menor descida do erro que justifica uma alteração.
+            let a_menos = tirados as f64 - (self.novas.len() - ja) as f64;
+            if total(self) < antes + minimo * if tirados > 0 { a_menos.max(0.5) } else { a_menos - 1.0 } {
+                return Some(zona);
+            }
+        }
+        self.novas.truncate(ja);
+        self.mudadas.insert(i, Some(peca));
+        for (k, p) in antigos {
+            self.mudadas.insert(k, Some(p));
+        }
+        None
+    }
+
+    /// Objetos muito pequenos da cor da linha, encostados a ela.
+    fn pedacos(&self, i: usize, linha: &Peca) -> Vec<usize> {
+        let mm = self.mapa.mm;
+        let Some(janela) = self.mapa.janela(linha.caixa.alargar(PEDACO * mm)) else { return Vec::new() };
+        let Some(cor) = linha.formas.first().map(|f| self.mapa.cores.de(f.cor)) else { return Vec::new() };
+        let eixo = achatar(&linha.aneis[0]);
+        let longe = |p: Ponto| eixo.windows(2).map(|w| ao_segmento(p, w[0], w[1])).fold(f64::INFINITY, f64::min);
+        self.indices(janela).filter(|&k| k != i).filter(|&k| self.peca(k).is_some_and(|p| {
+            let c = p.caixa.0;
+            (c[2] - c[0]).max(c[3] - c[1]) < PEDACO * mm
+                && p.formas.iter().all(|f| distancia(*self.mapa.cores.de(f.cor), *cor) < 40.0)
+                && !p.formas.is_empty()
+                && p.aneis.iter().flat_map(|a| achatar(a)).map(longe).fold(f64::INFINITY, f64::min) < ENCOSTADO * mm
+        })).collect()
+    }
+
+    /// A melhor maneira de dividir a linha nas quinas e de escolher o símbolo de cada parte.
+    fn melhor_divisao(&self, i: usize, peca: &Peca, familia: &[&str], minimo: f64, ajustar: bool) -> Option<Vec<Peca>> {
+        let anel = &peca.aneis[0];
+        let simbolos: Vec<(&str, &Arc<Simbolo>)> = familia.iter().filter_map(|&c| Some((c, self.mapa.conjunto.por_codigo.get(c)?))).collect();
+        let nos = nos(anel);
+        let ultimo = nos.len() - 1;
+        let comparador = Comparador::novo(self, Some(i), None);
+        // O melhor modo de chegar a cada nó: custo, nó anterior e a última parte.
+        let mut ate: Vec<Option<(f64, usize, Peca)>> = vec![None; nos.len()];
+        for b in 1..=ultimo {
+            for a in 0..b {
+                let antes = if a == 0 { 0.0 } else { ate[a].as_ref()?.0 };
+                let parte = troco(anel, (nos[a], 0.0), (nos[b], 0.0));
+                let versoes = versoes(&parte, 0.12 * self.mapa.mm);
+                let mut melhores: Vec<(f64, Peca)> = simbolos.iter().flat_map(|(codigo, simbolo)| {
+                    let lado = matches!(&***simbolo, Simbolo::Linha(l) if l.lado() != 0.0);
+                    let linhas = versoes.iter().flat_map(move |v| [Some(v.clone()), lado.then(|| invertida(v))]).flatten();
+                    linhas.map(|l| Peca::nova(&self.mapa.desenhador, (*codigo).into(), (*simbolo).clone(), Tipo::Linha, vec![l], 0.0))
+                }).map(|p| (comparador.custo(&p).0, p)).collect();
+                melhores.sort_by(|x, y| x.0.total_cmp(&y.0));
+                // Os pedaços desviam a linha do sítio dela: os que ficam perto do melhor ajustam-se antes de comparar.
+                if ajustar {
+                    let limite = melhores[0].0 + 6.0 * minimo;
+                    for (custo, p) in melhores.iter_mut().take(MELHORES).take_while(|m| m.0 < limite) {
+                        if let Some(nova) = self.ajustada(p, Some(i), 0.15) {
+                            (*custo, *p) = (comparador.custo(&nova).0, nova);
+                        }
+                    }
+                }
+                let Some((custo, nova)) = melhores.into_iter().min_by(|x, y| x.0.total_cmp(&y.0)) else { continue };
+                let custo = antes + custo + 2.0 * minimo; // quanto menos partes, melhor
+                if ate[b].as_ref().is_none_or(|m| custo < m.0) {
+                    ate[b] = Some((custo, a, nova));
+                }
+            }
+        }
+        let (mut partes, mut b) = (Vec::new(), ultimo);
+        while b > 0 {
+            let (_, a, parte) = ate[b].take()?;
+            partes.push(parte);
+            b = a;
+        }
+        partes.reverse();
+        Some(partes)
+    }
 }
 
-/// A mesma linha, do fim para o princípio.
-fn invertida(anel: &[Vertice]) -> Anel {
-    let v = vertices(anel);
-    let mut saida = Vec::with_capacity(anel.len());
-    for (k, &i) in v.iter().enumerate().rev() {
-        let antes = k.checked_sub(1).map(|a| v[a]).filter(|&a| anel[a].curvo() && a + 3 < anel.len());
-        saida.push(Vertice::em(anel[i].p(), anel[i].marca & !CURVA | if antes.is_some() { CURVA } else { 0 }));
-        if let Some(a) = antes {
-            saida.extend([Vertice::em(anel[a + 2].p(), 0), Vertice::em(anel[a + 1].p(), 0)]);
+/// Distância de um ponto a um segmento.
+fn ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
+    let (d, e) = (menos(b, a), menos(p, a));
+    let t = (escalar(e, d) / escalar(d, d).max(1e-9)).clamp(0.0, 1.0);
+    norma(menos(e, vezes(d, t)))
+}
+
+/// As pontas da linha e as quinas dela, se não forem muitas.
+fn nos(anel: &[Vertice]) -> Vec<usize> {
+    let lista = lados(anel, false);
+    let quinas: Vec<usize> = lista.windows(2).filter_map(|w| {
+        let [antes, v] = [w[0], w[1]];
+        let chega = menos(anel[v].p(), anel[if anel[antes].curvo() { v - 1 } else { antes }].p());
+        let sai = menos(anel[v + 1].p(), anel[v].p());
+        (escalar(chega, sai) < QUINA.to_radians().cos() * norma(chega) * norma(sai)).then_some(v)
+    }).collect();
+    let meio = if quinas.len() > QUINAS { Vec::new() } else { quinas };
+    [0].into_iter().chain(meio).chain([anel.len() - 1]).collect()
+}
+
+/// A mesma linha, tal como está e com lados direitos entre as quinas, e com a contagem dos símbolos a recomeçar onde
+/// está marcado, em todas as quinas ou em nenhum sítio.
+fn versoes(anel: &Anel, folga: f64) -> Vec<Anel> {
+    let nos = nos(anel);
+    let marcada = |anel: &Anel, onde: &[usize]| -> Anel {
+        anel.iter().enumerate().map(|(k, v)| Vertice { marca: v.marca & !TRACO | if onde.contains(&k) { TRACO } else { 0 }, ..*v }).collect()
+    };
+    let marcados: Vec<usize> = (0..anel.len()).filter(|&k| anel[k].marca & TRACO != 0).collect();
+    let meio = &nos[1..nos.len() - 1];
+    let mut saida = vec![marcada(anel, &[])];
+    if !meio.is_empty() {
+        saida.push(marcada(anel, meio));
+    }
+    if !marcados.is_empty() && marcados != meio {
+        saida.push(anel.clone());
+    }
+    // Os pontos que faltavam puxavam a linha para eles.
+    let torta = nos.windows(2).any(|w| w[1] - w[0] > 1);
+    let direita = nos.windows(2).all(|w| achatar(&anel[w[0]..=w[1]]).iter().all(|&p| ao_segmento(p, anel[w[0]].p(), anel[w[1]].p()) < folga));
+    if torta && direita {
+        let cantos: Anel = nos.iter().map(|&k| Vertice::em(anel[k].p(), 0)).collect();
+        let entre: Vec<usize> = (1..cantos.len() - 1).collect();
+        saida.push(marcada(&cantos, &[]));
+        if !entre.is_empty() {
+            saida.push(marcada(&cantos, &entre));
         }
     }
     saida
 }
 
-/// Curva que sai de uma ponta e chega à outra com as direções das duas.
-fn ligacao(a: &Ponta, b: &Ponta) -> [Vertice; 4] {
-    let g = norma(menos(b.p, a.p)) / 3.0;
-    [Vertice::em(a.p, CURVA), Vertice::em(soma(a.p, vezes(a.d, g)), 0), Vertice::em(soma(b.p, vezes(b.d, g)), 0), Vertice::em(b.p, 0)]
-}
-
-/// Acrescenta a segunda linha à primeira. Sem segunda linha, fecha a primeira.
-fn seguidas(mut a: Anel, b: Option<Anel>, meio: [Vertice; 4]) -> Anel {
-    let fechar = b.is_none();
-    let mut b = b.unwrap_or_else(|| vec![Vertice::em(a[0].p(), 0)]);
-    let (p, q) = (meio[0].p(), meio[3].p());
-    if norma(menos(p, q)) >= ENCOSTADAS {
-        a.pop();
-        a.extend(&meio[..3]);
-    } else {
-        let centro = vezes(soma(p, q), 0.5);
-        a.pop();
-        b[0] = Vertice::em(centro, b[0].marca);
-        if fechar {
-            a[0] = Vertice::em(centro, a[0].marca);
-        }
-    }
-    a.extend(b);
-    a
-}
-
-impl Mapa {
-    fn pontas(&self, codigos: &[&str]) -> Vec<Ponta> {
-        let boas = self.pecas.iter().enumerate().filter_map(|(i, p)| p.as_deref().map(|p| (i, p)))
-            .filter(|(_, p)| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo) && !volta_ao_inicio(&p.aneis[0]));
-        boas.flat_map(|(i, p)| {
-            let l = achatar(&p.aneis[0]);
-            [true, false].map(|inicio| {
-                let em = |k: usize| if inicio { l[k] } else { l[l.len() - 1 - k] };
-                let longe = (1..l.len()).find(|&k| norma(menos(em(k), em(0))) > 3.0).unwrap_or(l.len() - 1);
-                Ponta { peca: i, inicio, p: em(0), d: unitario(menos(em(0), em(longe))) }
-            })
-        }).collect()
-    }
-
-    /// Retira os pontos repetidos e as linhas destes símbolos que ficam inteiras em cima de outra igual: não se veem, mas quem
-    /// edita o mapa encontra-as. Devolve as que ficam por baixo.
-    pub fn sem_repetidas(&mut self, codigos: &[&str]) -> HashSet<usize> {
-        let mut linhas: Vec<_> = self.pecas.iter().enumerate()
-            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo)).map(|p| (i, p.codigo.clone(), achatar(&p.aneis[0]))))
-            .collect();
-        let comprido = |l: &[Ponto]| l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
-        linhas.sort_by(|a, b| comprido(&a.2).total_cmp(&comprido(&b.2)));
-        let mut ficam = HashSet::new();
-        // O mesmo símbolo pontual duas vezes no mesmo sítio: fica o que a imagem mostra melhor, porque
-        // o outro pode estar virado para o lado errado.
-        let pontos: Vec<_> = self.pecas.iter().enumerate()
-            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Ponto).map(|p| (i, p.codigo.clone(), p.aneis[0][0].p())))
-            .collect();
-        let alcance = EM_CIMA * self.mm;
-        for (k, (i, codigo, p)) in pontos.iter().enumerate() {
-            for (j, ..) in pontos[..k].iter().filter(|(_, c, q)| c == codigo && norma(menos(*p, *q)) < alcance) {
-                let custo = |q: usize| {
-                    let vista = self.vista();
-                    self.pecas[q].as_deref().map(|p| Comparador::novo(&vista, Some(q), None).custo(p).0)
-                };
-                if let (Some(a), Some(b)) = (custo(*i), custo(*j)) {
-                    self.trocar(if a < b { *j } else { *i }, None);
-                }
-            }
-        }
-        for (k, (i, codigo, l)) in linhas.iter().enumerate() {
-            let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
-            let outra = linhas[k + 1..].iter().find(|(_, c, o)| {
-                let perto: Vec<_> = o.windows(2).filter(|s| Caixa::de(s.iter().copied()).toca(&caixa)).collect();
-                c == codigo && !perto.is_empty() && l.iter().all(|&p| perto.iter().any(|s| ao_segmento(p, s[0], s[1]) < EM_CIMA * self.mm))
-            });
-            if let Some(&(j, ..)) = outra {
-                ficam.insert(j);
-                self.trocar(*i, None);
-            }
-        }
-        ficam
-    }
-
-    /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
-    pub fn juntar(&mut self, codigos: &[&str]) -> usize {
-        let mut feitas = 0;
-        loop {
-            let pontas = self.pontas(codigos);
-            let vista = self.vista();
-            let comparador = Comparador::novo(&vista, None, None);
-            let mut pares = Vec::new();
-            for (x, a) in pontas.iter().enumerate() {
-                for (y, b) in pontas.iter().enumerate().skip(x + 1) {
-                    let v = menos(b.p, a.p);
-                    let g = norma(v);
-                    let (pa, pb) = (self.pecas[a.peca].as_deref().unwrap(), self.pecas[b.peca].as_deref().unwrap());
-                    let mesma = a.peca == b.peca;
-                    if g > INTERVALO * self.mm || pa.codigo != pb.codigo || mesma && pa.caixa.tamanho() < 400.0 {
-                        continue;
-                    }
-                    let frente = if g < 3.0 { escalar(a.d, b.d) < -EM_FRENTE } else { escalar(a.d, v) > EM_FRENTE * g && escalar(b.d, v) < -EM_FRENTE * g };
-                    if !frente {
-                        continue;
-                    }
-                    let ponte = Peca::nova(&self.desenhador, pa.codigo.clone(), pa.simbolo.clone(), Tipo::Linha, vec![ligacao(a, b).to_vec()], 0.0);
-                    if g < JUNTAS || comparador.custo(&ponte).0 < PRECO {
-                        let voltas = 2.0 - escalar(a.d, vezes(v, 1.0 / g.max(1e-9))) + escalar(b.d, vezes(v, 1.0 / g.max(1e-9)));
-                        pares.push((g * (1.0 + voltas), x, y));
-                    }
-                }
-            }
-            drop(comparador);
-            pares.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // Cada objeto só muda uma vez por volta, para as pontas continuarem certas.
-            let mut mexidas = HashSet::new();
-            let mut novas = Vec::new();
-            for (_, x, y) in pares {
-                let (a, b) = (&pontas[x], &pontas[y]);
-                if mexidas.contains(&a.peca) || mexidas.contains(&b.peca) {
-                    continue;
-                }
-                mexidas.extend([a.peca, b.peca]);
-                let anel = |i: usize| self.pecas[i].as_ref().unwrap().aneis[0].clone();
-                let nova = if a.peca == b.peca {
-                    // As pontas de uma linha vêm por ordem: a é o início e b o fim.
-                    seguidas(anel(a.peca), None, ligacao(b, a))
-                } else {
-                    let p = if a.inicio { invertida(&anel(a.peca)) } else { anel(a.peca) };
-                    let q = if b.inicio { anel(b.peca) } else { invertida(&anel(b.peca)) };
-                    seguidas(p, Some(q), ligacao(a, b))
-                };
-                novas.push((a.peca, b.peca, nova));
-            }
-            if novas.is_empty() {
-                return feitas;
-            }
-            feitas += novas.len();
-            for (i, j, anel) in novas {
-                let nova = self.pecas[i].as_ref().unwrap().com_aneis(&self.desenhador, vec![anel]);
-                self.trocar(i, Some(nova));
-                if i != j {
-                    self.trocar(j, None);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod testes {
-    use super::*;
+    use std::collections::HashMap;
 
-    #[test]
-    fn pontas_encostadas_passam_a_um_vertice() {
-        let reta = |x: f64, y: f64| vec![Vertice::em([x, y], 0), Vertice::em([x + 10.0, y], 0)];
-        let ponte = |p: Ponto, q: Ponto| [Vertice::em(p, CURVA), Vertice::em(p, 0), Vertice::em(q, 0), Vertice::em(q, 0)];
-        let perto = seguidas(reta(0.0, 0.0), Some(reta(9.0, 1.0)), ponte([10.0, 0.0], [9.0, 1.0]));
-        assert_eq!(perto.iter().map(|v| v.p()).collect::<Vec<_>>(), [[0.0, 0.0], [9.5, 0.5], [19.0, 1.0]]);
-        assert_eq!(seguidas(reta(0.0, 0.0), Some(reta(15.0, 0.0)), ponte([10.0, 0.0], [15.0, 0.0])).len(), 6);
+    use super::*;
+    use crate::conferir::Norma;
+    use crate::mapa::{Imagem, Mapa};
+    use crate::omap::Objeto;
+    use crate::simbolos::{Conjunto, Meio, SimboloLinha, SimboloPonto};
+
+    fn linha(codigo: &str, p: &[Ponto]) -> Objeto {
+        Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![p.iter().map(|&p| Vertice::em(p, 0)).collect()], angulo: 0.0 }
+    }
+
+    /// Os objetos que ficam depois de conferir os dados com a imagem dos certos.
+    fn conferidos(certos: &[Objeto], lidos: &[Objeto]) -> Vec<Objeto> {
+        let ponto = SimboloPonto { raio: 300.0, cor: Some(0), ..Default::default() };
+        let com_pontos = SimboloLinha { cor: Some(0), largura: 210.0, meio: Some(Meio { ponto, passo: 3750.0, fim: 1875.0, sempre: true }), ..Default::default() };
+        let liso = SimboloLinha { cor: Some(0), largura: 210.0, ..Default::default() };
+        let por_codigo = HashMap::from([("513.1", com_pontos), ("513.7", liso)].map(|(c, s)| (c.to_string(), Arc::new(Simbolo::Linha(s)))));
+        let conjunto = Arc::new(Conjunto { por_codigo, cores: [(0, [0; 3])].into(), nomes_das_cores: HashMap::new() });
+        let branca = || Imagem { largura: 120, altura: 90, rgb: vec![[255; 3]; 120 * 90] };
+        let imagem = Mapa::novo(branca(), None, conjunto.clone(), certos, 495.3).unwrap().desenhar();
+        let mut mapa = Mapa::novo(imagem, None, conjunto, lidos, 495.3).unwrap();
+        let norma = Norma { com_pontos: vec![vec!["513.7", "513.1"]], ..Default::default() };
+        mapa.conferir(&norma, &|_| false);
+        mapa.objetos()
     }
 
     #[test]
-    fn ao_contrario_duas_vezes_fica_igual() {
-        let l = vec![
-            Vertice::em([0.0, 0.0], CURVA), Vertice::em([1.0, 2.0], 0), Vertice::em([3.0, 2.0], 0),
-            Vertice::em([4.0, 0.0], 0), Vertice::em([9.0, 1.0], TRACO),
+    fn um_muro_com_um_ponto_em_cada_lado_e_um_so_objeto() {
+        let muro = [[20.0, 20.0], [70.0, 20.0], [70.0, 70.0]];
+        let mut certo = linha("513.1", &muro);
+        certo.aneis[0][1].marca = TRACO;
+        // Lido como um muro liso com quatro bocados à volta do sítio dos pontos.
+        let lidos = [
+            linha("513.7", &muro), linha("513.7", &[[41.0, 16.0], [49.0, 16.0]]), linha("513.7", &[[41.0, 24.0], [49.0, 24.0]]),
+            linha("513.7", &[[66.0, 41.0], [66.0, 49.0]]), linha("513.7", &[[74.0, 41.0], [74.0, 49.0]]),
         ];
-        let i = invertida(&l);
-        assert_eq!(i[0].p(), [9.0, 1.0]);
-        assert!(!i[0].curvo() && i[1].curvo());
-        assert_eq!(i[2].p(), [3.0, 2.0]);
-        assert_eq!(invertida(&i), l);
+        let feito = conferidos(&[certo], &lidos);
+        assert_eq!(feito.iter().map(|o| o.codigo.as_str()).collect::<Vec<_>>(), ["513.1"], "{feito:?}");
+        assert!(feito[0].aneis[0][1].marca & TRACO != 0);
+    }
+
+    #[test]
+    fn um_muro_liso_continua_liso() {
+        let certos = [linha("513.7", &[[20.0, 20.0], [70.0, 20.0], [70.0, 70.0]]), linha("513.7", &[[45.0, 20.0], [45.0, 32.0]])];
+        let feito = conferidos(&certos, &certos);
+        assert_eq!(feito.iter().map(|o| o.codigo.as_str()).collect::<Vec<_>>(), ["513.7", "513.7"]);
     }
 }

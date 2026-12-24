@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use crate::desenho::{Forma, Janela, Tela, VAZIO};
 use crate::geometria::*;
-use crate::mapa::{Mapa, Peca, Rgb, Vista};
+use crate::mapa::{escura, Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
 
 const PASSO: f64 = 0.5; // píxeis, para medir as derivadas
@@ -230,6 +230,7 @@ impl<'a> Zona<'a> {
         for (i, r) in resto.iter_mut().enumerate() {
             let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
             let alvo = mapa.alvo(x, y);
+            // Onde há uma trama, compara-se com o que o resto do mapa lá põe.
             *r = if mapa.conta(x, y) { [r[0] - alvo[0], r[1] - alvo[1], r[2] - alvo[2]] } else { [0.0; 3] };
         }
         Azulejo { em_volta, resto }
@@ -254,7 +255,7 @@ impl<'a> Zona<'a> {
         let (l, fino) = (j.largura(), antes.fino);
         let peso = peso / (fino * fino) as f32;
         let mut linha = vec![[0.0f32; 3]; l];
-        let mut mexida = vec![false; l];
+        let (mut mexida, mut preta) = (vec![false; l], vec![false; l]);
         for y in 0..j.altura() {
             let faixa = y * fino * l * fino..(y + 1) * fino * l * fino;
             let (a, b) = (&antes.v[faixa.clone()], &depois.v[faixa]);
@@ -269,12 +270,14 @@ impl<'a> Zona<'a> {
                         linha[x][e] += (d[e] - c[e]) * peso;
                     }
                     mexida[x] = true;
+                    preta[x] |= escura(c) || escura(d);
                 }
             }
             for x in 0..l {
                 if std::mem::take(&mut mexida[x]) {
-                    let v = std::mem::take(&mut linha[x]);
-                    if mapa.conta(j.x0 + x as i32, j.y0 + y as i32) {
+                    let (v, preta) = (std::mem::take(&mut linha[x]), std::mem::take(&mut preta[x]));
+                    let (gx, gy) = (j.x0 + x as i32, j.y0 + y as i32);
+                    if mapa.conta(gx, gy) || preta && mapa.sem_preto(gx, gy) {
                         saida.push((k, (y * l + x) as u32, v));
                     }
                 }
@@ -382,6 +385,13 @@ impl Vista<'_> {
         novo.map(|n| self.aplicar(peca, n)).is_some()
     }
 
+    /// Se mexer nas pegas dá um nó que não existia: o erro desce, mas ninguém desenha assim.
+    fn embaraca(&self, peca: &Peca, antes: &[Anel], depois: &[Anel], pegas: &[Pega]) -> bool {
+        let quais: HashSet<usize> = pegas.iter().map(|p| p.anel).collect();
+        let nos = |a: &[Anel]| quais.iter().map(|&k| embaracos(&a[k], peca.tipo == Tipo::Linha, self.mapa.mm)).sum::<usize>();
+        peca.tipo != Tipo::Ponto && nos(depois) > nos(antes)
+    }
+
     /// Os anéis com o grupo ajustado, se melhorarem, e o objeto já pronto quando se desenhou inteiro.
     fn acertar_grupo(
         &self, peca: &Peca, fora: Option<usize>, grupo: &[Pega], inicio: &[Anel], alcance: f64,
@@ -439,7 +449,7 @@ impl Vista<'_> {
             for fracao in [1.0, 0.5, 0.2] {
                 let passo: Vec<f64> = delta.iter().map(|d| d * fracao).collect();
                 let aneis = mover(&atuais, grupo, &passo);
-                if desvio(&aneis, inicio) > alcance {
+                if desvio(&aneis, inicio) > alcance || self.embaraca(peca, &atuais, &aneis, grupo) {
                     continue;
                 }
                 let candidata = local.peca(peca, &aneis, mapa);
@@ -495,7 +505,7 @@ impl Vista<'_> {
             for direcao in lado.direcoes(&atuais) {
                 for d in TOQUES {
                     let aneis = mover(&atuais, &lado.pegas, &direcao.iter().map(|v| v * d).collect::<Vec<_>>());
-                    if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm {
+                    if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm || self.embaraca(peca, &atuais, &aneis, &lado.pegas) {
                         continue;
                     }
                     let candidata = local.peca(peca, &aneis, mapa);

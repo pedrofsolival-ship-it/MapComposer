@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use crate::cores::Cores;
 use crate::desenho::{Desenhador, Forma, Janela, Tela, FINO};
 use crate::geometria::{Anel, Caixa};
+use crate::medida::erro_do_pixel;
 use crate::nitidez::Nitidez;
 use crate::omap::{Objeto, Resultado, Tipo};
 use crate::simbolos::{Conjunto, Simbolo};
@@ -86,6 +87,18 @@ impl Peca {
 
 pub type Rgb = [f32; 3];
 
+/// A partir daqui, uma cor não é preto nem o meio-tom de um traço preto.
+const CLARO: f32 = 140.0;
+
+/// O preto dos traços.
+pub(crate) fn escura(c: &Rgb) -> bool {
+    c.iter().all(|&v| v < 60.0)
+}
+
+fn maior(c: Rgb) -> f32 {
+    c[0].max(c[1]).max(c[2])
+}
+
 pub struct Mapa {
     /// A imagem, tal como foi recebida.
     pub imagem: Imagem,
@@ -94,6 +107,8 @@ pub struct Mapa {
     pub nitidez: Nitidez,
     /// Píxeis que contam: os das tramas ficam de fora.
     pub conta: Vec<bool>,
+    /// Se o preto desenhado onde a trama não o tem é um erro, apesar de o píxel não contar.
+    pub ver_preto_nas_tramas: bool,
     pub desenhador: Desenhador,
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
@@ -120,7 +135,7 @@ impl Mapa {
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
         let alvo = Nitidez::default().desfazer(&imagem);
-        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }
@@ -243,6 +258,24 @@ impl Mapa {
         self.conta[y as usize * self.imagem.largura + x as usize]
     }
 
+    /// Se o píxel é de uma trama, que o desenho não tem, mas se vê que não há lá preto: o preto imprime-se por cima
+    /// de tudo, e um traço não pode alargar para lá.
+    pub fn sem_preto(&self, x: i32, y: i32) -> bool {
+        self.ver_preto_nas_tramas && !self.conta(x, y) && maior(self.alvo(x, y)) > CLARO
+    }
+
+    /// Quanto está errada a cor desenhada num píxel.
+    pub fn erro(&self, x: i32, y: i32, cor: Rgb) -> f32 {
+        let alvo = self.alvo(x, y);
+        if self.conta(x, y) || self.sem_preto(x, y) && maior(cor) < 0.55 * maior(alvo) { erro_do_pixel(cor, alvo) } else { 0.0 }
+    }
+
+    /// 1 se a cor desenhada num píxel não for a da imagem, por pouco que seja; até 10 níveis, a parte deles.
+    pub fn outro_tom(&self, x: i32, y: i32, cor: Rgb) -> f32 {
+        let alvo = self.alvo(x, y);
+        if self.conta(x, y) { (0..3).map(|e| (cor[e] - alvo[e]).abs() / 10.0).fold(0.0, f32::max).min(1.0) } else { 0.0 }
+    }
+
     /// O mapa desenhado como o programa de origem fez a imagem.
     pub fn desenhar(&self) -> Imagem {
         self.nitidez.avivar(self.desenhar_simples())
@@ -281,9 +314,8 @@ impl Vista<'_> {
         }
     }
 
-    /// Objetos que tocam na janela, exceto o indicado.
-    pub fn vizinhos(&self, j: Janela, fora: Option<usize>) -> Vec<&Arc<Peca>> {
-        let caixa = j.caixa();
+    /// Índices dos objetos do mapa que podem tocar na janela.
+    pub fn indices(&self, j: Janela) -> impl Iterator<Item = usize> {
         let mut indices: Vec<u32> = Vec::new();
         for y in (j.y0 as f64 / CELULA) as i32..=((j.y1 - 1) as f64 / CELULA) as i32 {
             for x in (j.x0 as f64 / CELULA) as i32..=((j.x1 - 1) as f64 / CELULA) as i32 {
@@ -292,7 +324,13 @@ impl Vista<'_> {
         }
         indices.sort_unstable();
         indices.dedup();
-        let antigas = indices.into_iter().map(|i| i as usize).filter(|&i| Some(i) != fora).filter_map(|i| self.peca(i));
+        indices.into_iter().map(|i| i as usize)
+    }
+
+    /// Objetos que tocam na janela, exceto o indicado.
+    pub fn vizinhos(&self, j: Janela, fora: Option<usize>) -> Vec<&Arc<Peca>> {
+        let caixa = j.caixa();
+        let antigas = self.indices(j).filter(|&i| Some(i) != fora).filter_map(|i| self.peca(i));
         antigas.chain(&self.novas).filter(|p| p.caixa.toca(&caixa)).collect()
     }
 

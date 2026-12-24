@@ -14,6 +14,8 @@ use xmltree::Element;
 fn norma() -> Norma {
     Norma {
         familias: vec![vec!["101", "102", "103"], vec!["304", "305", "306"], vec!["109", "110"], vec!["504", "505", "506"]],
+        com_pontos: vec![],
+        tracejar_pelo_erro: true,
         trocos: vec![],
         lisos: vec!["101", "102", "103", "304", "305", "306", "601.3"],
         areas: vec!["410", "408", "406", "401", "403"],
@@ -57,6 +59,8 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
     // Na medida os pontos não contam, nem a favor nem contra.
     let medida: Vec<bool> = conta.iter().zip(&pontos.v).map(|(&c, p)| c && !p).collect();
     let mut m = Mapa::novo(i, Some(conta.clone()), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
+    // As riscas da ISOM são finas e com muito branco entre elas: aqui a regra prende mais caminhos do que corrige.
+    m.ver_preto_nas_tramas = false;
     m.aprender_cores();
     for p in passos.chars() {
         match p {

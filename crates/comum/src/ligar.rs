@@ -1,0 +1,220 @@
+//! Junção: liga as linhas que a imagem interrompe porque outro símbolo passa por cima.
+//!
+//! Quem desenha uma curva de nível não a corta debaixo de um caminho. Duas pontas do mesmo símbolo que
+//! se continuam passam a uma só linha, desde que a imagem não mostre um intervalo entre elas.
+
+use std::collections::HashSet;
+
+use crate::aliviar::ao_segmento;
+use crate::conferir::Comparador;
+use crate::geometria::*;
+use crate::mapa::{Mapa, Peca};
+use crate::omap::Tipo;
+
+/// Maior intervalo entre duas pontas, em milímetros.
+const INTERVALO: f64 = 3.0;
+/// Com menos do que isto, em píxeis, as duas pontas são o mesmo sítio, sem ser preciso ver a imagem.
+const JUNTAS: f64 = 0.75;
+/// Com menos do que isto, as duas pontas passam a um só vértice: uma ponte tão curta seria um torcido.
+const ENCOSTADAS: f64 = 2.5;
+/// Cosseno do maior desvio entre a direção de uma ponta e a da outra.
+const EM_FRENTE: f64 = 0.7;
+/// Erro que a ligação pode trazer, em píxeis totalmente errados.
+const PRECO: f64 = 4.0;
+
+/// Uma linha inteira a menos disto de outra do mesmo símbolo, em milímetros, está a mais.
+const EM_CIMA: f64 = 0.15;
+
+/// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
+struct Ponta {
+    peca: usize,
+    inicio: bool,
+    p: Ponto,
+    d: Ponto,
+}
+
+/// A mesma linha, do fim para o princípio.
+fn invertida(anel: &[Vertice]) -> Anel {
+    let v = vertices(anel);
+    let mut saida = Vec::with_capacity(anel.len());
+    for (k, &i) in v.iter().enumerate().rev() {
+        let antes = k.checked_sub(1).map(|a| v[a]).filter(|&a| anel[a].curvo() && a + 3 < anel.len());
+        saida.push(Vertice::em(anel[i].p(), anel[i].marca & !CURVA | if antes.is_some() { CURVA } else { 0 }));
+        if let Some(a) = antes {
+            saida.extend([Vertice::em(anel[a + 2].p(), 0), Vertice::em(anel[a + 1].p(), 0)]);
+        }
+    }
+    saida
+}
+
+/// Curva que sai de uma ponta e chega à outra com as direções das duas.
+fn ligacao(a: &Ponta, b: &Ponta) -> [Vertice; 4] {
+    let g = norma(menos(b.p, a.p)) / 3.0;
+    [Vertice::em(a.p, CURVA), Vertice::em(soma(a.p, vezes(a.d, g)), 0), Vertice::em(soma(b.p, vezes(b.d, g)), 0), Vertice::em(b.p, 0)]
+}
+
+/// Acrescenta a segunda linha à primeira. Sem segunda linha, fecha a primeira.
+fn seguidas(mut a: Anel, b: Option<Anel>, meio: [Vertice; 4]) -> Anel {
+    let fechar = b.is_none();
+    let mut b = b.unwrap_or_else(|| vec![Vertice::em(a[0].p(), 0)]);
+    let (p, q) = (meio[0].p(), meio[3].p());
+    if norma(menos(p, q)) >= ENCOSTADAS {
+        a.pop();
+        a.extend(&meio[..3]);
+    } else {
+        let centro = vezes(soma(p, q), 0.5);
+        a.pop();
+        b[0] = Vertice::em(centro, b[0].marca);
+        if fechar {
+            a[0] = Vertice::em(centro, a[0].marca);
+        }
+    }
+    a.extend(b);
+    a
+}
+
+impl Mapa {
+    fn pontas(&self, codigos: &[&str]) -> Vec<Ponta> {
+        let boas = self.pecas.iter().enumerate().filter_map(|(i, p)| p.as_deref().map(|p| (i, p)))
+            .filter(|(_, p)| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo) && !volta_ao_inicio(&p.aneis[0]));
+        boas.flat_map(|(i, p)| {
+            let l = achatar(&p.aneis[0]);
+            [true, false].map(|inicio| {
+                let em = |k: usize| if inicio { l[k] } else { l[l.len() - 1 - k] };
+                let longe = (1..l.len()).find(|&k| norma(menos(em(k), em(0))) > 3.0).unwrap_or(l.len() - 1);
+                Ponta { peca: i, inicio, p: em(0), d: unitario(menos(em(0), em(longe))) }
+            })
+        }).collect()
+    }
+
+    /// Retira os pontos repetidos e as linhas destes símbolos que ficam inteiras em cima de outra igual: não se veem, mas quem
+    /// edita o mapa encontra-as. Devolve as que ficam por baixo.
+    pub fn sem_repetidas(&mut self, codigos: &[&str]) -> HashSet<usize> {
+        let mut linhas: Vec<_> = self.pecas.iter().enumerate()
+            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo)).map(|p| (i, p.codigo.clone(), achatar(&p.aneis[0]))))
+            .collect();
+        let comprido = |l: &[Ponto]| l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+        linhas.sort_by(|a, b| comprido(&a.2).total_cmp(&comprido(&b.2)));
+        let mut ficam = HashSet::new();
+        // O mesmo símbolo pontual duas vezes no mesmo sítio: fica o que a imagem mostra melhor, porque
+        // o outro pode estar virado para o lado errado.
+        let pontos: Vec<_> = self.pecas.iter().enumerate()
+            .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Ponto).map(|p| (i, p.codigo.clone(), p.aneis[0][0].p())))
+            .collect();
+        let alcance = EM_CIMA * self.mm;
+        for (k, (i, codigo, p)) in pontos.iter().enumerate() {
+            for (j, ..) in pontos[..k].iter().filter(|(_, c, q)| c == codigo && norma(menos(*p, *q)) < alcance) {
+                let custo = |q: usize| {
+                    let vista = self.vista();
+                    self.pecas[q].as_deref().map(|p| Comparador::novo(&vista, Some(q), None).custo(p).0)
+                };
+                if let (Some(a), Some(b)) = (custo(*i), custo(*j)) {
+                    self.trocar(if a < b { *j } else { *i }, None);
+                }
+            }
+        }
+        for (k, (i, codigo, l)) in linhas.iter().enumerate() {
+            let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
+            let outra = linhas[k + 1..].iter().find(|(_, c, o)| {
+                let perto: Vec<_> = o.windows(2).filter(|s| Caixa::de(s.iter().copied()).toca(&caixa)).collect();
+                c == codigo && !perto.is_empty() && l.iter().all(|&p| perto.iter().any(|s| ao_segmento(p, s[0], s[1]) < EM_CIMA * self.mm))
+            });
+            if let Some(&(j, ..)) = outra {
+                ficam.insert(j);
+                self.trocar(*i, None);
+            }
+        }
+        ficam
+    }
+
+    /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
+    pub fn juntar(&mut self, codigos: &[&str]) -> usize {
+        let mut feitas = 0;
+        loop {
+            let pontas = self.pontas(codigos);
+            let vista = self.vista();
+            let comparador = Comparador::novo(&vista, None, None);
+            let mut pares = Vec::new();
+            for (x, a) in pontas.iter().enumerate() {
+                for (y, b) in pontas.iter().enumerate().skip(x + 1) {
+                    let v = menos(b.p, a.p);
+                    let g = norma(v);
+                    let (pa, pb) = (self.pecas[a.peca].as_deref().unwrap(), self.pecas[b.peca].as_deref().unwrap());
+                    let mesma = a.peca == b.peca;
+                    if g > INTERVALO * self.mm || pa.codigo != pb.codigo || mesma && pa.caixa.tamanho() < 400.0 {
+                        continue;
+                    }
+                    let frente = if g < 3.0 { escalar(a.d, b.d) < -EM_FRENTE } else { escalar(a.d, v) > EM_FRENTE * g && escalar(b.d, v) < -EM_FRENTE * g };
+                    if !frente {
+                        continue;
+                    }
+                    let ponte = Peca::nova(&self.desenhador, pa.codigo.clone(), pa.simbolo.clone(), Tipo::Linha, vec![ligacao(a, b).to_vec()], 0.0);
+                    if g < JUNTAS || comparador.custo(&ponte).0 < PRECO {
+                        let voltas = 2.0 - escalar(a.d, vezes(v, 1.0 / g.max(1e-9))) + escalar(b.d, vezes(v, 1.0 / g.max(1e-9)));
+                        pares.push((g * (1.0 + voltas), x, y));
+                    }
+                }
+            }
+            drop(comparador);
+            pares.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Cada objeto só muda uma vez por volta, para as pontas continuarem certas.
+            let mut mexidas = HashSet::new();
+            let mut novas = Vec::new();
+            for (_, x, y) in pares {
+                let (a, b) = (&pontas[x], &pontas[y]);
+                if mexidas.contains(&a.peca) || mexidas.contains(&b.peca) {
+                    continue;
+                }
+                mexidas.extend([a.peca, b.peca]);
+                let anel = |i: usize| self.pecas[i].as_ref().unwrap().aneis[0].clone();
+                let nova = if a.peca == b.peca {
+                    // As pontas de uma linha vêm por ordem: a é o início e b o fim.
+                    seguidas(anel(a.peca), None, ligacao(b, a))
+                } else {
+                    let p = if a.inicio { invertida(&anel(a.peca)) } else { anel(a.peca) };
+                    let q = if b.inicio { anel(b.peca) } else { invertida(&anel(b.peca)) };
+                    seguidas(p, Some(q), ligacao(a, b))
+                };
+                novas.push((a.peca, b.peca, nova));
+            }
+            if novas.is_empty() {
+                return feitas;
+            }
+            feitas += novas.len();
+            for (i, j, anel) in novas {
+                let nova = self.pecas[i].as_ref().unwrap().com_aneis(&self.desenhador, vec![anel]);
+                self.trocar(i, Some(nova));
+                if i != j {
+                    self.trocar(j, None);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn pontas_encostadas_passam_a_um_vertice() {
+        let reta = |x: f64, y: f64| vec![Vertice::em([x, y], 0), Vertice::em([x + 10.0, y], 0)];
+        let ponte = |p: Ponto, q: Ponto| [Vertice::em(p, CURVA), Vertice::em(p, 0), Vertice::em(q, 0), Vertice::em(q, 0)];
+        let perto = seguidas(reta(0.0, 0.0), Some(reta(9.0, 1.0)), ponte([10.0, 0.0], [9.0, 1.0]));
+        assert_eq!(perto.iter().map(|v| v.p()).collect::<Vec<_>>(), [[0.0, 0.0], [9.5, 0.5], [19.0, 1.0]]);
+        assert_eq!(seguidas(reta(0.0, 0.0), Some(reta(15.0, 0.0)), ponte([10.0, 0.0], [15.0, 0.0])).len(), 6);
+    }
+
+    #[test]
+    fn ao_contrario_duas_vezes_fica_igual() {
+        let l = vec![
+            Vertice::em([0.0, 0.0], CURVA), Vertice::em([1.0, 2.0], 0), Vertice::em([3.0, 2.0], 0),
+            Vertice::em([4.0, 0.0], 0), Vertice::em([9.0, 1.0], TRACO),
+        ];
+        let i = invertida(&l);
+        assert_eq!(i[0].p(), [9.0, 1.0]);
+        assert!(!i[0].curvo() && i[1].curvo());
+        assert_eq!(i[2].p(), [3.0, 2.0]);
+        assert_eq!(invertida(&i), l);
+    }
+}

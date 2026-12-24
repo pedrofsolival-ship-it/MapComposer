@@ -199,6 +199,13 @@ const TRIANGULOS: [(&str, [Ponto; 3]); 2] = [
     ("208.2", [[0.180, 0.542], [0.180, -0.610], [-0.359, 0.066]]),
 ];
 
+/// A área de um triângulo destes, em mm².
+pub fn area_do_triangulo(codigo: &str) -> Option<f64> {
+    let (_, [a, b, c]) = TRIANGULOS.iter().find(|t| t.0 == codigo)?;
+    let (u, v) = (menos(*b, *a), menos(*c, *a));
+    Some((u[0] * v[1] - u[1] * v[0]).abs() / 2.0)
+}
+
 /// Os triângulos de um campo de blocos, mesmo que se toquem: os que, juntos, enchem uma mancha inteira.
 pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Vec<Objeto> {
     let (etiquetas, manchas) = preto.manchas(true);
@@ -210,8 +217,9 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
     }).flat_map_iter(|m| {
         let j = Janela { x0: (m.janela.x0 - 3).max(0), y0: (m.janela.y0 - 3).max(0), x1: (m.janela.x1 + 3).min(preto.largura as i32), y1: (m.janela.y1 + 3).min(preto.altura as i32) };
         let propria = etiquetas.recortar(j).de(|e| e == m.etiqueta);
-        // O miolo de um triângulo é pequeno; o de um muro é tão comprido como ele.
-        if propria.erodir(0.13 * mm).manchas(true).1.iter().any(|n| (n.janela.largura() as f64).hypot(n.janela.altura() as f64) > 0.65 * mm) {
+        // O miolo de um triângulo sozinho não passa de 0,71 mm; o de um muro é tão comprido como ele.
+        let limite = if (m.area as f64) < 0.36 * mm * mm { 0.75 } else { 0.65 };
+        if propria.erodir(0.13 * mm).manchas(true).1.iter().any(|n| (n.janela.largura() as f64).hypot(n.janela.altura() as f64) > limite * mm) {
             return Vec::new();
         }
         let toda = cobertura.recortar(j);
@@ -227,7 +235,12 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
                 break;
             }
             let p = [(k % livre.largura) as f64, (k / livre.largura) as f64];
-            let Some((codigo, q, giro, vertices)) = triangulo(&resto, p, mm, &TRIANGULOS, &todos) else { return Vec::new() };
+            // Se a mancha for um triângulo só, a área dela diz logo o tamanho; com vários, tenta-se com todos.
+            let mede = f64::from(inteira) / (mm * mm);
+            let folga = |t: &(&str, _)| (area_do_triangulo(t.0).unwrap_or(0.0) - mede).abs();
+            let certo = TRIANGULOS.into_iter().min_by(|a, b| folga(a).total_cmp(&folga(b))).filter(|t| achados.is_empty() && folga(t) < 0.05);
+            let formas = certo.as_ref().map_or(&TRIANGULOS[..], std::slice::from_ref);
+            let Some((codigo, q, giro, vertices)) = triangulo(&resto, p, mm, formas, &todos) else { return Vec::new() };
             // Num traço curto e grosso também cabe um triângulo, mas fica por encher.
             if !solto(&toda, &vertices, mm, 9) || enchimento(&toda, &vertices) < 0.8 {
                 return Vec::new();
@@ -236,7 +249,8 @@ pub fn campos_de_blocos(preto: &Mascara, cobertura: &Grelha<f32>, mm: f64) -> Ve
             limpar(&mut resto, &vertices);
         }
         let sobra: f32 = resto.v.iter().sum();
-        if sobra < 0.24 * inteira { achados } else { Vec::new() }
+        // Os pontos de um muro também se deixam encher com triângulos, mas sobra mais tinta.
+        if sobra < if achados.len() > 1 { 0.15 } else { 0.24 } * inteira { achados } else { Vec::new() }
     }).collect()
 }
 
@@ -519,7 +533,9 @@ fn escolher(lista: &[Bloco], moldes: fn(&Bloco, f64) -> Vec<Molde<'static>>, par
     let mut grupos: Vec<(f64, Vec<Peca>)> = lista.iter().map(|_| (0.0, Vec::new())).collect();
     for (i, feito) in donos.into_iter().zip(mapa.afinar(&todos, 3)) {
         let area = lista[i].area * mm * mm;
-        if let Some((ganho, peca)) = feito.filter(|f| f.0 > parte * area) {
+        // Num muro curto também cabe quase todo um triângulo de blocos.
+        let exige = |p: &Peca| f64::max(parte * area, 0.82 * area_do_triangulo(&p.codigo).unwrap_or(0.0) * mm * mm);
+        if let Some((ganho, peca)) = feito.filter(|f| f.0 > exige(&f.1)) {
             grupos[i].0 = grupos[i].0.max(ganho / area);
             grupos[i].1.push(peca);
         }
@@ -638,7 +654,7 @@ fn pontilhado(mut pontos: Vec<Ponto>, sobra: f64, codigo: &str, mm: f64) -> Obje
         let k = norma(menos(w[1], w[0])).round().max(1.0) as usize;
         (0..k).map(move |i| soma(w[0], vezes(menos(w[1], w[0]), i as f64 / k as f64)))
     }).chain(pontos.last().copied()).collect();
-    let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0, natural: false });
+    let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0, natural: false, eixo: false });
     Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }
 }
 
@@ -680,4 +696,27 @@ fn prolongar(p: &mut Vec<Ponto>, cobertura: &Grelha<f32>) {
         }
     }
     p.truncate(certos);
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn um_triangulo_sozinho_tem_o_tamanho_da_mancha() {
+        const MM: f64 = 19.5;
+        for (codigo, forma) in TRIANGULOS {
+            for k in 0..24 {
+                let cantos = colocar(&forma, [30.3, 29.6, f64::from(k) * 0.26], MM);
+                let mut tinta = Grelha::nova(60, 60, 0.0f32);
+                for i in 0..60 * 60 * 16 {
+                    let (x, y) = (i / 16 % 60, i / 16 / 60);
+                    let p = [x as f64 + f64::from(i as u32 % 4) / 4.0 - 0.375, y as f64 + f64::from(i as u32 / 4 % 4) / 4.0 - 0.375];
+                    tinta.v[y * 60 + x] += if dentro(p, &cantos, 0.0) { 1.0 / 16.0 } else { 0.0 };
+                }
+                let achados = campos_de_blocos(&tinta.de(|c| c > 0.5), &tinta, MM);
+                assert_eq!(achados.iter().map(|o| &*o.codigo).collect::<Vec<_>>(), [codigo], "giro {k}");
+            }
+        }
+    }
 }

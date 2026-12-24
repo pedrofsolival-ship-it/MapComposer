@@ -440,7 +440,7 @@ impl Mapa {
                     let zona = Caixa([zona.0[0].max(caixa.0[0]), zona.0[1].max(caixa.0[1]), zona.0[2].min(caixa.0[2]), zona.0[3].min(caixa.0[3])]);
                     let Some(j) = self.janela(zona) else { continue };
                     let mut vista = self.vista();
-                    let erro = |v: &Vista| v.erro_das_cores(j, &self.colorir(&v.desenhar(j, None))).iter().map(|&e| e as f64).sum::<f64>();
+                    let erro = |v: &Vista| v.erro_das_cores(j, &self.colorir(&v.desenhar(j, None)), Mapa::erro).iter().map(|&e| e as f64).sum::<f64>();
                     let antes = erro(&vista);
                     vista.mudadas = novas.iter().map(|(j, p)| (*j, Some(Arc::new(p.clone())))).collect();
                     let sobe = erro(&vista) - antes;

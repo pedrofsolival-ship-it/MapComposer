@@ -15,6 +15,8 @@ pub const MURALHA: &str = "515.9";
 /// Muro transponível sem os pontos, e os pontos soltos dele.
 pub const MURO_LISO: &str = "513.7";
 pub const PONTO_DE_MURO: &str = "513.8";
+/// A margem da água que não se pode atravessar.
+pub const CONTORNO_DA_AGUA: &str = "301.6";
 /// Triângulo da entrada de uma ponte ou de um túnel (512.1 na edição 2019-2).
 pub const TRIANGULO: &str = "512.9";
 pub const PILAR_ALONGADO: &str = "522.2";
@@ -160,6 +162,8 @@ pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
                     }
                 });
             }
+            // Os cantos de uma piscina são vivos.
+            Some(CONTORNO_DA_AGUA) => em_todos(s, "line_symbol", |l| por(l, "join_style", 1)),
             Some("410.1" | "408.3") => em_todos(s, "line_symbol", |l| por(l, "line_width", 260)),
             // Riscas da zona proibida: 0,20 mm a cada 1,25 mm.
             Some("709") => em_todos(s, "pattern", |p| {

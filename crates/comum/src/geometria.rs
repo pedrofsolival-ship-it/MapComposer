@@ -100,6 +100,38 @@ pub fn achatar(anel: &[Vertice]) -> Vec<Ponto> {
     saida
 }
 
+/// A linha percorrida ao contrário.
+pub fn invertida(anel: &[Vertice]) -> Anel {
+    let mut saida: Anel = anel.iter().rev().map(|v| Vertice { marca: v.marca & !CURVA, ..*v }).collect();
+    for v in lados(anel, false).into_iter().filter(|&v| anel[v].curvo()) {
+        saida[anel.len() - 1 - (v + 3)].marca |= CURVA;
+    }
+    saida
+}
+
+/// Uma curva pequena com as pegas para trás ou mais compridas do que ela: dá um nó em vez de uma curva.
+pub fn embaracada([a, b, c, d]: [Ponto; 4], mm: f64) -> bool {
+    let corda = menos(d, a);
+    let (u, comprida) = (unitario(corda), norma(corda));
+    let [sai, meio, chega] = [menos(b, a), menos(c, b), menos(d, c)];
+    let total = norma(sai) + norma(meio) + norma(chega);
+    total < 0.9 * mm && (total > 1.5 * comprida + 0.5 || escalar(sai, u) < -0.5 || escalar(chega, u) < -0.5)
+}
+
+/// Quantas curvas embaraçadas tem um anel e, se for uma linha, quantas vezes volta para trás num lado curto. Um lado
+/// de um ou dois píxeis não conta: não se vê, e é assim que um ponto de traço fica mesmo na ponta da linha.
+pub fn embaracos(anel: &[Vertice], linha: bool, mm: f64) -> usize {
+    let lista = lados(anel, !linha);
+    let fim = |v: usize| (v + if anel[v].curvo() { 3 } else { 1 }) % anel.len();
+    let curvas = lista.iter().filter(|&&v| anel[v].curvo() && embaracada(curva_em(anel, v), mm)).count();
+    let voltas = lista.windows(2).filter(|w| {
+        let [a, b, c] = [w[0], w[1], fim(w[1])].map(|v| anel[v].p());
+        let (u, v) = (menos(b, a), menos(c, b));
+        linha && (0.08 * mm..0.3 * mm).contains(&norma(u).min(norma(v))) && escalar(u, v) < -0.5 * norma(u) * norma(v)
+    }).count();
+    curvas + voltas
+}
+
 /// Verdadeiro se a linha acabar onde começa.
 pub fn volta_ao_inicio(anel: &[Vertice]) -> bool {
     anel.len() > 3 && norma(menos(anel[0].p(), anel[anel.len() - 1].p())) < 1e-3
@@ -152,6 +184,16 @@ impl Caixa {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn inverter_duas_vezes_da_a_mesma_linha() {
+        let mut a: Anel = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0], [9.0, 0.0]].map(|p| Vertice::em(p, 0)).to_vec();
+        a[0].marca = CURVA;
+        a[3].marca = TRACO;
+        let b = invertida(&a);
+        assert_eq!(b.iter().map(|v| (v.x, v.marca)).collect::<Vec<_>>(), [(9.0, 0), (4.0, CURVA | TRACO), (3.0, 0), (1.0, 0), (0.0, 0)]);
+        assert_eq!(invertida(&b), a);
+    }
 
     #[test]
     fn a_curva_do_ultimo_lado_fecha_no_primeiro_vertice() {

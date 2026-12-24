@@ -159,6 +159,48 @@ fn trocos(total: f64, vistas: &[f64], t: Tracejado) -> Option<Vec<[f64; 2]>> {
     (desacerto(vistas, &feitas) < 0.5 * mal).then_some(completos)
 }
 
+/// O que custa cada divisão de uma linha, em mm de falhas fora do sítio.
+const POR_DIVISAO: f64 = 0.25;
+
+/// A melhor divisão de uma linha com poucas falhas, em que não há séries: um caminho que acaba onde outro começa, ou
+/// que passa a outro num cruzamento. Divide-se a meio de um traço ou numa falha, que fica entre as duas linhas.
+fn divisao(total: f64, vistas: &[f64], t: Tracejado) -> Option<Vec<[f64; 2]>> {
+    const MENOR: f64 = 0.4;
+    let custo = |a: f64, b: f64| {
+        let dentro: Vec<f64> = vistas.iter().filter(|v| (a..b).contains(*v)).map(|v| v - a).collect();
+        let previstas = falhas_do_simbolo(b - a, t);
+        let longe = |v: &f64, outras: &[f64]| outras.iter().map(|p| (p - v).abs()).fold(0.5, f64::min);
+        dentro.iter().map(|v| Some(longe(v, &previstas)).filter(|d| *d > DESVIO / 2.0).unwrap_or(0.0)).sum::<f64>()
+            + previstas.iter().filter(|p| longe(p, &dentro) > 2.0 * DESVIO).count() as f64 * POR_DIVISAO
+    };
+    let inteira = custo(0.0, total);
+    if inteira <= POR_DIVISAO {
+        return None;
+    }
+    // Onde acaba uma linha e começa a seguinte.
+    let meia = t.falha / 2.0;
+    let mut cortes: Vec<[f64; 2]> = (0..(total / 0.1) as usize).map(|k| k as f64 * 0.1)
+        .filter(|x| vistas.iter().all(|v| (v - x).abs() > 2.0 * meia)).map(|x| [x, x])
+        .chain(vistas.iter().map(|v| [v - meia, v + meia])).filter(|c| c[0] >= MENOR && c[1] <= total - MENOR).collect();
+    cortes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    cortes.insert(0, [0.0, 0.0]);
+    cortes.push([total, total]);
+    let mut melhor = vec![(0.0, 0)];
+    for (j, fim) in cortes.iter().enumerate().skip(1) {
+        let ate_aqui = cortes[..j].iter().enumerate().filter(|(i, c)| *i == 0 || fim[0] - c[1] >= MENOR)
+            .map(|(i, c)| (melhor[i].0 + custo(c[1], fim[0]) + if i > 0 { POR_DIVISAO } else { 0.0 }, i));
+        melhor.push(ate_aqui.min_by(|a, b| a.0.total_cmp(&b.0))?);
+    }
+    let mut partes = Vec::new();
+    let mut j = cortes.len() - 1;
+    while j > 0 {
+        let i = melhor[j].1;
+        partes.insert(0, [cortes[i][1], cortes[j][0]]);
+        j = i;
+    }
+    (partes.len() > 1 && melhor[cortes.len() - 1].0 < 0.8 * inteira).then_some(partes)
+}
+
 /// Acerta o ritmo dos caminhos tracejados com o da imagem, dividindo as linhas onde for preciso.
 pub fn acertar(objetos: &mut Vec<Objeto>, conjunto: &Conjunto, claridade: impl Fn(Ponto) -> f32 + Sync, mm: f64) {
     let novos: Vec<Option<Vec<Objeto>>> = objetos.par_iter().map(|o| {
@@ -170,7 +212,8 @@ pub fn acertar(objetos: &mut Vec<Objeto>, conjunto: &Conjunto, claridade: impl F
         let t = Tracejado { traco: t.traco / 1000.0, falha: t.falha / 1000.0, ..t };
         let linha = Linha::nova(o.aneis[0].clone());
         let vistas = falhas_a_vista(&linha, &claridade, mm);
-        let partes = trocos(linha.total() / mm, &vistas, t)?;
+        let total = linha.total() / mm;
+        let partes = trocos(total, &vistas, t).or_else(|| divisao(total, &vistas, t))?;
         Some(partes.iter().filter(|p| p[1] - p[0] > 0.1).map(|p| Objeto { aneis: vec![linha.fatia(p[0] * mm, p[1] * mm)], ..o.clone() }).collect())
     }).collect();
     let antigos = std::mem::take(objetos);
@@ -193,6 +236,23 @@ mod testes {
         let feitas: Vec<f64> = partes.iter().flat_map(|p| falhas_do_simbolo(p[1] - p[0], BORDO).into_iter().map(move |f| p[0] + f)).collect();
         assert_eq!(feitas.len(), 14, "{partes:.2?}");
         assert!(feitas.iter().zip(&desviadas).all(|(a, b)| (a - b).abs() < DESVIO), "{feitas:.2?}");
+    }
+
+    #[test]
+    fn um_caminho_que_passa_por_um_cruzamento_divide_se_nele() {
+        // Três linhas do OriJovem: na primeira, o caminho seguinte começa no cruzamento, a 2,45 mm.
+        const CAMINHO: Tracejado = Tracejado { traco: 1.5, falha: 0.375, meias_pontas: false };
+        for (total, vistas, partes) in [
+            (7.05, vec![1.62, 3.94, 5.63], 3), (8.25, vec![0.99, 2.87, 4.73, 6.58], 2), (4.40, vec![0.90, 2.76], 2),
+        ] {
+            let achadas = divisao(total, &vistas, CAMINHO).expect("as falhas estão fora do sítio");
+            assert_eq!(achadas.len(), partes, "{achadas:.2?}");
+            let feitas = achadas.iter().flat_map(|p| falhas_do_simbolo(p[1] - p[0], CAMINHO).into_iter().map(move |f| p[0] + f));
+            let entre = achadas.windows(2).filter(|w| w[1][0] > w[0][1]).map(|w| (w[0][1] + w[1][0]) / 2.0);
+            assert_eq!(fora_do_sitio(&vistas, &feitas.chain(entre).collect::<Vec<_>>()), 0, "{achadas:.2?}");
+        }
+        // Um caminho certo fica inteiro, mesmo com uma falha tapada.
+        assert!(divisao(9.0, &[1.6875, 3.5625, 7.3125], CAMINHO).is_none());
     }
 
     #[test]
