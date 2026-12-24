@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use mapcomposer_comum::desenho::Janela;
+use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
-use mapcomposer_issprom::{fixo, norma};
+use mapcomposer_issprom::{completar, escolher_brancos, fixo, norma};
 
 const AJUDA: &str = "Uso: mapcomposer acertar --mapa ENTRADA.omap --imagem IMAGEM.png --ppp N [opções]
 
@@ -17,7 +19,12 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrcc)
+  --recorte X,Y,L,A      trabalha só nesta parte da imagem, em píxeis
+  --imagem-recortada F   PNG com essa parte
+  --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
+                         c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
+                         d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
+                         1 a 8: subdivisões do píxel
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -48,11 +55,28 @@ impl Opcoes {
 fn acertar(o: &Opcoes) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
-    let ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
-    let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let conta = o.opcional("ignorar").map(Imagem::abrir).transpose()?
-        .map(|m| m.rgb.iter().map(|c| c[0] < 128).collect());
-    let objetos = ficheiro.objetos(ppp);
+    let mut ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
+    completar(&mut ficheiro)?;
+    let mut imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
+    let mut mascara = o.opcional("ignorar").map(Imagem::abrir).transpose()?;
+    let mut objetos = ficheiro.objetos(ppp);
+    if let Some(texto) = o.opcional("recorte") {
+        let n: Vec<i32> = texto.split(',').filter_map(|v| v.parse().ok()).collect();
+        let [x, y, l, a] = n[..] else { return Err("--recorte pede X,Y,LARGURA,ALTURA".into()) };
+        let j = Janela::de(Janela { x0: x, y0: y, x1: x + l, y1: y + a }.caixa(), imagem.largura, imagem.altura)
+            .ok_or("O recorte está fora da imagem.")?;
+        imagem = imagem.recortar(j);
+        mascara = mascara.map(|m| m.recortar(j));
+        for v in objetos.iter_mut().flat_map(|o| &mut o.aneis).flatten() {
+            (v.x, v.y) = (v.x - j.x0 as f64, v.y - j.y0 as f64);
+        }
+        let dentro = Caixa([0.0, 0.0, j.largura() as f64, j.altura() as f64]).alargar(20.0);
+        objetos.retain(|o| Caixa::de(o.aneis.iter().flatten().map(|v| v.p())).toca(&dentro));
+        if let Some(caminho) = o.opcional("imagem-recortada") {
+            imagem.gravar(caminho)?;
+        }
+    }
+    let conta = mascara.map(|m| m.rgb.iter().map(|c| c[0] < 128).collect());
     let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), &objetos, ppp)?;
     mapa.aprender_cores();
     let norma = norma();
@@ -62,17 +86,39 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or("rrcc").chars() {
+    for passo in o.opcional("passos").unwrap_or("rrdtrrccr").chars() {
         match passo {
             'r' => {
                 mapa.refinar(1, None, &fixo);
+            }
+            's' => {
+                for c in mapa.calibrar(&mut ficheiro, |codigo| codigo.starts_with("532.")) {
+                    println!("         {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
+                }
+            }
+            'p' => {
+                mapa.polir(1, None, &fixo);
             }
             'c' => {
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
+            't' => {
+                let branco = escolher_brancos(&mut mapa, &mut ficheiro);
+                let tintas = mapa.descobrir_transparentes();
+                let nome = |p: &u8| mapa.conjunto.nomes_das_cores.get(p).cloned().unwrap_or_default();
+                println!("         branco das árvores: {}; tintas transparentes: {}", branco.unwrap_or("nenhum"),
+                    tintas.iter().map(nome).collect::<Vec<_>>().join(", "));
+            }
             '1'..='8' => mapa.amostrar(passo as usize - '0' as usize, passo < '4'),
+            'd' => {
+                for (fino, inteiros, nitidez, exatos) in mapa.reconhecer_desenho() {
+                    println!("         {fino} por {fino}{}: {exatos:.1} % das orlas exatas, avivamento {:.3} {:.3}",
+                        if inteiros { ", traços inteiros" } else { "" }, nitidez.lados, nitidez.cantos);
+                }
+                mapa.aprender_cores();
+            }
             p => return Err(format!("Passo desconhecido: {p}")),
         }
         mostrar(&mapa, &passo.to_string());
@@ -95,10 +141,23 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     Ok(())
 }
 
+fn reconhecer(o: &Opcoes) -> Resultado<()> {
+    let inicio = Instant::now();
+    let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
+    let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
+    completar(&mut ficheiro)?;
+    let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
+    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp);
+    ficheiro.gravar(o.obrigatoria("saida")?, &objetos, ppp)?;
+    println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut argumentos = std::env::args().skip(1);
     let resultado = match argumentos.next().as_deref() {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
+        Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Forma, Janela, Tela};
+use crate::desenho::{Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::erro_do_pixel;
@@ -28,6 +28,8 @@ const BLOCO: i32 = 48;
 pub struct Norma {
     /// Símbolos que se confundem uns com os outros.
     pub familias: Vec<Vec<&'static str>>,
+    /// Linhas que podem continuar umas nas outras, com outro símbolo.
+    pub trocos: Vec<Vec<&'static str>>,
     /// Linhas que nunca têm quinas.
     pub lisos: Vec<&'static str>,
     /// Símbolos com que se desenha o que falta, por ordem de preferência.
@@ -69,12 +71,17 @@ impl Mapa {
         let ruido = self.medir_ruido(norma, fixo, &resto);
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| self.pecas[i].is_some()).collect();
         for lotes in self.zonas(&todos, 0) {
-            let resultados: Vec<(usize, Option<Arc<Peca>>)> = lotes.par_iter().flat_map_iter(|lote| {
+            let resultados: Vec<_> = lotes.par_iter().map(|lote| {
                 let mut c = Conferente { vista: self.vista(), norma, fixo, ruido: &ruido, resto: &resto, locais: HashMap::new() };
                 lote.iter().for_each(|&i| c.conferir(i));
-                c.vista.mudadas
+                (c.vista.mudadas, c.vista.novas)
             }).collect();
-            for (i, peca) in resultados {
+            let (mudadas, novas): (Vec<_>, Vec<_>) = resultados.into_iter().unzip();
+            for p in novas.into_iter().flatten() {
+                contas.novos += 1;
+                mexidos.insert(self.acrescentar((*p).clone()));
+            }
+            for (i, peca) in mudadas.into_iter().flatten() {
                 match &peca {
                     Some(_) => {
                         contas.mudados += 1;
@@ -210,7 +217,7 @@ struct Bloco {
 }
 
 /// Compara versões de um objeto: quanto sobe ou desce o erro quando cada uma se junta ao resto do mapa.
-struct Comparador<'a> {
+pub(crate) struct Comparador<'a> {
     vista: &'a Vista<'a>,
     fora: Option<usize>,
     zona: Option<Janela>,
@@ -218,12 +225,12 @@ struct Comparador<'a> {
 }
 
 impl<'a> Comparador<'a> {
-    fn novo(vista: &'a Vista<'a>, fora: Option<usize>, zona: Option<Janela>) -> Self {
+    pub fn novo(vista: &'a Vista<'a>, fora: Option<usize>, zona: Option<Janela>) -> Self {
         Comparador { vista, fora, zona, blocos: RefCell::new(HashMap::new()) }
     }
 
     /// Diferença do erro com e sem o objeto (negativa se ele fizer falta) e se alguma parte dele se vê.
-    fn custo(&self, peca: &Peca) -> (f64, bool) {
+    pub fn custo(&self, peca: &Peca) -> (f64, bool) {
         let mapa = self.vista.mapa;
         let limite = self.zona.unwrap_or(Janela { x0: 0, y0: 0, x1: mapa.imagem.largura as i32, y1: mapa.imagem.altura as i32 });
         let mut por_bloco: HashMap<(i32, i32), Vec<&Forma>> = HashMap::new();
@@ -274,7 +281,7 @@ impl<'a> Comparador<'a> {
                     let mut cor = [0.0f32; 3];
                     for s in 0..fino {
                         for &p in &b[parte(s)] {
-                            let c = &mapa.cores[p as usize];
+                            let c = mapa.cores.de(p);
                             (0..3).for_each(|e| cor[e] += c[e]);
                         }
                     }
@@ -327,6 +334,7 @@ impl Conferente<'_> {
                 Tipo::Area => self.dividir_lados(i),
                 Tipo::Linha => {
                     self.cortar_pontas(i);
+                    self.partir(i);
                     self.marcar_contagens(i);
                     self.dividir_lados(i);
                 }
@@ -397,10 +405,19 @@ impl Conferente<'_> {
         let atual = comparador.custo(&peca).0;
         // Com outra largura, a posição certa também é outra: ajusta-se antes de comparar.
         let mal = peca.tipo == Tipo::Linha && self.lados_com_falha(&peca).iter().any(|f| f.erro > 2.0 * self.ruido.falha);
-        let melhor = candidatos.into_iter().map(|c| {
-            let c = if mal { self.vista.ajustada(&c, Some(i), 0.25).unwrap_or(c) } else { c };
-            (comparador.custo(&c).0, c)
-        }).min_by(|a, b| a.0.total_cmp(&b.0));
+        let mut candidatos: Vec<(f64, Peca)> = candidatos.into_iter().map(|c| (comparador.custo(&c).0, c)).collect();
+        if mal {
+            // Ajustar uma linha comprida demora: só os símbolos que já ficam perto.
+            candidatos.sort_by(|a, b| a.0.total_cmp(&b.0));
+            candidatos.truncate(2);
+            candidatos.retain(|(custo, _)| *custo < atual + 0.3 * atual.abs().max(self.ruido.falha));
+            for (custo, c) in &mut candidatos {
+                if let Some(nova) = self.vista.ajustada(c, Some(i), 0.25) {
+                    (*custo, *c) = (comparador.custo(&nova).0, nova);
+                }
+            }
+        }
+        let melhor = candidatos.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((custo, nova)) = melhor {
             if atual - custo > self.ruido.minimo * if mal { 2.0 } else { 1.0 } {
                 self.aceitar(i, nova, None);
@@ -410,7 +427,7 @@ impl Conferente<'_> {
 
     /// Símbolo da área com a cor que a imagem mostra onde esta está à vista, se for outra.
     fn cor_que_se_ve(&self, peca: &Peca) -> Option<&'static str> {
-        let cor = peca.simbolo.so_cor()?;
+        let cor = peca.simbolo.so_cor()? as Tinta;
         if !self.norma.areas.contains(&&*peca.codigo) || peca.caixa.tamanho() > 1e6 {
             return None;
         }
@@ -446,7 +463,7 @@ impl Conferente<'_> {
 
     fn cor_do_codigo(&self, codigo: &str) -> Option<Rgb> {
         let s = self.vista.mapa.conjunto.por_codigo.get(codigo)?;
-        Some(self.vista.mapa.cores[s.cor_principal()? as usize])
+        Some(*self.vista.mapa.cores.de(s.cor_principal()? as Tinta))
     }
 
     // Linhas
@@ -470,6 +487,67 @@ impl Conferente<'_> {
                 self.aceitar(i, nova, None);
             }
         }
+    }
+
+    /// Divide uma linha que a meio passa a ter outro símbolo, como um talude que continua em curva de nível.
+    fn partir(&mut self, i: usize) {
+        let peca = self.peca(i).clone();
+        let Some(familia) = self.norma.trocos.iter().find(|f| f.contains(&&*peca.codigo)) else { return };
+        let anel = &peca.aneis[0];
+        if volta_ao_inicio(anel) || !self.lados_com_falha(&peca).iter().any(|f| f.erro > 2.0 * self.ruido.falha) {
+            return;
+        }
+        // Os símbolos ao longo da linha mudam de lugar com o comprimento dela: há que tentar muitos cortes.
+        let inicios = lados(anel, false);
+        let total: usize = inicios.iter().map(|&v| pontos_do_lado(anel, v).len()).sum();
+        let passo = (total as f64 / 60.0).max(1.5);
+        let mut cortes: Vec<(usize, f64)> = Vec::new();
+        for &v in &inicios {
+            let n = (pontos_do_lado(anel, v).len() as f64 / passo).round().max(1.0) as usize;
+            cortes.extend((0..n).map(|k| (v, k as f64 / n as f64)));
+        }
+        cortes.push((anel.len() - 1, 0.0));
+        let d = &self.vista.mapa.desenhador;
+        let c = Comparador::novo(&self.vista, Some(i), None);
+        let simbolos: Vec<Peca> = familia.iter()
+            .filter_map(|&codigo| if codigo == &*peca.codigo { Some((*peca).clone()) } else { self.com_simbolo(codigo, &peca) })
+            .collect();
+        // O melhor conjunto de troços até cada corte; os troços quase não se tocam e os custos somam-se.
+        // Numa linha simples, o de um troço é a diferença entre os da linha até ao fim e até ao início dele.
+        let custo = |q: usize, inicio: usize, fim: usize| c.custo(&simbolos[q].com_aneis(d, vec![troco(anel, cortes[inicio], cortes[fim])])).0;
+        let somas: Vec<Option<Vec<f64>>> = (0..simbolos.len()).map(|q| simbolos[q].simbolo.linha_simples().then(|| {
+            std::iter::once(0.0).chain((1..cortes.len()).map(|k| custo(q, 0, k))).collect()
+        })).collect();
+        let por_troco = 4.0 * self.ruido.minimo;
+        let mut ate: Vec<(f64, usize, usize)> = vec![(0.0, 0, 0)];
+        for fim in 1..cortes.len() {
+            let mut melhor = (f64::INFINITY, 0, 0);
+            for (q, soma) in somas.iter().enumerate() {
+                for inicio in 0..fim {
+                    let este = soma.as_ref().map_or_else(|| custo(q, inicio, fim), |s| s[fim] - s[inicio]);
+                    let total = ate[inicio].0 + por_troco + este;
+                    if total < melhor.0 {
+                        melhor = (total, inicio, q);
+                    }
+                }
+            }
+            ate.push(melhor);
+        }
+        let mut partes = Vec::new();
+        let mut fim = cortes.len() - 1;
+        while fim > 0 {
+            let (_, inicio, q) = ate[fim];
+            partes.push(simbolos[q].com_aneis(d, vec![troco(anel, cortes[inicio], cortes[fim])]));
+            fim = inicio;
+        }
+        let mut juntas = partes[0].clone();
+        juntas.formas.extend(partes[1..].iter().flat_map(|p| p.formas.iter().cloned()));
+        if partes.len() == 1 || c.custo(&peca).0 - c.custo(&juntas).0 < por_troco * partes.len() as f64 {
+            return;
+        }
+        let fica = partes.pop().unwrap();
+        self.vista.novas.extend(partes.into_iter().map(Arc::new));
+        self.aceitar(i, fica, None);
     }
 
     /// Põe ou tira pontos de traço nos vértices, se os símbolos ao longo da linha ficarem mais certos.
@@ -506,6 +584,8 @@ impl Conferente<'_> {
         let mut tentativas = 40;
         while tentativas > 0 {
             let peca = self.peca(i).clone();
+            // Numa linha com riscos ou pontos cada tentativa desenha-a toda: desiste-se mais cedo.
+            let mut seguidas = if peca.tipo == Tipo::Linha && !peca.simbolo.traco_simples() { 6 } else { tentativas };
             let chave = |f: &Falha| {
                 let (a, b) = (peca.aneis[f.anel][f.v], peca.aneis[f.anel][f.seguinte]);
                 [a.x, a.y, b.x, b.y].map(|v| (v * 8.0).round() as i64)
@@ -517,10 +597,11 @@ impl Conferente<'_> {
                 return;
             }
             for f in &faltas {
-                if tentativas == 0 {
+                if tentativas == 0 || seguidas == 0 {
                     return;
                 }
                 tentativas -= 1;
+                seguidas -= 1;
                 if self.dividir_lado(i, &peca, f) {
                     break; // os índices mudaram
                 }
@@ -761,6 +842,21 @@ fn com_vertice(anel: &[Vertice], v: usize, t: f64, d: f64, modo: Divisao) -> (An
     (saida, novo)
 }
 
+/// A parte de uma linha aberta entre dois sítios, dados pelo início do lado e pelo parâmetro nele.
+fn troco(anel: &[Vertice], (v0, t0): (usize, f64), (v1, t1): (usize, f64)) -> Anel {
+    let cortar = |anel: &[Vertice], v: usize, t: f64| match t {
+        0.0 => (anel.to_vec(), v),
+        _ => com_vertice(anel, v, t, 0.0, if anel[v].curvo() { Divisao::Curva } else { Divisao::Quina }),
+    };
+    let (mut antes, fim) = cortar(anel, v1, t1);
+    antes.truncate(fim + 1);
+    if fim + 1 < anel.len() || t1 > 0.0 {
+        antes[fim].marca = 0;
+    }
+    let (parte, inicio) = cortar(&antes, v0, if v0 == v1 { t0 / t1 } else { t0 });
+    parte[inicio..].to_vec()
+}
+
 /// Extremos dos eixos de uma mancha: o mais comprido e, se ela não for estreita, também o outro.
 fn eixos(pontos: &[Ponto], centro: Ponto) -> Vec<[Ponto; 2]> {
     if pontos.len() < 6 {
@@ -887,6 +983,22 @@ mod testes {
         let mascara: Vec<bool> = (0..200).map(|k| (3..15).contains(&(k % 20)) && (2..8).contains(&(k / 20))).collect();
         let p = simplificar(&contorno(&mascara, 20), 0.8);
         assert!((4..=5).contains(&p.len()), "{p:?}");
+    }
+
+    #[test]
+    fn um_troco_fica_sobre_a_linha() {
+        let anel = vec![
+            Vertice::em([0.0, 0.0], 0), Vertice::em([10.0, 0.0], CURVA), Vertice::em([20.0, 0.0], 0),
+            Vertice::em([30.0, 10.0], 0), Vertice::em([30.0, 20.0], 0), Vertice::em([30.0, 40.0], 0),
+        ];
+        let p = curva_em(&anel, 1);
+        let dentro = troco(&anel, (1, 0.25), (1, 0.75));
+        assert_eq!(dentro.len(), 4);
+        let meio = bezier(&curva_em(&dentro, 0), 0.5);
+        assert!(norma(menos(meio, bezier(&p, 0.5))) < 1e-9);
+        let varios = troco(&anel, (0, 0.5), (4, 0.5));
+        assert_eq!((varios[0].p(), varios.last().unwrap().p()), ([5.0, 0.0], [30.0, 30.0]));
+        assert_eq!(troco(&anel, (0, 0.0), (5, 0.0)).len(), anel.len());
     }
 
     #[test]

@@ -168,6 +168,8 @@ name = "mapcomposer-issprom"
 version = "0.1.0"
 dependencies = [
  "mapcomposer-comum",
+ "rayon",
+ "xmltree",
 ]
 
 [[package]]

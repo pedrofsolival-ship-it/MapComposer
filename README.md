@@ -12,7 +12,7 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | Áreas com trama | 213, 402, 404, 407, 409, 412.1, 501.3, 709 |
 | Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 512.2, 513.1, 513.2, 515, 516, 518, 601.5 |
 | Pontos | 101.1, 109, 207, 208.1, 208.2, 210.3, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
-| Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 501.30 (pavimento com pontos cinzentos), 512.8xx (faixa de riscas brancas de uma passagem a dois níveis; xx é a inclinação em múltiplos de 5 graus, derivado do 709), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 515.9 (muralha com 0,70 mm, mais espessa do que o 515), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
+| Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 104.9 (talude, nas partes da linha sem riscos), 501.30 (pavimento com pontos cinzentos), 505.9 (bordo tracejado de um caminho não pavimentado), 512.8xx (faixa de riscas brancas de uma passagem a dois níveis; xx é a inclinação em múltiplos de 5 graus, derivado do 709), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 515.9 (muralha com 0,70 mm, mais espessa do que o 515), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
 As passagens a dois níveis ficam com os bordos em 512.2, as entradas em 512.9 e as riscas brancas numa área 512.8xx. A posição de cada risca dentro da área é a do símbolo.
 
@@ -47,6 +47,27 @@ python -m mapcomposer.converter mapa.png mapa.omap --simbolos "ISSprOM 2019_4000
 - `--recorte X Y LARGURA ALTURA`: converte apenas uma parte da imagem.
 
 Para obter um ficheiro OCAD, abrir o `.omap` no OpenOrienteering Mapper e gravar como "OCAD version 12".
+
+## Acerto fino (Rust)
+
+O conversor está a passar para Rust. A primeira parte já feita recebe o `.omap` acabado de reconhecer e aproxima-o da imagem:
+
+```
+cargo run --release -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
+```
+
+Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vértice, corrige símbolos trocados e acrescenta ou retira o que não coincide. Os passos escolhem-se com `--passos`, uma letra por passo:
+
+| Letra | Passo |
+| --- | --- |
+| `d` | descobre como a imagem foi desenhada (subdivisão do píxel, larguras inteiras, avivamento) |
+| `t` | descobre as tintas que se somam ao que está por baixo e o branco das árvores |
+| `r` | ajusta os vértices |
+| `c` | confere cada objeto: símbolo, pontas, vértices em falta, partes que faltam |
+| `s` | acerta as medidas dos símbolos (raios, larguras, intervalos) |
+| `p` | acaba o ajuste por frações de píxel |
+
+A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 
 ## Medir a qualidade
 

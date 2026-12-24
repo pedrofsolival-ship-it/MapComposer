@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Janela, Tela};
+use crate::desenho::{Forma, Janela, Tela, VAZIO};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
@@ -44,6 +44,19 @@ pub type Fixo = dyn Fn(&Peca) -> bool + Sync;
 impl Mapa {
     /// Ajusta os objetos (todos, ou só os indicados). Devolve quantos mudaram.
     pub fn refinar(&mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo) -> usize {
+        self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.ajustada(peca, Some(i), ALCANCE_MM))
+    }
+
+    /// Último acerto: experimenta deslocações de frações de píxel em cada lado e fica com as que
+    /// aproximam o desenho da imagem. Serve quando as derivadas já não dizem para onde ir.
+    pub fn polir(&mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo) -> usize {
+        self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.polida(peca, i))
+    }
+
+    fn percorrer(
+        &mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo,
+        acertar: impl Fn(&Vista, &Peca, usize) -> Option<Peca> + Sync,
+    ) -> usize {
         let mut mexer = quais.unwrap_or_else(|| (0..self.pecas.len()).collect());
         let mut mudados = HashSet::new();
         for volta in 0..voltas {
@@ -52,8 +65,9 @@ impl Mapa {
                 let resultados: Vec<(usize, Option<Arc<Peca>>)> = lotes.par_iter().flat_map_iter(|lote| {
                     let mut vista = self.vista();
                     for &i in lote {
-                        if vista.peca(i).is_some_and(|p| !fixo(p)) {
-                            vista.ajustar(i, ALCANCE_MM);
+                        let Some(peca) = vista.peca(i).filter(|p| !fixo(p)).cloned() else { continue };
+                        if let Some(nova) = acertar(&vista, &peca, i) {
+                            vista.mudadas.insert(i, Some(Arc::new(nova)));
                         }
                     }
                     vista.mudadas
@@ -99,59 +113,149 @@ pub fn desvio(a: &[Anel], b: &[Anel]) -> f64 {
     a.iter().flatten().zip(b.iter().flatten()).map(|(p, q)| (p.x - q.x).abs().max((p.y - q.y).abs())).fold(0.0, f64::max)
 }
 
-/// O erro numa janela, com a parte do mapa que não muda já pintada.
+/// O erro numa janela, em azulejos: só se desenha onde o objeto passa.
 struct Zona<'a> {
-    mapa: &'a Mapa,
+    vista: &'a Vista<'a>,
+    fora: Option<usize>,
+    /// Partes do objeto que não mudam.
+    paradas: Vec<Forma>,
+    janela: Janela,
+    lado: i32,
+    colunas: i32,
+    azulejos: Vec<Option<Azulejo>>,
+    atual: Desenho,
+}
+
+struct Azulejo {
+    /// O mapa sem a parte do objeto que muda.
     em_volta: Tela,
-    atual: Tela,
     /// Cor desenhada menos cor da imagem, em cada píxel; zero onde não conta.
     resto: Vec<Rgb>,
 }
 
-type Esparso = Vec<(u32, Rgb)>;
+/// Os azulejos em que o objeto pinta alguma coisa, por ordem.
+type Desenho = Vec<(usize, Tela)>;
+/// Azulejo, píxel nele, e quanto muda a cor.
+type Esparso = Vec<(u32, u32, Rgb)>;
 
 impl<'a> Zona<'a> {
-    fn nova(mapa: &'a Mapa, em_volta: Tela, atual: Tela) -> Self {
-        let j = atual.janela;
-        let l = j.largura();
-        let mut resto = mapa.colorir(&atual);
-        for (i, r) in resto.iter_mut().enumerate() {
-            let (x, y) = (j.x0 + (i % l) as i32, j.y0 + (i / l) as i32);
-            let alvo = mapa.alvo(x, y);
-            *r = if mapa.conta(x, y) { [r[0] - alvo[0], r[1] - alvo[1], r[2] - alvo[2]] } else { [0.0; 3] };
-        }
-        Zona { mapa, em_volta, atual, resto }
+    fn nova(vista: &'a Vista<'a>, fora: Option<usize>, paradas: Vec<Forma>, janela: Janela, peca: &Peca) -> Self {
+        let lado = 48;
+        let colunas = (janela.largura() as i32 + lado - 1) / lado;
+        let linhas = (janela.altura() as i32 + lado - 1) / lado;
+        let azulejos = (0..colunas * linhas).map(|_| None).collect();
+        let mut zona = Zona { vista, fora, paradas, janela, lado, colunas, azulejos, atual: Vec::new() };
+        let desenho = zona.pintar(peca, janela);
+        let mudanca = zona.mudanca(&Vec::new(), &desenho, 1.0);
+        zona.trocar(desenho, &mudanca);
+        zona
+    }
+
+    fn janela_do_azulejo(&self, k: usize) -> Janela {
+        let j = self.janela;
+        let (x0, y0) = (j.x0 + k as i32 % self.colunas * self.lado, j.y0 + k as i32 / self.colunas * self.lado);
+        Janela { x0, y0, x1: (x0 + self.lado).min(j.x1), y1: (y0 + self.lado).min(j.y1) }
     }
 
     fn quadrado(&self) -> f64 {
-        self.resto.iter().map(|r| r.iter().map(|v| (v * v) as f64).sum::<f64>()).sum()
+        self.azulejos.iter().flatten().flat_map(|a| &a.resto).map(|r| r.iter().map(|v| (v * v) as f64).sum::<f64>()).sum()
+    }
+
+    fn resto(&self, azulejo: u32, pixel: u32) -> &Rgb {
+        &self.azulejos[azulejo as usize].as_ref().unwrap().resto[pixel as usize]
+    }
+
+    /// Quanto desce o erro com uma mudança. Um píxel muito errado conta sempre o mesmo.
+    fn ganho(&self, mudanca: &Esparso) -> f64 {
+        let quadrado = |v: f32| (v.abs().min(160.0) as f64).powi(2);
+        mudanca.iter().map(|(k, i, d)| {
+            let r = self.resto(*k, *i);
+            (0..3).map(|e| quadrado(r[e]) - quadrado(r[e] + d[e])).sum::<f64>()
+        }).sum()
+    }
+
+    fn trocar(&mut self, desenho: Desenho, mudanca: &Esparso) {
+        self.atual = desenho;
+        for (k, i, d) in mudanca {
+            let r = &mut self.azulejos[*k as usize].as_mut().unwrap().resto[*i as usize];
+            for e in 0..3 {
+                r[e] += d[e];
+            }
+        }
     }
 
     /// Pinta um objeto por cima do que está em volta, numa parte da janela.
-    fn pintar(&self, peca: &Peca, parte: Janela) -> Tela {
-        let mut tela = Tela::vazia(parte, self.mapa.fino);
-        peca.formas.iter().for_each(|f| tela.pintar(f));
-        let j = self.em_volta.janela;
-        let (l, lt) = (tela.largura(), self.em_volta.largura());
-        let (dx, dy) = ((parte.x0 - j.x0) as usize * tela.fino, (parte.y0 - j.y0) as usize * tela.fino);
-        for (y, linha) in tela.v.chunks_exact_mut(l).enumerate() {
-            let inicio = (y + dy) * lt + dx;
-            for (a, b) in linha.iter_mut().zip(&self.em_volta.v[inicio..inicio + l]) {
-                *a = (*a).min(*b);
+    fn pintar(&mut self, peca: &Peca, parte: Janela) -> Desenho {
+        let (j, lado) = (self.janela, self.lado);
+        let Some(p) = parte.comum(&j) else { return Vec::new() };
+        // Azulejos inteiros, para que nenhuma parte do objeto falte neles.
+        let parte = Janela {
+            x0: j.x0 + (p.x0 - j.x0) / lado * lado, y0: j.y0 + (p.y0 - j.y0) / lado * lado,
+            x1: (j.x0 + ((p.x1 - 1 - j.x0) / lado + 1) * lado).min(j.x1), y1: (j.y0 + ((p.y1 - 1 - j.y0) / lado + 1) * lado).min(j.y1),
+        };
+        let formas: Vec<(Janela, &Forma)> = peca.formas.iter()
+            .filter_map(|f| Some((self.vista.mapa.janela(f.caixa)?.comum(&parte)?, f))).collect();
+        let mut tocados: Vec<Vec<&Forma>> = vec![Vec::new(); self.azulejos.len()];
+        for (f, forma) in formas {
+            for y in (f.y0 - j.y0) / lado..=(f.y1 - 1 - j.y0) / lado {
+                for x in (f.x0 - j.x0) / lado..=(f.x1 - 1 - j.x0) / lado {
+                    tocados[(y * self.colunas + x) as usize].push(forma);
+                }
             }
         }
-        tela
+        let mut desenho = Vec::new();
+        for (k, formas) in tocados.into_iter().enumerate() {
+            if formas.is_empty() {
+                continue;
+            }
+            let mut tela = Tela::vazia(self.janela_do_azulejo(k), self.vista.mapa.fino);
+            formas.into_iter().for_each(|f| tela.pintar(f));
+            if tela.v.iter().all(|&t| t == VAZIO) {
+                continue;
+            }
+            if self.azulejos[k].is_none() {
+                self.azulejos[k] = Some(self.novo_azulejo(tela.janela));
+            }
+            tela.juntar(&self.azulejos[k].as_ref().unwrap().em_volta);
+            desenho.push((k, tela));
+        }
+        desenho
+    }
+
+    fn novo_azulejo(&self, j: Janela) -> Azulejo {
+        let mapa = self.vista.mapa;
+        let mut em_volta = self.vista.desenhar(j, self.fora);
+        self.paradas.iter().for_each(|f| em_volta.pintar(f));
+        let mut resto = mapa.colorir(&em_volta);
+        for (i, r) in resto.iter_mut().enumerate() {
+            let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
+            let alvo = mapa.alvo(x, y);
+            *r = if mapa.conta(x, y) { [r[0] - alvo[0], r[1] - alvo[1], r[2] - alvo[2]] } else { [0.0; 3] };
+        }
+        Azulejo { em_volta, resto }
     }
 
     /// Píxeis cuja cor muda entre dois desenhos da mesma parte, por ordem, e quanto.
-    fn mudanca(&self, antes: &Tela, depois: &Tela, peso: f32) -> Esparso {
-        let (parte, j) = (antes.janela, self.em_volta.janela);
-        let (l, fino) = (parte.largura(), antes.fino);
-        let peso = peso / (fino * fino) as f32;
+    fn mudanca(&self, antes: &Desenho, depois: &Desenho, peso: f32) -> Esparso {
         let mut saida = Vec::new();
+        let (mut p, mut q) = (antes.iter().peekable(), depois.iter().peekable());
+        while let Some(k) = p.peek().map(|a| a.0).into_iter().chain(q.peek().map(|a| a.0)).min() {
+            let em_volta = &self.azulejos[k].as_ref().unwrap().em_volta;
+            let a = p.next_if(|a| a.0 == k).map_or(em_volta, |a| &a.1);
+            let b = q.next_if(|a| a.0 == k).map_or(em_volta, |a| &a.1);
+            self.mudanca_no_azulejo(k as u32, a, b, peso, &mut saida);
+        }
+        saida
+    }
+
+    fn mudanca_no_azulejo(&self, k: u32, antes: &Tela, depois: &Tela, peso: f32, saida: &mut Esparso) {
+        let mapa = self.vista.mapa;
+        let j = antes.janela;
+        let (l, fino) = (j.largura(), antes.fino);
+        let peso = peso / (fino * fino) as f32;
         let mut linha = vec![[0.0f32; 3]; l];
         let mut mexida = vec![false; l];
-        for y in 0..parte.altura() {
+        for y in 0..j.altura() {
             let faixa = y * fino * l * fino..(y + 1) * fino * l * fino;
             let (a, b) = (&antes.v[faixa.clone()], &depois.v[faixa]);
             if a == b {
@@ -160,7 +264,7 @@ impl<'a> Zona<'a> {
             for (i, (p, q)) in a.iter().zip(b).enumerate() {
                 if p != q {
                     let x = i % (l * fino) / fino;
-                    let (c, d) = (&self.mapa.cores[*p as usize], &self.mapa.cores[*q as usize]);
+                    let (c, d) = (mapa.cores.de(*p), mapa.cores.de(*q));
                     for e in 0..3 {
                         linha[x][e] += (d[e] - c[e]) * peso;
                     }
@@ -170,25 +274,23 @@ impl<'a> Zona<'a> {
             for x in 0..l {
                 if std::mem::take(&mut mexida[x]) {
                     let v = std::mem::take(&mut linha[x]);
-                    let (gx, gy) = (parte.x0 + x as i32, parte.y0 + y as i32);
-                    if self.mapa.conta(gx, gy) {
-                        saida.push(((gy - j.y0) as u32 * j.largura() as u32 + (gx - j.x0) as u32, v));
+                    if mapa.conta(j.x0 + x as i32, j.y0 + y as i32) {
+                        saida.push((k, (y * l + x) as u32, v));
                     }
                 }
             }
         }
-        saida
     }
 }
 
 fn produto(a: &Esparso, b: &Esparso) -> f64 {
     let (mut i, mut k, mut s) = (0, 0, 0.0f64);
     while i < a.len() && k < b.len() {
-        match a[i].0.cmp(&b[k].0) {
+        match (a[i].0, a[i].1).cmp(&(b[k].0, b[k].1)) {
             std::cmp::Ordering::Less => i += 1,
             std::cmp::Ordering::Greater => k += 1,
             std::cmp::Ordering::Equal => {
-                s += (0..3).map(|e| (a[i].1[e] * b[k].1[e]) as f64).sum::<f64>();
+                s += (0..3).map(|e| (a[i].2[e] * b[k].2[e]) as f64).sum::<f64>();
                 i += 1;
                 k += 1;
             }
@@ -214,61 +316,102 @@ fn resolver(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
 }
 
 impl Vista<'_> {
-    /// Ajusta um objeto à imagem; devolve se mudou.
-    pub fn ajustar(&mut self, i: usize, alcance_mm: f64) -> bool {
-        let Some(peca) = self.peca(i).cloned() else { return false };
-        let nova = self.ajustada(&peca, Some(i), alcance_mm);
-        let mudou = nova.is_some();
-        if let Some(p) = nova {
-            self.mudadas.insert(i, Some(Arc::new(p)));
-        }
-        mudou
-    }
-
     /// O objeto ajustado, se houver melhoria. fora: índice do objeto que ele substitui.
     pub fn ajustada(&self, peca: &Peca, fora: Option<usize>, alcance_mm: f64) -> Option<Peca> {
         if peca.formas.is_empty() {
             return None;
         }
         let todas = pegas(peca);
+        let grupos: Vec<&[Pega]> = todas.chunks(MAXIMO).collect();
+        self.por_partes(peca, &grupos, 2, |g| g, |p, g| self.acertar_grupo(p, fora, g, &peca.aneis, alcance_mm * self.mapa.mm))
+    }
+
+    /// Acerta um objeto grupo a grupo. Nos objetos muito grandes, os grupos que não são seguidos
+    /// (um em cada tantos) acertam-se ao mesmo tempo.
+    fn por_partes<G: Sync>(
+        &self, peca: &Peca, grupos: &[G], tantos: usize, pegas: impl Fn(&G) -> &[Pega],
+        acertar: impl Fn(&Peca, &G) -> Option<(Vec<Anel>, Option<Peca>)> + Sync,
+    ) -> Option<Peca> {
         let mut atual = peca.clone();
-        let mut mudou = false;
-        for grupo in todas.chunks(MAXIMO) {
-            mudou |= self.ajustar_grupo(&mut atual, fora, grupo, &peca.aneis, alcance_mm * self.mapa.mm);
+        if grupos.len() < 16 || !self.partes_soltas(peca) {
+            let mut mudou = false;
+            for g in grupos {
+                if let Some(novo) = acertar(&atual, g) {
+                    self.aplicar(&mut atual, novo);
+                    mudou = true;
+                }
+            }
+            return mudou.then_some(atual);
         }
+        atual.formas.clear();
+        let mut mudou = false;
+        for p in 0..tantos {
+            let vez: Vec<&G> = grupos.iter().skip(p).step_by(tantos).collect();
+            let novos: Vec<(&G, Vec<Anel>)> = vez.par_iter().filter_map(|&g| Some((g, acertar(&atual, g)?.0))).collect();
+            for (g, aneis) in novos {
+                for pega in pegas(g) {
+                    for &k in pega.juntos.iter().chain([&pega.v]) {
+                        atual.aneis[pega.anel][k] = aneis[pega.anel][k];
+                    }
+                }
+                mudou = true;
+            }
+        }
+        atual.preparar(&self.mapa.desenhador);
         mudou.then_some(atual)
+    }
+
+    /// Mexer num vértice só altera o desenho perto dele.
+    fn partes_soltas(&self, peca: &Peca) -> bool {
+        peca.tipo == Tipo::Area || peca.simbolo.traco_simples()
+    }
+
+    fn aplicar(&self, peca: &mut Peca, (aneis, pronta): (Vec<Anel>, Option<Peca>)) {
+        match pronta {
+            Some(p) => *peca = p,
+            None => {
+                peca.aneis = aneis;
+                peca.preparar(&self.mapa.desenhador);
+            }
+        }
     }
 
     /// Ajusta algumas incógnitas de um objeto, sem se afastar mais do que o alcance dos anéis iniciais.
     pub fn ajustar_grupo(&self, peca: &mut Peca, fora: Option<usize>, grupo: &[Pega], inicio: &[Anel], alcance: f64) -> bool {
+        let novo = self.acertar_grupo(peca, fora, grupo, inicio, alcance);
+        novo.map(|n| self.aplicar(peca, n)).is_some()
+    }
+
+    /// Os anéis com o grupo ajustado, se melhorarem, e o objeto já pronto quando se desenhou inteiro.
+    fn acertar_grupo(
+        &self, peca: &Peca, fora: Option<usize>, grupo: &[Pega], inicio: &[Anel], alcance: f64,
+    ) -> Option<(Vec<Anel>, Option<Peca>)> {
         let mapa = self.mapa;
         let folga = 2.0 + mapa.mm * if peca.tipo == Tipo::Linha { 0.7 } else { 0.15 };
         let caixas: Vec<Caixa> = grupo.iter().map(|p| caixa_da_pega(peca, p, folga)).collect();
-        let Some(janela) = mapa.janela(caixas.iter().fold(Caixa::VAZIA, |a, b| a.unir(*b))) else { return false };
-        if janela.pixeis() > 200_000 && grupo.len() > 2 {
+        let janela = mapa.janela(caixas.iter().fold(Caixa::VAZIA, |a, b| a.unir(*b)))?;
+        if janela.pixeis() > 1_000_000 && grupo.len() > 2 {
             // Lados compridos: menos incógnitas de cada vez.
             let (a, b) = grupo.split_at(grupo.len() / 2);
-            let mudou = self.ajustar_grupo(peca, fora, a, inicio, alcance);
-            return self.ajustar_grupo(peca, fora, b, inicio, alcance) | mudou;
+            let mut nova = peca.clone();
+            let mudou = self.ajustar_grupo(&mut nova, fora, a, inicio, alcance) | self.ajustar_grupo(&mut nova, fora, b, inicio, alcance);
+            return mudou.then(|| (nova.aneis.clone(), Some(nova)));
         }
         // O que não muda pinta-se uma só vez; o objeto fica reduzido à parte que muda.
-        let mut em_volta = self.desenhar(janela, fora);
-        let local = Local::novo(peca, grupo, janela, mapa, &mut em_volta);
+        let (local, paradas) = Local::novo(peca, grupo, janela, mapa);
         let partes: Vec<Option<Janela>> = caixas.iter().map(|c| mapa.janela(*c)).collect();
         let mut trabalho = local.peca(peca, &peca.aneis, mapa);
-        let vazia = Tela::vazia(Janela { x0: 0, y0: 0, x1: 0, y1: 0 }, mapa.fino);
-        let mut zona = Zona { mapa, em_volta, atual: vazia, resto: Vec::new() };
-        let tela = zona.pintar(&trabalho, janela);
-        zona = Zona::nova(mapa, zona.em_volta, tela);
+        let mut zona = Zona::nova(self, fora, paradas, janela, &trabalho);
         if zona.quadrado() < 200.0 {
-            return false;
+            return None;
         }
         let (n, mut mudou) = (grupo.len(), false);
+        let mut atuais = peca.aneis.clone();
         for _ in 0..3 {
             let derivadas: Vec<Esparso> = grupo.iter().zip(&partes).map(|(p, parte)| {
                 let Some(parte) = parte else { return Vec::new() };
                 let telas = [-PASSO, PASSO].map(|d| {
-                    let aneis = mover(&peca.aneis, std::slice::from_ref(p), &[d]);
+                    let aneis = mover(&atuais, std::slice::from_ref(p), &[d]);
                     zona.pintar(&local.peca(peca, &aneis, mapa), *parte)
                 });
                 zona.mudanca(&telas[0], &telas[1], (0.5 / PASSO) as f32)
@@ -283,8 +426,8 @@ impl Vista<'_> {
             if (0..n).all(|p| a[p][p] == 0.0) {
                 break;
             }
-            let b: Vec<f64> = derivadas.iter().map(|d| -d.iter().map(|(i, v)| {
-                let r = &zona.resto[*i as usize];
+            let b: Vec<f64> = derivadas.iter().map(|d| -d.iter().map(|(k, i, v)| {
+                let r = zona.resto(*k, *i);
                 (0..3).map(|e| (v[e] * r[e]) as f64).sum::<f64>()
             }).sum::<f64>()).collect();
             // O que a imagem não mostra (lados tapados, deslizar ao longo de uma reta) fica quieto.
@@ -295,76 +438,173 @@ impl Vista<'_> {
             let mut aceite = None;
             for fracao in [1.0, 0.5, 0.2] {
                 let passo: Vec<f64> = delta.iter().map(|d| d * fracao).collect();
-                let aneis = mover(&peca.aneis, grupo, &passo);
+                let aneis = mover(&atuais, grupo, &passo);
                 if desvio(&aneis, inicio) > alcance {
                     continue;
                 }
                 let candidata = local.peca(peca, &aneis, mapa);
                 let tela = zona.pintar(&candidata, janela);
                 let dif = zona.mudanca(&zona.atual, &tela, 1.0);
-                let quadrado = |v: f32| (v.abs().min(160.0) as f64).powi(2);
-                let ganho: f64 = dif.iter().map(|(i, d)| {
-                    let r = &zona.resto[*i as usize];
-                    (0..3).map(|e| quadrado(r[e]) - quadrado(r[e] + d[e])).sum::<f64>()
-                }).sum();
+                let ganho = zona.ganho(&dif);
                 if ganho > 50.0 {
                     aceite = Some((aneis, candidata, tela, dif, ganho));
                     break;
                 }
             }
             let Some((aneis, candidata, tela, dif, ganho)) = aceite else { break };
-            peca.aneis = aneis;
+            atuais = aneis;
             trabalho = candidata;
-            zona.atual = tela;
-            for (i, d) in dif {
-                let r = &mut zona.resto[i as usize];
-                for e in 0..3 {
-                    r[e] += d[e];
-                }
-            }
+            zona.trocar(tela, &dif);
             mudou = true;
             if ganho < 0.02 * zona.quadrado() {
                 break;
             }
         }
-        if mudou {
-            if local.completa() {
-                *peca = trabalho;
-            } else {
-                peca.preparar(&mapa.desenhador);
-            }
-        }
-        mudou
+        mudou.then(|| (atuais, local.completa().then_some(trabalho)))
     }
 }
+
+/// Deslocações que o polimento experimenta, em píxeis.
+const TOQUES: [f64; 6] = [0.5, -0.5, 0.25, -0.25, 0.12, -0.12];
+/// Descida do erro que justifica um toque: cerca de um quarto de um píxel de alto contraste.
+const GANHO_DO_TOQUE: f64 = 1500.0;
+
+impl Vista<'_> {
+    fn polida(&self, peca: &Peca, i: usize) -> Option<Peca> {
+        if peca.formas.is_empty() || self.mapa.janela(peca.caixa).is_none() {
+            return None;
+        }
+        self.por_partes(peca, &toques(peca), 3, |t| &t.pegas, |p, t| self.polir_lado(p, i, t, &peca.aneis))
+    }
+
+    fn polir_lado(&self, peca: &Peca, i: usize, lado: &Toque, inicio: &[Anel]) -> Option<(Vec<Anel>, Option<Peca>)> {
+        let mapa = self.mapa;
+        let folga = 2.0 + mapa.mm * if peca.tipo == Tipo::Linha { 0.7 } else { 0.15 };
+        let caixa = lado.pegas.iter().fold(Caixa::VAZIA, |c, p| c.unir(caixa_da_pega(peca, p, folga)));
+        let janela = mapa.janela(caixa).filter(|j| j.pixeis() < 1_000_000)?;
+        let (local, paradas) = Local::novo(peca, &lado.pegas, janela, mapa);
+        let mut trabalho = local.peca(peca, &peca.aneis, mapa);
+        let mut zona = Zona::nova(self, Some(i), paradas, janela, &trabalho);
+        let mut mudou = false;
+        let mut atuais = peca.aneis.clone();
+        for _ in 0..4 {
+            if zona.quadrado() < 2.0 * GANHO_DO_TOQUE {
+                break;
+            }
+            let mut melhor = None;
+            for direcao in lado.direcoes(&atuais) {
+                for d in TOQUES {
+                    let aneis = mover(&atuais, &lado.pegas, &direcao.iter().map(|v| v * d).collect::<Vec<_>>());
+                    if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm {
+                        continue;
+                    }
+                    let candidata = local.peca(peca, &aneis, mapa);
+                    let tela = zona.pintar(&candidata, janela);
+                    let dif = zona.mudanca(&zona.atual, &tela, 1.0);
+                    let ganho = zona.ganho(&dif);
+                    if ganho > melhor.as_ref().map_or(GANHO_DO_TOQUE, |m: &(f64, _, _, _, _)| m.0) {
+                        melhor = Some((ganho, aneis, candidata, tela, dif));
+                    }
+                }
+            }
+            let Some((_, aneis, candidata, tela, dif)) = melhor else { break };
+            atuais = aneis;
+            trabalho = candidata;
+            zona.trocar(tela, &dif);
+            mudou = true;
+        }
+        mudou.then(|| (atuais, local.completa().then_some(trabalho)))
+    }
+}
+
+/// Incógnitas que se experimentam em conjunto: as de um lado ou a de uma só pega.
+struct Toque {
+    pegas: Vec<Pega>,
+    /// O lado, se for um lado: as quatro primeiras incógnitas movem os extremos dele.
+    lado: bool,
+}
+
+impl Toque {
+    /// Combinações de incógnitas a experimentar, com deslocação unitária.
+    fn direcoes(&self, aneis: &[Anel]) -> Vec<Vec<f64>> {
+        if !self.lado {
+            return (0..self.pegas.len()).map(|k| (0..self.pegas.len()).map(|i| f64::from(i == k)).collect()).collect();
+        }
+        let ponto = |p: &Pega| aneis[p.anel][p.v].p();
+        let u = unitario(menos(ponto(&self.pegas[2]), ponto(&self.pegas[0])));
+        let n = [-u[1], u[0]];
+        vec![
+            vec![n[0], n[1], n[0], n[1]], vec![n[0], n[1], 0.0, 0.0], vec![0.0, 0.0, n[0], n[1]], vec![n[0], n[1], -n[0], -n[1]],
+            vec![u[0], u[1], 0.0, 0.0], vec![0.0, 0.0, u[0], u[1]],
+        ]
+    }
+}
+
+/// Os lados de um objeto e as pegas das curvas.
+fn toques(peca: &Peca) -> Vec<Toque> {
+    let todas = pegas(peca);
+    if peca.tipo == Tipo::Ponto {
+        return vec![Toque { pegas: todas, lado: false }];
+    }
+    let extremo = |anel: usize, v: usize| -> Vec<Pega> {
+        todas.iter().filter(|p| p.anel == anel && p.v == v && matches!(p.modo, Modo::Mover(_)) && p.juntos[0] == v).cloned().collect()
+    };
+    let mut saida = Vec::new();
+    for (r, anel) in peca.aneis.iter().enumerate() {
+        let lista = vertices(anel);
+        let repetido = peca.tipo == Tipo::Linha && volta_ao_inicio(anel);
+        for (k, &v) in lista.iter().enumerate() {
+            let w = match lista.get(k + 1) {
+                Some(&w) if repetido && k + 2 == lista.len() => if w == lista[0] { break } else { lista[0] },
+                Some(&w) => w,
+                None if peca.tipo == Tipo::Area => lista[0],
+                None => break,
+            };
+            let juntas: Vec<Pega> = extremo(r, v).into_iter().chain(extremo(r, w)).collect();
+            if juntas.len() == 4 {
+                saida.push(Toque { pegas: juntas, lado: true });
+            }
+        }
+    }
+    saida.extend(todas.iter().filter(|p| matches!(p.modo, Modo::Rodar | Modo::Esticar) || p.juntos[0] != p.v)
+        .map(|p| Toque { pegas: vec![p.clone()], lado: false }));
+    saida
+}
+
+/// Os índices que ficam de um anel, e se a curva que lá começa também fica.
+type Resumo = Vec<(usize, bool)>;
 
 /// A parte de um objeto grande que muda com um grupo de incógnitas.
 struct Local {
     /// Primeiro e último índice da parte de uma linha comprida.
     corte: Option<(usize, usize)>,
-    /// Anéis de uma área que passam na janela.
-    aneis: Option<Vec<usize>>,
+    /// De uma área, o que basta de cada anel para a desenhar na janela.
+    aneis: Option<Vec<(usize, Resumo)>>,
 }
 
 impl Local {
-    fn novo(peca: &Peca, grupo: &[Pega], janela: Janela, mapa: &Mapa, em_volta: &mut Tela) -> Self {
+    /// Devolve também o que não muda e fica de fora.
+    fn novo(peca: &Peca, grupo: &[Pega], janela: Janela, mapa: &Mapa) -> (Self, Vec<Forma>) {
         let mut local = Local { corte: None, aneis: None };
+        let mut paradas = Vec::new();
         if peca.tipo == Tipo::Linha && peca.simbolo.traco_simples() && peca.aneis[0].len() > 24 {
             let anel = &peca.aneis[0];
             let (a, b) = corte(anel, grupo);
             for resto in [&anel[..a + 1], &anel[b..]] {
                 if resto.len() > 1 {
+                    let caixa = janela.caixa();
                     let parte = peca.com_aneis(&mapa.desenhador, vec![resto.to_vec()]);
-                    parte.formas.iter().for_each(|f| em_volta.pintar(f));
+                    paradas.extend(parte.formas.into_iter().filter(|f| f.caixa.toca(&caixa)));
                 }
             }
             local.corte = Some((a, b));
-        } else if peca.tipo == Tipo::Area && peca.aneis.len() > 3 {
+        } else if peca.simbolo.so_cor().is_some() && peca.tipo == Tipo::Area && peca.aneis.iter().map(Vec::len).sum::<usize>() > 24 {
             let caixa = janela.caixa().alargar(4.0);
-            local.aneis = Some((0..peca.aneis.len())
-                .filter(|&r| r == 0 || Caixa::de(peca.aneis[r].iter().map(|v| v.p())).toca(&caixa)).collect());
+            local.aneis = Some(peca.aneis.iter().enumerate()
+                .filter(|(_, anel)| Caixa::de(anel.iter().map(|v| v.p())).toca(&caixa))
+                .map(|(r, anel)| (r, resumir(anel, &caixa))).collect());
         }
-        local
+        (local, paradas)
     }
 
     fn completa(&self) -> bool {
@@ -374,11 +614,45 @@ impl Local {
     fn peca(&self, peca: &Peca, aneis: &[Anel], mapa: &Mapa) -> Peca {
         let aneis = match (self.corte, &self.aneis) {
             (Some((a, b)), _) => vec![aneis[0][a..=b].to_vec()],
-            (_, Some(lista)) => lista.iter().map(|&r| aneis[r].clone()).collect(),
+            (_, Some(lista)) => lista.iter().map(|(r, indices)| indices.iter().map(|&(k, curva)| {
+                let v = aneis[*r][k];
+                Vertice { marca: if curva { v.marca } else { v.marca & !CURVA }, ..v }
+            }).collect()).collect(),
             _ => aneis.to_vec(),
         };
         peca.com_aneis(&mapa.desenhador, aneis)
     }
+}
+
+/// Um anel com menos lados e o mesmo interior dentro da caixa: os lados seguidos que ficam todos
+/// para o mesmo lado dela fazem-se num só.
+fn resumir(anel: &[Vertice], caixa: &Caixa) -> Resumo {
+    let c = caixa.0;
+    let n = anel.len();
+    let mut saida = Vec::new();
+    let mut seguidos = [false; 4]; // à esquerda, à direita, acima e abaixo da caixa
+    for v in lados(anel, true) {
+        let fim = if anel[v].curvo() { 3 } else { 1 };
+        let mut fora = [true; 4];
+        for d in 0..=fim {
+            let p = anel[(v + d) % n];
+            let este = [p.x < c[0], p.x > c[2], p.y < c[1], p.y > c[3]];
+            (0..4).for_each(|k| fora[k] &= este[k]);
+        }
+        if !fora.contains(&true) {
+            saida.extend((v..v + fim).map(|k| (k, true)));
+            seguidos = fora;
+            continue;
+        }
+        let comum = [0, 1, 2, 3].map(|k| seguidos[k] && fora[k]);
+        if comum.contains(&true) {
+            seguidos = comum;
+        } else {
+            saida.push((v, false));
+            seguidos = fora;
+        }
+    }
+    saida
 }
 
 /// Primeiro e último índice da parte da linha que as pegas do grupo alteram, com folga.
@@ -488,4 +762,36 @@ fn caixa_da_pega(peca: &Peca, pega: &Pega, folga: f64) -> Caixa {
     let alcance = if fechado && peca.tipo == Tipo::Linha { 2 } else { 1 };
     let perto = (-alcance..=alcance).map(|d| pos + d).filter(|p| fechado || (0..m).contains(p)).map(|p| lista[p.rem_euclid(m) as usize]);
     Caixa::de(perto.flat_map(|w| (w..w + if anel[w].curvo() { 3 } else { 1 }).filter(|&q| q < n)).map(|q| anel[q].p())).alargar(folga)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::desenho::{Desenhador, FINO};
+    use crate::simbolos::{Simbolo, SimboloArea};
+
+    #[test]
+    fn um_anel_resumido_fica_igual_dentro_da_caixa() {
+        // Uma estrela irregular, com lados curvos de três em três.
+        let mut anel: Anel = (0..240).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 240.0;
+            let r = 90.0 + 25.0 * (a * 9.0).sin() + 12.0 * (a * 31.0).cos();
+            Vertice::novo(150.0 + r * a.cos(), 150.0 + r * a.sin())
+        }).collect();
+        (0..240).step_by(6).for_each(|k| anel[k].marca = CURVA);
+        let desenhador = Desenhador::novo(500.0);
+        let simbolo = Simbolo::Area(SimboloArea { cor: Some(3), ..Default::default() });
+        for (x, y) in [(40, 60), (120, 30), (200, 150), (140, 140), (60, 200)] {
+            let janela = Janela { x0: x, y0: y, x1: x + 50, y1: y + 40 };
+            let resumo = resumir(&anel, &janela.caixa().alargar(2.0));
+            assert!(resumo.len() < 150, "{}", resumo.len());
+            let curto: Anel = resumo.iter().map(|&(k, curva)| Vertice { marca: if curva { anel[k].marca } else { 0 }, ..anel[k] }).collect();
+            let telas = [&anel, &curto].map(|a| {
+                let mut t = Tela::vazia(janela, FINO);
+                desenhador.objeto(&simbolo, Tipo::Area, std::slice::from_ref(a), 0.0).iter().for_each(|f| t.pintar(f));
+                t.v
+            });
+            assert!(telas[0] == telas[1], "{x} {y}");
+        }
+    }
 }

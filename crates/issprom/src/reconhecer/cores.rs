@@ -1,0 +1,222 @@
+//! Que cor do mapa é cada píxel da imagem.
+
+use std::collections::HashMap;
+
+use mapcomposer_comum::manchas::{Grelha, Mascara};
+use mapcomposer_comum::mapa::{Imagem, Rgb};
+use rayon::prelude::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Cor {
+    Branco,
+    Preto,
+    Castanho,
+    Azul,
+    Verde,
+    RoxoEscuro,
+    Edificio,
+    Cobertura,
+    Rocha,
+    TerrenoAberto,
+    TerrenoIrregular,
+    Interdita,
+    Pavimento,
+    Transito,
+    Agua,
+    AguaPouca,
+    Verde60,
+    Verde30,
+    VerdeEscuro,
+    Roxo,
+}
+
+use Cor::*;
+
+/// Cores medidas em exportações do OCAD com os símbolos da ISSprOM. As primeiras são as dos traços.
+const REFERENCIA: [(Cor, [u8; 3]); 20] = [
+    (Preto, [0, 0, 0]), (Castanho, [207, 116, 24]), (Azul, [0, 174, 239]), (Verde, [32, 180, 87]), (RoxoEscuro, [171, 74, 156]),
+    (Branco, [255, 255, 255]), (Edificio, [147, 149, 152]), (Cobertura, [209, 211, 212]), (Rocha, [178, 180, 182]),
+    (TerrenoAberto, [254, 191, 80]), (TerrenoIrregular, [255, 219, 163]), (Interdita, [171, 166, 55]),
+    (Pavimento, [242, 205, 171]), (Transito, [231, 176, 125]), (Agua, [0, 192, 243]), (AguaPouca, [185, 223, 242]),
+    (Verde60, [142, 205, 147]), (Verde30, [194, 228, 200]), (VerdeEscuro, [0, 121, 78]), (Roxo, [203, 156, 199]),
+];
+const TRACOS: usize = 5;
+
+impl Cor {
+    /// Só aparece em traços e em símbolos pontuais (o verde e o azul também podem encher áreas).
+    pub fn de_traco(self) -> bool {
+        matches!(self, Preto | Castanho | Azul | Verde | RoxoEscuro)
+    }
+}
+
+/// As cores do mapa com o valor que têm nesta imagem.
+#[derive(Debug)]
+pub struct Paleta {
+    pub cores: Vec<(Cor, Rgb)>,
+    /// Cores lisas da imagem sem par, e quantos píxeis têm.
+    pub sem_par: Vec<([u8; 3], usize)>,
+}
+
+fn distancia(a: Rgb, b: Rgb) -> f32 {
+    (0..3).map(|e| (a[e] - b[e]).abs()).fold(0.0, f32::max)
+}
+
+fn euclides(a: Rgb, b: Rgb) -> f32 {
+    (0..3).map(|e| (a[e] - b[e]).powi(2)).sum::<f32>().sqrt()
+}
+
+/// Os píxeis no meio de zonas de uma só cor.
+fn lisos(imagem: &Imagem) -> Mascara {
+    let (l, a) = (imagem.largura, imagem.altura);
+    let v = (0..l * a).into_par_iter().map(|k| {
+        let (x, y) = (k % l, k / l);
+        if x == 0 || y == 0 || x + 1 == l || y + 1 == a {
+            return false;
+        }
+        let c = imagem.rgb[k];
+        [k - l - 1, k - l, k - l + 1, k - 1, k + 1, k + l - 1, k + l, k + l + 1].iter()
+            .all(|&q| (0..3).all(|e| imagem.rgb[q][e].abs_diff(c[e]) <= 2))
+    }).collect();
+    Grelha { largura: l, altura: a, v }
+}
+
+impl Paleta {
+    pub fn aprender(imagem: &Imagem) -> Self {
+        let lisos = lisos(imagem);
+        let contagem = imagem.rgb.par_iter().zip(&lisos.v).filter(|(_, liso)| **liso).fold(HashMap::<[u8; 3], usize>::new, |mut m, (c, _)| {
+            *m.entry(*c).or_default() += 1;
+            m
+        }).reduce(HashMap::new, |mut a, b| {
+            b.into_iter().for_each(|(c, n)| *a.entry(c).or_default() += n);
+            a
+        });
+        let mut ordem: Vec<([u8; 3], usize)> = contagem.into_iter().filter(|c| c.1 >= 12).collect();
+        ordem.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
+        let mut achadas: Vec<([u8; 3], usize)> = Vec::new();
+        for (c, n) in ordem {
+            match achadas.iter_mut().find(|(d, _)| distancia(c.map(f32::from), d.map(f32::from)) <= 6.0) {
+                Some(d) => d.1 += n,
+                None => achadas.push((c, n)),
+            }
+        }
+        achadas.retain(|c| c.1 >= 30);
+        // Cada cor do mapa serve uma só cor da imagem: primeiro os pares mais parecidos.
+        let mut pares: Vec<(f32, usize, usize)> = (0..achadas.len()).flat_map(|i| (0..REFERENCIA.len()).map(move |k| (i, k)))
+            .map(|(i, k)| (euclides(achadas[i].0.map(f32::from), REFERENCIA[k].1.map(f32::from)), i, k)).filter(|p| p.0 <= 36.0).collect();
+        pares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cores: Vec<(Cor, Rgb)> = Vec::new();
+        let mut usadas = vec![false; achadas.len()];
+        for (_, i, k) in pares {
+            if !usadas[i] && cores.iter().all(|c| c.0 != REFERENCIA[k].0) {
+                usadas[i] = true;
+                cores.push((REFERENCIA[k].0, achadas[i].0.map(f32::from)));
+            }
+        }
+        // Os traços podem não ter nenhuma zona lisa: a cor é a mais repetida perto da de referência.
+        for &(cor, r) in &REFERENCIA[..TRACOS] {
+            if cores.iter().any(|c| c.0 == cor) {
+                continue;
+            }
+            let mut grupos: HashMap<[u8; 3], usize> = HashMap::new();
+            for c in imagem.rgb.iter().filter(|c| distancia(c.map(f32::from), r.map(f32::from)) < 40.0) {
+                *grupos.entry(c.map(|v| v / 8)).or_default() += 1;
+            }
+            let mais = grupos.into_iter().filter(|g| g.1 >= 20).max_by_key(|&(c, n)| (n, c));
+            cores.push((cor, mais.map_or(r.map(f32::from), |(c, _)| c.map(|v| v as f32 * 8.0 + 3.5))));
+        }
+        let sem_par = achadas.iter().zip(&usadas).filter(|(_, u)| !**u).map(|(c, _)| *c).collect();
+        Paleta { cores, sem_par }
+    }
+
+    pub fn de(&self, cor: Cor) -> Rgb {
+        self.cores.iter().find(|c| c.0 == cor).map(|c| c.1)
+            .unwrap_or_else(|| REFERENCIA.iter().find(|r| r.0 == cor).unwrap().1.map(f32::from))
+    }
+}
+
+/// A imagem ampliada um número inteiro de vezes, sem cores que não estejam à volta de cada píxel.
+pub fn ampliar(imagem: &Imagem, k: usize) -> Grelha<Rgb> {
+    let (l, a) = (imagem.largura, imagem.altura);
+    let em = |x: i64, y: i64| imagem.rgb[y.clamp(0, a as i64 - 1) as usize * l + x.clamp(0, l as i64 - 1) as usize].map(f32::from);
+    if k == 1 {
+        return Grelha { largura: l, altura: a, v: imagem.rgb.iter().map(|c| c.map(f32::from)).collect() };
+    }
+    // Interpolação cúbica (a = -0,5), igual para todos os píxeis com a mesma posição relativa.
+    let pesos: Vec<(i64, [f32; 4])> = (0..k).map(|s| {
+        let u = (s as f32 + 0.5) / k as f32 - 0.5;
+        let base = u.floor();
+        let t = u - base;
+        let perto = |x: f32| ((1.5 * x - 2.5) * x) * x + 1.0;
+        let longe = |x: f32| (((-0.5 * x + 2.5) * x) - 4.0) * x + 2.0;
+        (base as i64, [longe(1.0 + t), perto(t), perto(1.0 - t), longe(2.0 - t)])
+    }).collect();
+    let v = (0..l * k * a * k).into_par_iter().map(|i| {
+        let (x, y) = (i % (l * k), i / (l * k));
+        let ((bx, px), (by, py)) = (pesos[x % k], pesos[y % k]);
+        let (x, y) = ((x / k) as i64, (y / k) as i64);
+        let mut c = [0.0f32; 3];
+        let (mut menor, mut maior) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for (j, wy) in py.iter().enumerate() {
+            for (m, wx) in px.iter().enumerate() {
+                let p = em(x + bx - 1 + m as i64, y + by - 1 + j as i64);
+                (0..3).for_each(|e| c[e] += p[e] * wx * wy);
+                if (1..3).contains(&j) && (1..3).contains(&m) {
+                    (0..3).for_each(|e| (menor[e], maior[e]) = (menor[e].min(p[e]), maior[e].max(p[e])));
+                }
+            }
+        }
+        [0, 1, 2].map(|e| c[e].clamp(menor[e], maior[e]))
+    }).collect();
+    Grelha { largura: l * k, altura: a * k, v }
+}
+
+/// A cor de cada píxel. As misturas ficam com a tinta do traço, se ela for pelo menos metade, ou com
+/// a cor da área ao lado.
+pub fn classificar(imagem: &Grelha<Rgb>, paleta: &Paleta) -> Grelha<Cor> {
+    const CERTA: f32 = 10.0;
+    let certa = imagem.de(|c| {
+        paleta.cores.iter().map(|&(cor, p)| (distancia(c, p), cor)).filter(|d| d.0 <= CERTA).min_by(|a, b| a.0.total_cmp(&b.0)).map(|d| d.1)
+    });
+    // Para cada mistura, as áreas de um lado e do outro: a mais próxima e a que está para lá dela.
+    let areas = certa.de(|c| c.is_some_and(|c| !c.de_traco() || matches!(c, Verde | Azul)));
+    let (_, origem) = areas.nao().distancias();
+    let tintas: Vec<(Cor, Rgb)> = [Preto, Castanho, Azul, Verde, RoxoEscuro, Branco].iter().map(|&c| (c, paleta.de(c))).collect();
+    let l = imagem.largura;
+    let v = (0..imagem.v.len()).into_par_iter().map(|k| {
+        if let Some(c) = certa.v[k] {
+            return c;
+        }
+        let c = imagem.v[k];
+        let (x, y) = ((k % l) as i32, (k / l) as i32);
+        let o = origem[k] as usize;
+        let Some(perto) = certa.v[o] else { return Preto };
+        // O lado oposto fica do outro lado deste píxel, à mesma distância ou um pouco mais longe.
+        let (dx, dy) = (x - (o % l) as i32, y - (o / l) as i32);
+        let oposto = [1.0, 1.5, 2.0, 3.0].iter().find_map(|&f| {
+            certa.em(x + (dx as f32 * f).round() as i32, y + (dy as f32 * f).round() as i32).flatten().filter(|c| !c.de_traco())
+        });
+        let mut melhor = (f32::MAX, perto);
+        for fundo in std::iter::once(perto).chain(oposto) {
+            let f = paleta.de(fundo);
+            for (tinta, t) in tintas.iter().copied().chain(oposto.map(|o| (o, paleta.de(o)))) {
+                let v = [0, 1, 2].map(|e| t[e] - f[e]);
+                let n: f32 = v.iter().map(|v| v * v).sum();
+                if n < 900.0 {
+                    continue;
+                }
+                let parte = ((0..3).map(|e| (c[e] - f[e]) * v[e]).sum::<f32>() / n).clamp(0.0, 1.0);
+                let resto = distancia(c, [0, 1, 2].map(|e| f[e] + parte * v[e]));
+                if resto < melhor.0 - 1.0 {
+                    melhor = (resto, if parte >= 0.5 { tinta } else { fundo });
+                }
+            }
+        }
+        melhor.1
+    }).collect();
+    Grelha { largura: l, altura: imagem.altura, v }
+}
+
+/// As cores como imagem, para ver o que se reconheceu.
+pub fn pintar(cores: &Grelha<Cor>, paleta: &Paleta) -> Imagem {
+    Imagem { largura: cores.largura, altura: cores.altura, rgb: cores.v.iter().map(|&c| paleta.de(c).map(|v| v.round() as u8)).collect() }
+}

@@ -2,11 +2,16 @@
 //!
 //! Coordenadas em píxeis da imagem recebida, com o centro do primeiro píxel em (0, 0).
 
+pub mod calibrar;
 pub mod conferir;
+pub mod cores;
 pub mod desenho;
 pub mod geometria;
+pub mod manchas;
 pub mod mapa;
 pub mod medida;
+pub mod nitidez;
 pub mod omap;
 pub mod refino;
 pub mod simbolos;
+pub mod vetor;

@@ -98,6 +98,11 @@ impl Simbolo {
         matches!(self, Simbolo::Linha(l) if l.meio.is_some())
     }
 
+    /// Linha contínua, sem nada que dependa do comprimento dela.
+    pub fn linha_simples(&self) -> bool {
+        matches!(self, Simbolo::Linha(l) if l.meio.is_none() && l.tracejado.is_none())
+    }
+
     /// Cor que ocupa mais o símbolo, para o associar a uma cor da imagem.
     pub fn cor_principal(&self) -> Cor {
         match self {
@@ -170,6 +175,11 @@ impl Conjunto {
 pub fn simbolos_do_mapa(raiz: &Element) -> impl Iterator<Item = &Element> {
     let dentro = filho(raiz, "barrier").unwrap_or(raiz);
     filho(raiz, "symbols").or_else(|| filho(dentro, "symbols")).into_iter().flat_map(|e| elementos(e, "symbol"))
+}
+
+/// Um símbolo que não refere outros.
+pub fn simbolo_isolado(s: &Element) -> Simbolo {
+    ler_simbolo(s, &HashMap::new())
 }
 
 fn ler_simbolo(s: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> Simbolo {
