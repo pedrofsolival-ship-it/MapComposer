@@ -89,7 +89,55 @@ impl<T: Copy + Send + Sync> Grelha<T> {
     }
 }
 
+impl Grelha<f32> {
+    /// Média num quadrado com cerca de `raio` píxeis para cada lado.
+    pub fn media(&self, raio: f64) -> Self {
+        let r = raio.round().max(0.0) as usize;
+        let linhas = |g: &Self| {
+            let mut saida = g.clone();
+            saida.v.par_chunks_mut(g.largura).zip(g.v.par_chunks(g.largura)).for_each(|(saida, linha)| {
+                let mut somas = Vec::with_capacity(linha.len() + 1);
+                somas.push(0.0f64);
+                linha.iter().for_each(|&v| somas.push(somas[somas.len() - 1] + v as f64));
+                for (x, s) in saida.iter_mut().enumerate() {
+                    let (a, b) = (x.saturating_sub(r), (x + r + 1).min(linha.len()));
+                    *s = ((somas[b] - somas[a]) / (b - a) as f64) as f32;
+                }
+            });
+            saida
+        };
+        linhas(&linhas(self).transposta()).transposta()
+    }
+
+    /// O valor num ponto qualquer, entre os quatro píxeis à volta.
+    pub fn valor(&self, p: Ponto) -> f32 {
+        let x = p[0].clamp(0.0, self.largura as f64 - 1.001);
+        let y = p[1].clamp(0.0, self.altura as f64 - 1.001);
+        let (i, j) = (x as usize, y as usize);
+        let (u, w) = ((x - i as f64) as f32, (y - j as f64) as f32);
+        let em = |i: usize, j: usize| self.v[j.min(self.altura - 1) * self.largura + i.min(self.largura - 1)];
+        (em(i, j) * (1.0 - u) + em(i + 1, j) * u) * (1.0 - w) + (em(i, j + 1) * (1.0 - u) + em(i + 1, j + 1) * u) * w
+    }
+}
+
 impl Mascara {
+    /// Os troços verticais com pelo menos n píxeis.
+    pub fn abrir_vertical(&self, n: usize) -> Self {
+        let mut colunas = self.transposta();
+        colunas.v.par_chunks_mut(self.altura).for_each(|c| {
+            let mut inicio = 0;
+            for y in 0..=c.len() {
+                if y == c.len() || !c[y] {
+                    if y - inicio < n {
+                        c[inicio..y].fill(false);
+                    }
+                    inicio = y + 1;
+                }
+            }
+        });
+        colunas.transposta()
+    }
+
     pub fn conta(&self) -> usize {
         self.v.par_iter().filter(|&&b| b).count()
     }

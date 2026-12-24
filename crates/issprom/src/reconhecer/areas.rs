@@ -17,6 +17,8 @@ const ORDEM: [(Cor, &str); 17] = [
 /// A cor da área em cada píxel. `escondido`: onde há símbolos que não deixam ver a área.
 pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelha<Cor> {
     let mut mapa = Grelha::nova(cores.largura, cores.altura, Preto);
+    // Do que fica quase todo debaixo de um símbolo só se veem bocadinhos.
+    let junto = escondido.dilatar(2.0);
     let partes: Vec<Mascara> = ORDEM.par_iter().map(|&(cor, _)| {
         let mut m = cores.com(escondido, |c, e| c == cor && !e);
         if cor.de_traco() {
@@ -30,7 +32,14 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
             Rocha => 0.4,
             _ => 0.12,
         };
-        m.so_manchas(false, |m| m.area as f64 >= minimo)
+        let (etiquetas, manchas) = m.manchas(false);
+        let mut a_vista = vec![0usize; manchas.len() + 1];
+        etiquetas.v.iter().zip(&junto.v).filter(|(_, j)| **j).for_each(|(e, _)| a_vista[*e as usize] += 1);
+        let fica: Vec<bool> = std::iter::once(false).chain(manchas.iter().map(|m| {
+            let minimo = if a_vista[m.etiqueta as usize] > 2 { 0.012 * mm * mm } else { minimo };
+            m.area as f64 >= minimo
+        })).collect();
+        etiquetas.de(|e| fica[e as usize])
     }).collect();
     for (m, (cor, _)) in partes.iter().zip(ORDEM) {
         mapa.v.par_iter_mut().zip(&m.v).filter(|(_, m)| **m).for_each(|(c, _)| *c = cor);
@@ -46,7 +55,8 @@ pub fn extrair_areas(mapa: &Grelha<Cor>, mm: f64) -> Vec<(&'static str, Vec<Anel
     let mut acima = Grelha::nova(mapa.largura, mapa.altura, false);
     let mascaras: Vec<Mascara> = ORDEM.iter().map(|&(cor, _)| {
         let propria = mapa.de(|c| c == cor);
-        let inteira = if cor == Branco { propria.clone() } else { propria.ou(&propria.dilatar(0.15 * mm).e(&acima)) };
+        // As que têm contorno acabam no limite certo: ele também se desenharia por cima das outras.
+        let inteira = if matches!(cor, Branco | Edificio | Cobertura | Roxo) { propria.clone() } else { propria.ou(&propria.dilatar(0.15 * mm).e(&acima)) };
         acima = acima.ou(&propria);
         inteira
     }).collect();

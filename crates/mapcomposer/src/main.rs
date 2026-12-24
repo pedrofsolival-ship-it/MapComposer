@@ -145,9 +145,9 @@ fn reconhecer(o: &Opcoes) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
-    completar(&mut ficheiro)?;
+    mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp);
+    let objetos = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
     ficheiro.gravar(o.obrigatoria("saida")?, &objetos, ppp)?;
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     Ok(())

@@ -132,7 +132,7 @@ impl Ficheiro {
         novo.attributes.insert("id".into(), id.to_string());
         novo.attributes.insert("code".into(), codigo.into());
         novo.attributes.insert("name".into(), nome.into());
-        novo.children.retain(|c| c.as_element().is_none_or(|e| e.name != "description"));
+        novo.children.retain(|c| c.as_element().is_none_or(|e| e.name != "description" && e.name != "icon"));
         alteracao(&mut novo);
         self.acrescentados.push(codigo.into());
         self.alterar(|raiz| com_filhos_mut(raiz, "symbols", &mut |lista| {
