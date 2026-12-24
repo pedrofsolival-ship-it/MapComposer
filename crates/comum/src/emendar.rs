@@ -218,9 +218,6 @@ impl Vista<'_> {
         let pesavam = pecas.iter().map(|p| peso(p)).sum::<f64>() + OBJETO * soltos.len() as f64;
 
         let (_, partes) = self.redesenhar(&lisa, simbolos, minimo)?;
-        if !partes.iter().any(|p| p.simbolo.tem_meio()) {
-            return None;
-        }
         self.por(fila[0].0, partes);
         // O que os símbolos não desenham era outra coisa.
         let (havia, mut ficam) = (soltos.len(), 0);
