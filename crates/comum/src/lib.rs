@@ -23,4 +23,5 @@ pub mod omap;
 pub mod refino;
 mod riscos;
 pub mod simbolos;
+pub mod tramas;
 pub mod vetor;

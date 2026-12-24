@@ -37,13 +37,27 @@ pub struct Forma {
 }
 
 impl Forma {
-    fn nova(cor: Tinta, figura: Figura) -> Self {
+    pub(crate) fn nova(cor: Tinta, figura: Figura) -> Self {
         let caixa = match &figura {
             Figura::Quadrilatero(p) => Caixa::de(*p),
             Figura::Disco(c, r) | Figura::Coroa(c, r, _) => Caixa::de([*c]).alargar(*r),
             Figura::Poligono(aneis) => Caixa::de(aneis.iter().flatten().copied()),
         };
         Forma { cor, figura, caixa }
+    }
+
+    /// A mesma forma, k vezes maior e depois deslocada.
+    pub fn ampliada(&self, k: f64, desvio: Ponto) -> Self {
+        let p = |p: &Ponto| soma(vezes(*p, k), desvio);
+        let figura = match &self.figura {
+            Figura::Quadrilatero(q) => Figura::Quadrilatero([p(&q[0]), p(&q[1]), p(&q[2]), p(&q[3])]),
+            Figura::Disco(c, r) => Figura::Disco(p(c), r * k),
+            Figura::Coroa(c, fora, dentro) => Figura::Coroa(p(c), fora * k, dentro * k),
+            Figura::Poligono(aneis) => Figura::Poligono(aneis.iter().map(|a| a.iter().map(p).collect()).collect()),
+        };
+        let [x0, y0, x1, y1] = self.caixa.0;
+        let (a, b) = (p(&[x0, y0]), p(&[x1, y1]));
+        Forma { cor: self.cor, figura, caixa: Caixa([a[0], a[1], b[0], b[1]]) }
     }
 }
 
@@ -316,7 +330,7 @@ impl Desenhador {
         }
     }
 
-    fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
+    pub(crate) fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
         if let Some(cor) = s.cor.filter(|_| s.raio > 0.0) {
             saida.push(Forma::nova(self.tinta(cor), Figura::Disco(centro, s.raio * self.k)));
         }
