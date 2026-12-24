@@ -127,6 +127,13 @@ impl Simbolo {
         matches!(self, Simbolo::Linha(l) if l.meio.is_some())
     }
 
+    /// A mesma linha sem os símbolos ao longo dela, se os tiver e no resto for um traço contínuo.
+    pub fn sem_riscos(&self) -> Option<Simbolo> {
+        let Simbolo::Linha(l) = self else { return None };
+        (l.meio.is_some() && l.tracejado.is_none() && l.bordas.is_empty())
+            .then(|| Simbolo::Linha(SimboloLinha { cor: l.cor, largura: l.largura, ponta: l.ponta, uniao_redonda: l.uniao_redonda, ..Default::default() }))
+    }
+
     /// Linha contínua, sem nada que dependa do comprimento dela.
     pub fn linha_simples(&self) -> bool {
         matches!(self, Simbolo::Linha(l) if l.meio.is_none() && l.tracejado.is_none())
