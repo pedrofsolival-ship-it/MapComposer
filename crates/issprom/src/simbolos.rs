@@ -1,6 +1,7 @@
 //! Símbolos que o conjunto do Mapper não tem ou que têm outras medidas nos mapas de sprint.
 
 use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Resultado};
+use mapcomposer_comum::simbolos::{Simbolo, SimboloLinha};
 use xmltree::Element;
 
 /// Bordo tracejado dos caminhos não pavimentados (505), quando o caminho não é uma linha só.
@@ -37,9 +38,36 @@ pub fn codigo_da_escada(largura_mm: f64) -> String {
     format!("532.{:03}", 5 * (largura_mm * 20.0).round() as u32)
 }
 
+/// O mesmo para uma escada com outra distância entre degraus, arredondada a 0,01 mm.
+pub fn codigo_da_escada_apertada(largura_mm: f64, passo_mm: f64) -> String {
+    format!("{}.{}", codigo_da_escada(largura_mm), (passo_mm * 100.0).round() as u32)
+}
+
+pub fn acrescentar_escada(f: &mut Ficheiro, largura_mm: f64, passo_mm: f64) -> Resultado<()> {
+    let nome = format!("Stairway, {largura_mm:.2} mm wide, steps {passo_mm:.2} mm apart");
+    f.acrescentar_simbolo(&codigo_da_escada(largura_mm), &codigo_da_escada_apertada(largura_mm, passo_mm), &nome, |s| {
+        em_todos(s, "line_symbol", |l| por(l, "segment_length", (passo_mm * 100.0).round() as u32 * 10));
+    })
+}
+
 /// Código da faixa de riscas brancas com esta inclinação (y para baixo), arredondada a 5 graus.
 pub fn codigo_da_passagem(graus: f64) -> String {
     format!("512.8{:02}", ((graus / 5.0).round() as i32).rem_euclid(36))
+}
+
+/// Muda a distância entre os pontos de uma linha, em mm. Devolve se a mudou.
+pub fn espacar(f: &mut Ficheiro, codigo: &str, passo: f64) -> bool {
+    let Some(Simbolo::Linha(SimboloLinha { meio: Some(meio), .. })) = f.conjunto.por_codigo.get(codigo).map(|s| &**s) else { return false };
+    let novo = (passo * 1000.0).round();
+    if (novo - meio.passo).abs() < 0.03 * meio.passo {
+        return false;
+    }
+    f.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
+        if s.attributes.get("code").is_some_and(|c| c == codigo) {
+            em_todos(s, "line_symbol", |l| por(l, "segment_length", novo));
+        }
+    }));
+    true
 }
 
 /// Acrescenta ao ficheiro os símbolos de que o acerto e a conferência precisam e que ele não tenha.

@@ -45,6 +45,8 @@ const MALHAS: [Malha; 5] = [
 const FOLGA: f64 = 0.16;
 /// Pontos seguidos a partir dos quais há uma trama; e quando outra, com a mesma malha, já se conhece.
 const PONTOS: [usize; 2] = [9, 4];
+/// O mesmo para pontos cinzentos: nenhum outro símbolo tem um círculo dessa cor sem contorno.
+const PONTOS_CINZENTOS: usize = 6;
 
 struct Riscas {
     codigo: &'static str,
@@ -231,7 +233,7 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
     let p: Vec<Ponto> = manchas.iter().zip(&serve).filter(|(_, s)| **s).map(|(m, _)| m.centro).collect();
     let (s, c) = m.angulo.to_radians().sin_cos();
     let base = Base { a: [c * passo, s * passo], b: [-s * passo, c * passo] };
-    let mut grupos = agrupar(&p, &base, FOLGA * passo);
+    let mut grupos = reunir(agrupar(&p, &base, FOLGA * passo), &p, &base, passo);
     grupos.sort_by_key(|g| std::cmp::Reverse(g.len()));
     let mut fases: Vec<Ponto> = Vec::new();
     let mut zona = Mascara::nova(o.largura(), o.altura(), false);
@@ -240,13 +242,14 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
         let q: Vec<Ponto> = g.iter().map(|&k| p[k]).collect();
         let origem = base.origem(&q);
         let conhecida = fases.iter().any(|f| norma(base.desvio(menos(origem, *f))) < 1.5 * FOLGA * passo);
-        if q.len() < PONTOS[usize::from(conhecida)] {
+        let minimo = if m.tinta == Edificio { PONTOS_CINZENTOS } else { PONTOS[0] };
+        if q.len() < if conhecida { PONTOS[1] } else { minimo } {
             continue;
         }
         let nos: Vec<[i32; 2]> = q.iter().map(|&p| base.no(menos(p, origem))).collect();
         let vao = |k: usize| nos.iter().map(|n| n[k]).max().unwrap() - nos.iter().map(|n| n[k]).min().unwrap();
-        // Uma fila de pontos não é uma trama.
-        if vao(0).min(vao(1)) < if conhecida { 1 } else { 2 } {
+        // Uma fila de pontos não é uma trama. Duas já são, se forem de uma cor que só existe em áreas.
+        if vao(0).min(vao(1)) < if conhecida || m.tinta == Edificio { 1 } else { 2 } {
             continue;
         }
         if q.len() >= 25 {
@@ -276,7 +279,7 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
         x1: (x1 as i32 + 1).min(o.largura() as i32), y1: (y1 as i32 + 1).min(o.altura() as i32),
     };
     // Quanta tinta tem o círculo de cada nó, e quanta de cada mancha cai dentro dos círculos.
-    let mut nos_vistos: HashMap<[i32; 2], [usize; 2]> = HashMap::new();
+    let mut nos_vistos: HashMap<[i32; 2], [usize; 3]> = HashMap::new();
     let mut dentro: HashMap<u32, usize> = HashMap::new();
     let percorrer = |f: &mut dyn FnMut(i32, i32, [i32; 2], f64, u32)| for y in j.y0..j.y1 {
         for x in j.x0..j.x1 {
@@ -285,11 +288,12 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
             f(x, y, no, norma(menos(d, base.ponto(no))), etiquetas.v[y as usize * etiquetas.largura + x as usize]);
         }
     };
-    percorrer(&mut |_, _, no, longe, e| {
+    percorrer(&mut |x, y, no, longe, e| {
         if longe < 0.8 * raio + 0.3 {
             let n = nos_vistos.entry(no).or_default();
             n[0] += 1;
             n[1] += usize::from(e > 0);
+            n[2] += usize::from(o.cores.em(x, y).is_some_and(Cor::de_traco));
         }
         if e > 0 && longe < raio + 1.6 {
             *dentro.entry(e).or_default() += 1;
@@ -300,8 +304,14 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
     let certos: HashSet<[i32; 2]> = nos.iter().copied().collect();
     let mut com_tinta: HashMap<[i32; 2], usize> = HashMap::new();
     percorrer(&mut |_, _, no, longe, e| if longe < raio + 1.6 && nossa(e) { *com_tinta.entry(no).or_default() += 1 });
-    let presente = |no: [i32; 2]| certos.contains(&no) || nos_vistos.get(&no).is_some_and(|n| n[1] as f64 > 0.6 * n[0] as f64)
-        && com_tinta.get(&no).is_some_and(|&n| n as f64 > 0.4 * std::f64::consts::PI * raio * raio);
+    // Um traço pode tapar mais de metade de um ponto; o resto do círculo tem de ser esse traço.
+    let vizinho = |no: [i32; 2]| (0..25).any(|k| certos.contains(&[no[0] + k % 5 - 2, no[1] + k / 5 - 2]));
+    let presente = |no: [i32; 2]| certos.contains(&no) || nos_vistos.get(&no).is_some_and(|n| {
+        let [todos, tinta, traco] = n.map(|n| n as f64);
+        let pintado = com_tinta.get(&no).map_or(0.0, |&n| n as f64 / (std::f64::consts::PI * raio * raio));
+        tinta > 0.6 * todos && pintado > 0.4
+            || cor != Preto && tinta > 0.2 * todos && tinta + traco > 0.85 * todos && pintado > 0.15 && vizinho(no)
+    });
     // O branco de um ponto pode estar ligado ao de uma árvore.
     let arvores = (cor == Branco).then(|| o.cores.recortar(j).de(|c| c == Verde).dilatar(0.2 * o.mm));
     let cercado = |no: [i32; 2]| (0..9).filter(|k| *k != 4 && certos.contains(&[no[0] + k % 3 - 1, no[1] + k / 3 - 1])).count() >= 3;
@@ -393,6 +403,25 @@ fn agrupar(p: &[Ponto], base: &Base, folga: f64) -> Vec<Vec<usize>> {
     let mut saida: Vec<Vec<usize>> = grupos.into_values().collect();
     saida.sort();
     saida
+}
+
+/// Junta os grupos próximos que assentam na mesma malha: entre eles há pontos cortados por outros traços.
+fn reunir(grupos: Vec<Vec<usize>>, p: &[Ponto], base: &Base, passo: f64) -> Vec<Vec<usize>> {
+    let origem = |g: &[usize]| base.origem(&g.iter().map(|&k| p[k]).collect::<Vec<_>>());
+    let mut saida: Vec<(Vec<usize>, Ponto)> = Vec::new();
+    let (grandes, pequenos): (Vec<_>, Vec<_>) = grupos.into_iter().partition(|g| g.len() > 2);
+    for g in grandes {
+        let o = origem(&g);
+        let perto = |h: &[usize]| h.iter().any(|&i| g.iter().any(|&j| norma(menos(p[i], p[j])) < 4.0 * passo));
+        match saida.iter_mut().find(|(h, q)| norma(base.desvio(menos(o, *q))) < FOLGA * passo && perto(h)) {
+            Some((h, q)) => {
+                h.extend(g);
+                *q = origem(h);
+            }
+            None => saida.push((g, o)),
+        }
+    }
+    saida.into_iter().map(|s| s.0).chain(pequenos).collect()
 }
 
 /// Riscas verticais a distâncias regulares: tipo, zona e as próprias riscas.

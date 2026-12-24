@@ -208,10 +208,15 @@ impl Observada {
         const LADOS: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
         let bracos = CANTOS.map(|[p, q]| Setor::traco(mm, [0.0, 0.0, a * p, a * q], 0.2, 0.0));
         let vaos = LADOS.map(|[p, q]| Setor::traco(mm, [0.32 * p, 0.32 * q, 0.6 * p, 0.6 * q], 0.2, 0.0));
+        let orla: Vec<Setor> = CANTOS.iter().flat_map(|&[p, q]| [0.13, -0.13].map(|d| {
+            Setor::traco(mm, [0.25 * p - d * q, 0.25 * q + d * p, 0.45 * p - d * q, 0.45 * q + d * p], 0.08, 0.0)
+        })).collect();
         let onde = volta.com(&verde.com(&livre, |v, l| v > 0.7 || l == 0.0), |p, v| v && p > 0.12 && p < 0.8);
         let cruzes = procurar(&onde, &livre, margem, 0.6 * mm, 0.75, |s| {
             let p = s.pintados(&verde, &bracos, 0.55, 0.6, 0)?;
-            (s.sujos(&verde, &vaos, 0.3).0 == 0).then_some(p.nota)
+            // Sem a orla é só uma área verde entre outros traços.
+            let (soma, vista) = orla.iter().map(|k| s.media(&branco, k)).fold((0.0, 0.0), |(m, v), k| (m + k.0 * k.1, v + k.1));
+            (s.sujos(&verde, &vaos, 0.3).0 == 0 && soma > 0.35 * vista).then_some(p.nota)
         });
         achados.extend(cruzes.into_iter().map(|(_, x, y)| Achado { codigo: "419", x, y, angulo: 0.0 }));
 

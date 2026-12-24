@@ -168,8 +168,9 @@ fn origens(tirar: &Mascara, lisa: &Mascara, alcance: i32) -> HashMap<usize, usiz
     }).collect()
 }
 
-/// Os objetos reconhecidos na imagem, em píxeis dela.
-pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> Resultado<Reconhecido> {
+/// Os objetos reconhecidos na imagem, em píxeis dela. As medidas de símbolos que forem próprias deste
+/// mapa ficam escritas no ficheiro.
+pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resultado<Reconhecido> {
     let (mut o, k) = Observada::nova(imagem, ppp);
     let tramas = tramas::extrair(&mut o);
     let mut achados = o.procurar_vegetacao();
@@ -178,6 +179,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> Resultado<R
     achados.extend(o.procurar_agua());
     let escondido = o.escondido(&achados);
     let mut superficies = areas::mapa_de_areas(&o.cores, &escondido, o.mm);
+    escadas::pintar(&o.cores, &mut superficies, o.mm);
     let soltas = areas::juntar_tramas(&mut superficies, tramas, o.mm);
 
     let area = |codigo: &str, aneis| Objeto { codigo: codigo.into(), tipo: Tipo::Area, aneis, angulo: 0.0 };
@@ -195,7 +197,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> Resultado<R
     // Os traços ainda não estão no mapa: a cor deles vem da paleta.
     let da_paleta = [("101", Cor::Castanho), ("305", Cor::Azul), ("410", Cor::Verde), ("708", Cor::RoxoEscuro)];
     mapa.aprender_cores_sabendo(&da_paleta.map(|(codigo, cor)| (codigo, o.paleta.de(cor))));
-    linhas::acrescentar(&o, &superficies, &mut mapa);
+    linhas::acrescentar(&o, &superficies, &mut mapa, ficheiro)?;
 
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());

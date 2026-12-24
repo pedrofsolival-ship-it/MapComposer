@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
-use mapcomposer_comum::manchas::Mascara;
+use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca};
-use mapcomposer_comum::omap::{Objeto, Tipo};
+use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado, Tipo};
 use rayon::prelude::*;
 
-use crate::simbolos::codigo_da_escada;
+use super::cores::Cor;
+use crate::simbolos::{acrescentar_escada, codigo_da_escada, codigo_da_escada_apertada};
 
 /// Distância entre degraus no símbolo da norma, e espessura dos traços, em mm.
 const PASSO: f64 = 0.5;
@@ -48,14 +49,24 @@ fn vaos(tinta: &Mascara, mm: f64) -> Vec<Vao> {
     }).collect()
 }
 
+/// As escadas normais e, com os vãos que sobram, as que têm muitos degraus mais juntos.
+fn todas(v: &[Vao], tinta: &Mascara, mm: f64) -> Vec<Vec<usize>> {
+    let mut livres = vec![true; v.len()];
+    let mut saida = sequencias(v, &livres, 0.3..0.64, tinta, mm);
+    saida.iter().flatten().for_each(|&k| livres[k] = false);
+    saida.extend(sequencias(v, &livres, 0.2..0.32, tinta, mm).into_iter().filter(|s| s.len() > 4));
+    saida
+}
+
 /// Junta os vãos alinhados, à distância de um degrau.
-fn sequencias(v: &[Vao], tinta: &Mascara, mm: f64) -> Vec<Vec<usize>> {
+fn sequencias(v: &[Vao], livres: &[bool], passo: std::ops::Range<f64>, tinta: &Mascara, mm: f64) -> Vec<Vec<usize>> {
     let mut pares: Vec<(f64, usize, usize, Ponto)> = Vec::new();
-    for i in 0..v.len() {
-        for j in i + 1..v.len() {
+    let livres: Vec<usize> = (0..v.len()).filter(|&k| livres[k]).collect();
+    for (n, &i) in livres.iter().enumerate() {
+        for &j in &livres[n + 1..] {
             let d = menos(v[j].centro, v[i].centro);
             let n = norma(d);
-            if !(0.3 * mm..0.64 * mm).contains(&n) {
+            if !passo.contains(&(n / mm)) {
                 continue;
             }
             let u = vezes(d, 1.0 / n);
@@ -103,24 +114,69 @@ fn sequencias(v: &[Vao], tinta: &Mascara, mm: f64) -> Vec<Vec<usize>> {
     saida
 }
 
-/// Junta ao mapa as escadas que se virem.
-pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64) {
+/// Dá ao chão da escada inteira a cor dos vãos: entre degraus tão juntos, só por si, ela perdia-se.
+pub fn pintar(cores: &Grelha<Cor>, superficies: &mut Grelha<Cor>, mm: f64) {
+    let tinta = cores.de(|c| c == Cor::Preto);
+    let v = vaos(&tinta, mm);
+    for s in todas(&v, &tinta, mm).into_iter().filter(|s| s.len() > 2) {
+        let mut contas: HashMap<Cor, usize> = HashMap::new();
+        let dentro: Vec<usize> = s.iter().flat_map(|&k| &v[k].pontos).map(|p| p[1] as usize * cores.largura + p[0] as usize).collect();
+        for c in dentro.iter().map(|&k| cores.v[k]).filter(|c| !c.de_traco()) {
+            *contas.entry(c).or_default() += 1;
+        }
+        let Some((cor, _)) = contas.into_iter().max_by_key(|c| c.1).filter(|c| 2 * c.1 > dentro.len()) else { continue };
+        if 2 * dentro.iter().filter(|&&k| superficies.v[k] == cor).count() > dentro.len() {
+            continue;
+        }
+        let (a, b) = (v[s[0]].centro, v[s[s.len() - 1]].centro);
+        let u = unitario(menos(b, a));
+        let passo = norma(menos(b, a)) / (s.len() - 1) as f64;
+        let largo = s.iter().map(|&k| v[k].medidas(u).1).sum::<f64>() / s.len() as f64;
+        let (meio, comprido) = (vezes(soma(a, b), 0.5), norma(menos(b, a)) + passo);
+        let raio = (0.5 * comprido + largo) as i32 + 1;
+        for y in meio[1] as i32 - raio..=meio[1] as i32 + raio {
+            for x in meio[0] as i32 - raio..=meio[0] as i32 + raio {
+                let d = menos([x as f64, y as f64], meio);
+                let (ao_longo, ao_lado) = (escalar(d, u).abs(), (d[0] * u[1] - d[1] * u[0]).abs());
+                if ao_longo <= 0.5 * comprido && ao_lado <= 0.5 * (largo + TRACO * mm) && superficies.em(x, y).is_some() {
+                    superficies.v[y as usize * cores.largura + x as usize] = cor;
+                }
+            }
+        }
+    }
+}
+
+/// Junta ao mapa as escadas que se virem. As que têm outra distância entre degraus ganham um símbolo próprio.
+pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let v = vaos(tinta, mm);
-    let mut lista = sequencias(&v, tinta, mm);
+    let mut lista = todas(&v, tinta, mm);
     lista.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let grupos: Vec<Vec<Peca>> = lista.par_iter().map(|s| {
+    let larguras = |largo: f64| (-1..=1).map(move |d| largo + 0.05 * d as f64).filter(|l| (0.3..1.4).contains(l));
+    // Quanto mede cada escada: largura e, se não for a normal, distância entre degraus.
+    let mut medidas: Vec<(f64, Option<f64>)> = Vec::new();
+    for s in &lista {
+        let n = s.len() as f64;
+        let d = menos(v[s[s.len() - 1]].centro, v[s[0]].centro);
+        let passo = norma(d) / (n - 1.0) / mm;
+        let largo = s.iter().map(|&k| v[k].medidas(unitario(d)).1).sum::<f64>() / n / mm + 0.08;
+        // O símbolo só desenha o número certo de degraus se a distância entre eles for a dele.
+        let normal = (passo * n / PASSO).round() == n;
+        medidas.push((largo, (!normal).then_some(passo)));
+        if !normal && s.len() > 3 {
+            for l in larguras(largo) {
+                acrescentar_escada(ficheiro, l, passo)?;
+            }
+        }
+    }
+    mapa.trocar_conjunto(ficheiro.conjunto.clone());
+    let grupos: Vec<Vec<Peca>> = lista.par_iter().zip(&medidas).map(|(s, &(largo, passo))| {
         let n = s.len() as f64;
         let (a, b) = (v[s[0]].centro, v[s[s.len() - 1]].centro);
         let u = unitario(menos(b, a));
         let comprido = norma(menos(b, a)) * n / (n - 1.0);
-        // O símbolo só desenha o número certo de degraus se a distância entre eles for a normal.
-        if (comprido / mm / PASSO).round() != n {
-            return Vec::new();
-        }
-        let largo = s.iter().map(|&k| v[k].medidas(u).1).sum::<f64>() / n / mm + 0.08;
         let centro = s.iter().fold([0.0; 2], |c, &k| soma(c, vezes(v[k].centro, 1.0 / n)));
-        let moldes: Vec<Molde> = (-1..=1).map(|d| largo + 0.05 * d as f64).filter(|l| (0.3..1.4).contains(l)).map(|largo| {
-            let codigo = codigo_da_escada(largo);
+        let moldes: Vec<Molde> = larguras(largo).map(|largo| {
+            let codigo = passo.map_or(codigo_da_escada(largo), |p| codigo_da_escada_apertada(largo, p));
             Molde {
                 valores: vec![centro[0], centro[1], u[1].atan2(u[0]), comprido],
                 passos: vec![1.0, 1.0, 0.04, 1.0],
@@ -132,9 +188,12 @@ pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64) {
                 }),
             }
         }).collect();
-        // A tinta da escada: dois bordos e um degrau a mais do que os vãos.
-        let tinta = (2.0 * comprido + (n + 1.0) * largo * mm) * TRACO * mm;
-        mapa.afinar(&moldes, 3).into_iter().flatten().filter(|f| f.0 > 0.35 * tinta).map(|f| f.1).collect()
+        // A tinta da escada: um degrau a mais do que os vãos e dois bordos. Numa escada comprida estes podem
+        // já lá estar, se forem o contorno de um edifício.
+        let degraus = (n + 1.0) * largo * mm * TRACO * mm;
+        let exige = if s.len() > 4 { 0.25 * degraus } else { 0.35 * (degraus + 2.0 * comprido * TRACO * mm) };
+        mapa.afinar(&moldes, 3).into_iter().flatten().filter(|f| f.0 > exige).map(|f| f.1).collect()
     }).collect();
     mapa.escolher(&grupos, |_| 4.0);
+    Ok(())
 }

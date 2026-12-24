@@ -172,7 +172,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
     mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
+    let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &mut ficheiro)?;
     let objetos = achado.objetos;
     let saida = o.obrigatoria("saida")?;
     if let Some(saida) = o.opcional("tramas") {

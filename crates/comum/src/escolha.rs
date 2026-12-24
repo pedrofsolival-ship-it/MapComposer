@@ -81,7 +81,7 @@ impl Mapa {
                 let mut vista = self.vista();
                 let mut feitas = Vec::new();
                 for &g in *zona {
-                    if let Some(p) = melhor(&vista, &grupos[g], &exige) {
+                    if let Some(p) = melhor(&vista, None, &grupos[g], &exige) {
                         let p = Arc::new(p);
                         vista.novas.push(p.clone());
                         feitas.push((g, p));
@@ -94,6 +94,17 @@ impl Mapa {
             }
         }
         saida
+    }
+
+    /// Volta a escolher entre as hipóteses de cada grupo, agora que os vizinhos também estão no mapa.
+    pub fn rever(&mut self, grupos: &[Vec<Peca>], lugares: &[Option<usize>]) {
+        let vista = self.vista();
+        let novas: Vec<(usize, Option<Peca>)> = grupos.par_iter().zip(lugares).filter(|(g, _)| g.len() > 1).filter_map(|(g, &lugar)| {
+            Some((lugar?, melhor(&vista, lugar, g, &|_| f64::MIN)))
+        }).collect();
+        for (i, nova) in novas {
+            self.trocar(i, nova);
+        }
     }
 
     /// Onde o desenho tem uma cor que serve.
@@ -115,8 +126,9 @@ impl Mapa {
     }
 }
 
-fn melhor(vista: &Vista, hipoteses: &[Peca], exige: &impl Fn(&Peca) -> f64) -> Option<Peca> {
-    let c = Comparador::novo(vista, None, None);
+/// A melhor hipótese para o lugar `fora`, ou para um objeto novo.
+fn melhor(vista: &Vista, fora: Option<usize>, hipoteses: &[Peca], exige: &impl Fn(&Peca) -> f64) -> Option<Peca> {
+    let c = Comparador::novo(vista, fora, None);
     let mut melhor: Option<(f64, &Peca)> = None;
     for h in hipoteses {
         let custo = c.custo(h).0;

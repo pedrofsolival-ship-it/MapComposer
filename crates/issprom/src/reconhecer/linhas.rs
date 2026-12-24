@@ -3,18 +3,18 @@
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca, Rgb};
-use mapcomposer_comum::omap::{Objeto, Tipo};
+use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado, Tipo};
 use mapcomposer_comum::simbolos::Simbolo;
 use mapcomposer_comum::vetor::{vetorizar, Ajuste};
 use rayon::prelude::*;
 
-use super::blocos::{self, Pontilhado};
+use super::blocos::{self, Bloco, Pontilhado};
 use super::cores::Cor;
 use super::escadas;
 use super::taludes;
 use super::tracos::{continuar, mediana, tracar, Traco};
 use super::Observada;
-use crate::simbolos::{BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
+use crate::simbolos::{espacar, BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
 
 /// Símbolos de linha com pontos ou riscos, e até onde estes chegam, em mm.
 const COM_RISCOS: [(&str, f64); 6] = [("513.1", 0.42), ("513.2", 0.42), ("518", 0.85), ("516", 0.7), ("201", 0.8), ("202.1", 0.7)];
@@ -54,6 +54,19 @@ impl Pintura {
     }
 }
 
+/// Pontos contados ao longo de um muro, em píxeis a partir do início do traço.
+struct PontosDoMuro {
+    pontos: Vec<f64>,
+    /// 1 se estão à direita, −1 à esquerda, 0 dos dois lados.
+    lado: f64,
+    /// Distâncias do símbolo: entre pontos, e do primeiro à ponta.
+    passo: f64,
+    fim: f64,
+    caminho: Vec<f64>,
+    /// Tinta à direita e à esquerda em cada píxel do traço.
+    lados: Vec<[bool; 2]>,
+}
+
 struct Procura<'a> {
     o: &'a Observada,
     mm: f64,
@@ -65,16 +78,17 @@ fn escuro(c: &Rgb) -> bool {
 }
 
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
-pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
+pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0 } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
-    escadas::acrescentar(&preto.mascara, mapa, mm);
+    escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     p.campos_de_blocos(&preto, mapa);
     p.grossos(&preto, mapa);
-    p.finos(&preto, mapa);
-    p.castanhos(superficies, mapa);
+    p.finos(&preto, mapa, ficheiro);
+    p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
+    Ok(())
 }
 
 impl Procura<'_> {
@@ -95,19 +109,162 @@ impl Procura<'_> {
         let mut contrario = t.clone();
         contrario.inverter();
         let esquerda = self.linha(&contrario);
+        // De que lado estão os meios pontos, quando se conseguem contar.
+        let meios = codigos.contains(&"513.2").then(|| self.pontos_do_muro(mapa, t, "513.2")).flatten().map(|m| m.lado);
         codigos.iter().flat_map(|&codigo| {
             let dois = !matches!(codigo, "513.1" | "104.9") && (COM_RISCOS.iter().any(|c| c.0 == codigo) || codigo == "104");
             let curva = matches!(codigo, "101" | "102" | "103") && sem_quinas.len() != direita.len();
-            [Some(&direita), dois.then_some(&esquerda), curva.then_some(&sem_quinas)].into_iter().flatten().map(move |a| (codigo, a.clone()))
-        }).filter_map(|(codigo, anel)| {
-            mapa.peca_de(Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }).ok()
-        }).filter(|p| {
+            [Some((&direita, 1.0)), dois.then_some((&esquerda, -1.0)), curva.then_some((&sem_quinas, 1.0))]
+                .into_iter().flatten().map(move |(a, sentido)| (codigo, a.clone(), sentido))
+        }).filter_map(|(codigo, anel, sentido)| {
+            let peca = mapa.peca_de(Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }).ok()?;
+            Some((peca, sentido))
+        }).filter(|(p, sentido)| {
             // Os pontos e os riscos têm de ficar do lado em que se vê mais tinta.
             let Simbolo::Linha(s) = &*p.simbolo else { return true };
             let Some((_, alcance)) = COM_RISCOS.iter().find(|c| *c.0 == *p.codigo).filter(|_| s.lado() != 0.0) else { return true };
-            let tinta = self.tinta_ao_lado(&achatar(&p.aneis[0]), 0.75 * alcance * self.mm);
+            if let Some(lado) = meios.filter(|_| &*p.codigo == "513.2") {
+                return s.lado() * lado * sentido > 0.0;
+            }
+            let tinta = self.tinta_ao_lado(&achatar(&p.aneis[0]), 0.62 * alcance * self.mm);
             s.lado() * tinta >= 0.0
-        }).collect()
+        }).map(|(p, _)| p).collect()
+    }
+
+    /// Divide um muro com pontos nas partes com e sem eles. A que os tem fica com as pontas onde os pontos do
+    /// símbolo caem nos que se veem: delas depende o lugar de todos, e podem estar escondidas noutro traço.
+    fn separar_pontos(&self, mapa: &Mapa, t: Traco) -> Vec<(Option<&'static str>, Traco)> {
+        ["513.2", "513.1"].into_iter().find_map(|c| self.muro_com_pontos(mapa, &t, c)).unwrap_or_else(|| vec![(None, t)])
+    }
+
+    /// Conta os pontos de um muro: os meios pontos têm tinta de um só lado; os inteiros, dos dois.
+    fn pontos_do_muro(&self, mapa: &Mapa, t: &Traco, codigo: &str) -> Option<PontosDoMuro> {
+        let Simbolo::Linha(s) = &**mapa.conjunto.por_codigo.get(codigo)? else { return None };
+        let meio = s.meio.as_ref()?;
+        let (passo, fim) = (meio.passo / 1000.0 * self.mm, meio.fim / 1000.0 * self.mm);
+        let alcance = COM_RISCOS.iter().find(|c| c.0 == codigo)?.1;
+        if t.fechado || t.comprimento() < 1.2 * passo {
+            return None;
+        }
+        let mut caminho = vec![0.0];
+        t.pontos.windows(2).for_each(|w| caminho.push(caminho[caminho.len() - 1] + norma(menos(w[1], w[0]))));
+        let n = t.pontos.len();
+        // De que lados há tinta, ao longo do traço.
+        let braco = (0.5 * self.mm) as usize + 1;
+        let lados: Vec<[bool; 2]> = (0..n).map(|k| {
+            // Junto a um ponto, o meio do traço foge para o lado dele: conta-se a partir de um pouco mais longe.
+            let b = braco.min(k).min(n - 1 - k).max(1);
+            let (p, q) = (t.pontos[k.saturating_sub(b)], t.pontos[(k + b).min(n - 1)]);
+            let u = unitario(menos(q, p));
+            let lado = vezes([-u[1], u[0]], 0.62 * alcance * self.mm);
+            [1.0, -1.0].map(|s| self.o.claridade.valor(soma(vezes(soma(p, q), 0.5), vezes(lado, s))) < 100.0)
+        }).collect();
+        let centros = |serve: &dyn Fn([bool; 2]) -> bool| -> Vec<f64> {
+            let (mut saida, mut inicio) = (Vec::new(), None);
+            for k in 0..=n {
+                match (inicio, k < n && serve(lados[k])) {
+                    (None, true) => inicio = Some(k),
+                    (Some(a), false) => {
+                        if (0.12..0.62).contains(&((caminho[k - 1] - caminho[a]) / self.mm)) && a > 0 && k < n {
+                            saida.push((caminho[a] + caminho[k - 1]) / 2.0);
+                        }
+                        inicio = None;
+                    }
+                    _ => {}
+                }
+            }
+            saida
+        };
+        // A maior série de pontos à distância certa.
+        let serie = |c: Vec<f64>| -> Vec<f64> {
+            (0..c.len()).map(|i| {
+                let mut esta = vec![c[i]];
+                for &x in &c[i + 1..] {
+                    if (0.8..1.25).contains(&((x - esta[esta.len() - 1]) / passo)) {
+                        esta.push(x);
+                    }
+                }
+                esta
+            }).max_by_key(Vec::len).unwrap_or_default()
+        };
+        let series = if codigo == "513.1" {
+            vec![(0.0, serie(centros(&|l| l[0] && l[1])))]
+        } else {
+            vec![(1.0, serie(centros(&|l| l[0] && !l[1]))), (-1.0, serie(centros(&|l| l[1] && !l[0])))]
+        };
+        let (lado, pontos) = series.into_iter().max_by_key(|s| s.1.len())?;
+        // Um só ponto basta num muro em que não caibam dois.
+        if pontos.len() < 2 && (pontos.is_empty() || caminho[n - 1] > 2.2 * passo) {
+            return None;
+        }
+        Some(PontosDoMuro { pontos, lado, passo, fim, caminho, lados })
+    }
+
+    fn muro_com_pontos(&self, mapa: &Mapa, t: &Traco, codigo: &'static str) -> Option<Vec<(Option<&'static str>, Traco)>> {
+        let PontosDoMuro { pontos, passo, fim, caminho, lados, .. } = self.pontos_do_muro(mapa, t, codigo)?;
+        let (n, total) = (t.pontos.len(), caminho[caminho.len() - 1]);
+        let distancia = if pontos.len() > 1 { (pontos[pontos.len() - 1] - pontos[0]) / (pontos.len() - 1) as f64 } else { passo };
+        let fim = fim * distancia / passo;
+        let tapado = |s: f64| s <= 0.0 || s >= total || caminho.iter().position(|&c| c >= s).is_some_and(|k| lados[k][0] && lados[k][1]);
+        let perto = 0.4 * self.mm;
+        let (mut a, mut b) = (pontos[0] - fim, pontos[pontos.len() - 1] + fim);
+        while a > perto && tapado(a + fim - distancia) {
+            a -= distancia;
+        }
+        while total - b > perto && tapado(b - fim + distancia) {
+            b += distancia;
+        }
+        // Só se prolonga por baixo de outra tinta; se não puder ser, começa-se no ponto seguinte.
+        let prolongar = |falta: f64, fim: bool| -> Option<Vec<Ponto>> {
+            let u = t.direcao(fim, (0.5 * self.mm) as usize + 1);
+            let p = if fim { t.pontos[n - 1] } else { t.pontos[0] };
+            let mais: Vec<Ponto> = (1..=falta.max(0.0).round() as usize).map(|d| soma(p, vezes(u, d as f64))).collect();
+            (mais.len() as f64 <= 1.3 * self.mm && mais.iter().all(|&q| self.o.claridade.valor(q) <= 120.0)).then_some(mais)
+        };
+        let antes = prolongar(-a, false).unwrap_or_else(|| {
+            a += distancia;
+            Vec::new()
+        });
+        let depois = prolongar(b - total, true).unwrap_or_else(|| {
+            b -= distancia;
+            Vec::new()
+        });
+        if b - a < 0.8 * distancia {
+            return None;
+        }
+        let corte = |s: f64| caminho.iter().position(|&c| c >= s).unwrap_or(n);
+        // Em cada ponto, o meio do traço foge da linha do muro: passa-se a direito.
+        let mut t = t.clone();
+        for &c in &pontos {
+            let (i, j) = (corte(c - 0.45 * self.mm), corte(c + 0.45 * self.mm));
+            if i > 0 && j < n {
+                let (p, q) = (t.pontos[i], t.pontos[j]);
+                for k in i + 1..j {
+                    let f = (caminho[k] - caminho[i]) / (caminho[j] - caminho[i]);
+                    t.pontos[k] = soma(vezes(p, 1.0 - f), vezes(q, f));
+                }
+            }
+        }
+        let (ka, kb) = (if a > 0.0 { corte(a) } else { 0 }, if b < total { corte(b) + 1 } else { n });
+        let mut novo = t.parte(ka, kb);
+        for (mais, fim) in [(antes, false), (depois, true)] {
+            for q in mais {
+                let onde = if fim { novo.pontos.len() } else { 0 };
+                novo.pontos.insert(onde, q);
+                novo.larguras.insert(onde, t.largura());
+            }
+        }
+        if pontos.len() < 2 && (a > perto || total - b > perto) {
+            return None;
+        }
+        let mut partes = vec![(Some(codigo), novo)];
+        if a > perto {
+            partes.push((None, t.parte(0, ka + 1)));
+        }
+        if total - b > perto {
+            partes.push((None, t.parte(kb - 1, n)));
+        }
+        Some(partes)
     }
 
     /// Positivo se à direita da linha, à distância dada, houver claramente mais preto do que à esquerda;
@@ -133,9 +290,35 @@ impl Procura<'_> {
     /// Escolhe os símbolos dos traços, dos mais compridos para os mais curtos. Devolve os que ficaram sem nenhum.
     fn escolher(&self, mapa: &mut Mapa, mut lista: Vec<(Vec<&'static str>, Traco)>) -> Vec<Traco> {
         lista.sort_by(|a, b| b.1.comprimento().total_cmp(&a.1.comprimento()));
-        let grupos: Vec<Vec<Peca>> = lista.par_iter().map(|(codigos, t)| self.hipoteses(mapa, t, codigos)).collect();
-        let feitos = mapa.escolher(&grupos, |p| (0.12 * p.caixa.tamanho().sqrt()).clamp(3.0, 12.0));
-        lista.into_iter().zip(feitos).filter(|(_, f)| f.is_none()).map(|((_, t), _)| t).collect()
+        // Num traço fino, o afastamento que o ajuste aceita já o tira do sítio: o que falhar tenta-se outra
+        // vez, mais junto aos pontos.
+        for tolerancia in [self.ajuste.tolerancia, 0.4 * self.ajuste.tolerancia] {
+            let procura = Procura { ajuste: Ajuste { tolerancia, ..self.ajuste }, ..*self };
+            let grupos: Vec<Vec<Peca>> = lista.par_iter().map(|(codigos, t)| procura.hipoteses(mapa, t, codigos)).collect();
+            let feitos = mapa.escolher(&grupos, |p| (0.12 * p.caixa.tamanho().sqrt()).clamp(3.0, 12.0));
+            lista = lista.into_iter().zip(feitos).filter(|(_, f)| f.is_none()).map(|(l, _)| l).collect();
+        }
+        lista.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// Se um traço preto passa pelo meio da mancha: é um ponto de um muro, não um bloco encostado a um traço.
+    fn atravessado(&self, centro: Ponto) -> bool {
+        const PASSOS: usize = 72;
+        [0.45, 0.5, 0.55, 0.6].iter().all(|raio| {
+            let preto: Vec<bool> = (0..PASSOS).map(|k| {
+                let (s, c) = (k as f64 / PASSOS as f64 * std::f64::consts::TAU).sin_cos();
+                self.o.claridade.valor(soma(centro, vezes([c, s], raio * self.mm))) < 100.0
+            }).collect();
+            let arcos: Vec<(usize, usize)> = (0..PASSOS).filter(|&k| preto[k] && !preto[(k + PASSOS - 1) % PASSOS]).map(|k| {
+                (k, (0..PASSOS).take_while(|d| preto[(k + d) % PASSOS]).count())
+            }).collect();
+            if arcos.len() != 2 || arcos.iter().any(|a| a.1 > PASSOS / 9) {
+                return false;
+            }
+            let meio = |a: (usize, usize)| a.0 as f64 + (a.1 - 1) as f64 / 2.0;
+            let d = (meio(arcos[1]) - meio(arcos[0])).rem_euclid(PASSOS as f64) / PASSOS as f64;
+            (0.335..0.665).contains(&d)
+        })
     }
 
     fn campos_de_blocos(&self, preto: &Pintura, mapa: &mut Mapa) {
@@ -146,7 +329,9 @@ impl Procura<'_> {
                 livre = livre.abrir(0.1 * self.mm).dilatar(0.08 * self.mm).e(&livre);
             }
             let achados = blocos::campos_de_blocos(&livre, &preto.cobertura, self.mm);
-            let grupos: Vec<Vec<Peca>> = achados.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
+            let grupos: Vec<Vec<Peca>> = achados.into_iter().filter_map(|o| mapa.peca_de(o).ok()).filter(|p| {
+                !self.atravessado(p.caixa.centro())
+            }).map(|p| vec![p]).collect();
             mapa.escolher(&grupos, |p| 0.35 * p.caixa.tamanho());
         }
     }
@@ -192,12 +377,12 @@ impl Procura<'_> {
         e
     }
 
-    fn finos(&self, preto: &Pintura, mapa: &mut Mapa) {
+    fn finos(&self, preto: &Pintura, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         let mm = self.mm;
         for volta in 0..3 {
             let mut explicado = self.explicado(mapa);
             if volta == 1 {
-                self.cheios(preto, &explicado, mapa);
+                self.cheios(preto, &explicado, mapa, ficheiro);
                 explicado = self.explicado(mapa);
             }
             let resto = preto.mascara.menos(&explicado).so_manchas(true, |m| m.area as f64 >= 0.015 * mm * mm);
@@ -206,11 +391,14 @@ impl Procura<'_> {
             let mut lista: Vec<(Vec<&'static str>, Traco)> = Vec::new();
             if volta == 0 {
                 let (series, resto) = self.tracejados(tracos);
-                lista.extend(series.into_iter().map(|t| {
-                    (if t.largura() < 0.175 { vec![BORDO_DE_CAMINHO, "506"] } else { vec!["506", BORDO_DE_CAMINHO] }, t)
-                }));
-                self.escolher(mapa, std::mem::take(&mut lista));
                 tracos = resto;
+                for (t, membros) in series {
+                    let codigos = if t.largura() < 0.175 { vec![BORDO_DE_CAMINHO, "506"] } else { vec!["506", BORDO_DE_CAMINHO] };
+                    // Se não for um caminho tracejado, os traços voltam a ser cada um por si.
+                    if !self.escolher(mapa, vec![(codigos, t)]).is_empty() {
+                        tracos.extend(membros);
+                    }
+                }
             }
             let minimo = [2.0, 0.8, 0.25][volta] * mm;
             for t in tracos {
@@ -218,11 +406,27 @@ impl Procura<'_> {
                     if parte.comprimento() < minimo {
                         continue;
                     }
-                    lista.push((match classe {
+                    let mut codigos = match classe {
                         0 => vec!["501.1", MURO_LISO],
-                        1 => vec![MURO_LISO, "513.1", "513.2", "518", "516", "501.1", "202.1", "506"],
-                        _ => vec!["515", MURO_LISO, "513.1", "513.2", "202.1", "201"],
-                    }, parte));
+                        1 => vec![MURO_LISO, "513.1", "513.2", "518", "516", "501.1", "202.3", "202.1"],
+                        _ => vec!["515", MURO_LISO, "513.1", "513.2", "202.3", "202.1", "201"],
+                    };
+                    // Mais comprido do que os traços de um caminho tracejado, é um muro.
+                    if classe == 1 && parte.comprimento() < 1.7 * mm {
+                        codigos.push("506");
+                    }
+                    if classe != 1 {
+                        lista.push((codigos, parte));
+                        continue;
+                    }
+                    for (pontos, parte) in self.separar_pontos(mapa, parte) {
+                        let mut codigos = codigos.clone();
+                        if let Some(c) = pontos {
+                            codigos.retain(|&d| d != c);
+                            codigos.insert(0, c);
+                        }
+                        lista.push((codigos, parte));
+                    }
                 }
             }
             self.escolher(mapa, lista);
@@ -230,18 +434,26 @@ impl Procura<'_> {
     }
 
     /// Pilares, triângulos, pedras e linhas de pontos.
-    fn cheios(&self, preto: &Pintura, explicado: &Mascara, mapa: &mut Mapa) {
+    fn cheios(&self, preto: &Pintura, explicado: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         let mm = self.mm;
         let livre = preto.mascara.menos(explicado);
         let soltos = blocos::blocos(&livre, &preto.cobertura, mm, 2.0);
-        let linhas = blocos::pontilhados(&soltos, &Pontilhado { codigo: "512.2", passo: [0.34, 0.62], lado: [0.12, 0.36] }, &preto.cobertura, mm);
-        let grupos: Vec<Vec<Peca>> = linhas.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
-        mapa.escolher(&grupos, |_| 6.0);
+        self.pontilhados(&soltos, &Pontilhado { codigo: "512.2", passo: [0.34, 0.62], lado: [0.12, 0.36] }, preto, 6.0, mapa, ficheiro);
         // Os que tocam em traços finos separam-se deles pela espessura.
         let presos = blocos::blocos(&livre.abrir(0.12 * mm), &preto.cobertura, mm, 2.0);
         blocos::acrescentar(&presos, mapa, mm);
         let explicado = self.explicado(mapa);
         blocos::acrescentar(&blocos::blocos(&preto.mascara.menos(&explicado), &preto.cobertura, mm, 1.4), mapa, mm);
+    }
+
+    /// Linhas de pontos, com a distância entre eles que o mapa tiver.
+    fn pontilhados(&self, soltos: &[Bloco], tipo: &Pontilhado, tinta: &Pintura, exige: f64, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
+        let (linhas, passo) = blocos::pontilhados(soltos, tipo, &tinta.cobertura, &self.o.apagado.dilatar(0.3 * self.mm), self.mm);
+        if passo.is_some_and(|passo| espacar(ficheiro, tipo.codigo, passo)) {
+            mapa.trocar_conjunto(ficheiro.conjunto.clone());
+        }
+        let grupos: Vec<Vec<Peca>> = linhas.into_iter().map(|l| l.into_iter().filter_map(|o| mapa.peca_de(o).ok()).collect()).collect();
+        mapa.escolher(&grupos, |_| exige);
     }
 
     /// Leva as pontas até ao traço já desenhado que está logo a seguir.
@@ -269,8 +481,9 @@ impl Procura<'_> {
         }
     }
 
-    /// Junta os traços curtos, alinhados e seguidos: (linhas inteiras, os que não são de nenhuma).
-    fn tracejados(&self, tracos: Vec<Traco>) -> (Vec<Traco>, Vec<Traco>) {
+    /// Junta os traços curtos, alinhados e seguidos: (linhas inteiras e os traços de cada uma, os
+    /// que não são de nenhuma).
+    fn tracejados(&self, tracos: Vec<Traco>) -> (Vec<(Traco, Vec<Traco>)>, Vec<Traco>) {
         let mm = self.mm;
         let curto = |t: &Traco| {
             let n = t.comprimento();
@@ -328,7 +541,7 @@ impl Procura<'_> {
             if membros.len() >= 3 && maior < 2.0 * mediana(&tamanhos) || membros.len() == 2 && maior < 1.25 * menor && menor > 1.1 * mm {
                 let largura = mediana(&membros.iter().map(|&j| tracos[j].largura()).collect::<Vec<_>>());
                 cadeia.larguras.fill(largura);
-                series.push(cadeia);
+                series.push((cadeia, membros.iter().map(|&j| tracos[j].clone()).collect()));
             } else {
                 membros[1..].iter().for_each(|&j| usados[j] = false);
                 usados[i] = false;
@@ -378,14 +591,12 @@ impl Procura<'_> {
         resto
     }
 
-    fn castanhos(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
+    fn castanhos(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         let mm = self.mm;
         let castanho = Pintura::de(self.o, superficies, Cor::Castanho);
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::Azul, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
         let soltos = blocos::blocos(&castanho.mascara, &castanho.cobertura, mm, 0.7);
-        let sulcos = blocos::pontilhados(&soltos, &Pontilhado { codigo: "108", passo: [0.42, 0.72], lado: [0.10, 0.56] }, &castanho.cobertura, mm);
-        let grupos: Vec<Vec<Peca>> = sulcos.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
-        mapa.escolher(&grupos, |_| 4.0);
+        self.pontilhados(&soltos, &Pontilhado { codigo: "108", passo: [0.42, 0.72], lado: [0.10, 0.56] }, &castanho, 4.0, mapa, ficheiro);
         let feito = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.12 * mm);
         let mascara = castanho.mascara.menos(&feito).so_manchas(true, |m| m.area as f64 >= 0.02 * mm * mm);
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
