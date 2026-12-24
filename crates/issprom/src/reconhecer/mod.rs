@@ -73,6 +73,8 @@ impl Observada {
     /// Tira da imagem o que a máscara indica e os meios-tons à volta. Fica a cor de área mais próxima ou,
     /// se dos dois lados houver o mesmo traço, a dele (o preto imprime-se por cima de tudo).
     fn apagar(&mut self, riscas: &Mascara) {
+        const ESCURO: f32 = 0.8;
+        let claras = riscas.v.iter().zip(&self.cores.v).find(|(r, _)| **r).is_some_and(|(_, c)| *c == Cor::Branco);
         let tirar = riscas.dilatar(2.3).com(&self.claridade, |m, c| m && c > 90.0).ou(riscas);
         let lisa = self.rgb.com(&self.cores, |c, cor| {
             let p = self.paleta.de(cor);
@@ -93,7 +95,12 @@ impl Observada {
             });
             match ponte {
                 Some(t) => (k, self.paleta.de(t), t),
-                None => { let o = origem.get(&k).copied().unwrap_or(k); (k, self.rgb.v[o], self.cores.v[o]) }
+                None => {
+                    let o = origem.get(&k).copied().unwrap_or(k);
+                    // Entre um ponto branco e um traço preto, a orla do traço continua escura.
+                    let luz = if claras { (self.claridade.v[k] / self.claridade.v[o]).min(1.0) } else { 1.0 };
+                    if luz > ESCURO { (k, self.rgb.v[o], self.cores.v[o]) } else { (k, self.rgb.v[o].map(|c| c * luz), self.cores.v[k]) }
+                }
             }
         }).collect();
         for (k, rgb, cor) in novas {

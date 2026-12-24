@@ -137,7 +137,9 @@ impl Procura<'_> {
     /// Divide um muro com pontos nas partes com e sem eles. A que os tem fica com as pontas onde os pontos do
     /// símbolo caem nos que se veem: delas depende o lugar de todos, e podem estar escondidas noutro traço.
     fn separar_pontos(&self, mapa: &Mapa, t: Traco) -> Vec<(Option<&'static str>, Traco)> {
-        ["513.2", "513.1"].into_iter().find_map(|c| self.muro_com_pontos(mapa, &t, c)).unwrap_or_else(|| vec![(None, t)])
+        let Some(partes) = ["513.2", "513.1"].into_iter().find_map(|c| self.muro_com_pontos(mapa, &t, c)) else { return vec![(None, t)] };
+        // O resto pode ser outro muro, com os pontos para o outro lado.
+        partes.into_iter().flat_map(|(codigo, p)| if codigo.is_none() && p.pontos.len() < t.pontos.len() { self.separar_pontos(mapa, p) } else { vec![(codigo, p)] }).collect()
     }
 
     /// Conta os pontos de um muro: os meios pontos têm tinta de um só lado; os inteiros, dos dois.
@@ -154,13 +156,45 @@ impl Procura<'_> {
         let n = t.pontos.len();
         // De que lados há tinta, ao longo do traço.
         let braco = (0.5 * self.mm) as usize + 1;
+        let corda = |i: usize, j: usize| {
+            let (p, q) = (t.pontos[i], t.pontos[j]);
+            let u = unitario(menos(q, p));
+            let fuga = t.pontos[i..=j].iter().map(|&r| { let d = menos(r, p); (u[0] * d[1] - u[1] * d[0]).abs() }).fold(0.0, f64::max);
+            (u, fuga)
+        };
+        // Entre a beira do traço e a dos pontos.
+        let longe = (t.largura() / 2.0 + 0.11).clamp(0.5 * alcance, 0.7 * alcance) * self.mm;
         let lados: Vec<[bool; 2]> = (0..n).map(|k| {
             // Junto a um ponto, o meio do traço foge para o lado dele: conta-se a partir de um pouco mais longe.
             let b = braco.min(k).min(n - 1 - k).max(1);
-            let (p, q) = (t.pontos[k.saturating_sub(b)], t.pontos[(k + b).min(n - 1)]);
-            let u = unitario(menos(q, p));
-            let lado = vezes([-u[1], u[0]], 0.62 * alcance * self.mm);
-            [1.0, -1.0].map(|s| self.o.claridade.valor(soma(vezes(soma(p, q), 0.5), vezes(lado, s))) < 100.0)
+            let (i, j) = (k.saturating_sub(b), (k + b).min(n - 1));
+            let (mut u, fuga) = corda(i, j);
+            let mut meio = vezes(soma(t.pontos[i], t.pontos[j]), 0.5);
+            // Perto de uma quina segue-se só o lado em que se está. Antes e depois de um ponto, o traço tem a
+            // mesma direção; antes e depois de uma quina, não.
+            let (antes, depois) = (i.saturating_sub(braco), (j + braco).min(n - 1));
+            let quina = fuga > 0.06 * self.mm && i - antes > 2 && depois - j > 2 && escalar(corda(antes, i).0, corda(j, depois).0) < 0.9;
+            if quina {
+                // A reta que passa pelo traço já para lá do ponto, se este lá estiver, prolongada até aqui.
+                let (perto, longe) = (braco, braco * 5 / 3);
+                let retas = [k.checked_sub(longe).map(|a| (a, k - perto)), (k + longe < n).then_some((k + perto, k + longe))];
+                let melhor = retas.into_iter().flatten().filter_map(|(a, b)| {
+                    let (v, fuga) = corda(a, b);
+                    let d = menos(t.pontos[k], t.pontos[a]);
+                    let salto = (v[0] * d[1] - v[1] * d[0]).abs();
+                    (fuga < 0.06 * self.mm && salto < 0.16 * self.mm).then(|| (v, soma(t.pontos[a], vezes(v, escalar(d, v))), fuga + salto))
+                }).min_by(|a, b| a.2.total_cmp(&b.2));
+                (u, meio) = match melhor {
+                    Some((v, p, _)) => (v, p),
+                    // Sem reta, o lado mais direito dos dois.
+                    None => {
+                        let (a, b) = (corda(i, k), corda(k, j));
+                        (if a.1 <= b.1 { a.0 } else { b.0 }, t.pontos[k])
+                    }
+                };
+            }
+            let lado = vezes([-u[1], u[0]], longe);
+            [1.0, -1.0].map(|s| self.o.claridade.valor(soma(meio, vezes(lado, s))) < 100.0)
         }).collect();
         let centros = |serve: &dyn Fn([bool; 2]) -> bool| -> Vec<f64> {
             let (mut saida, mut inicio) = (Vec::new(), None);
@@ -178,12 +212,13 @@ impl Procura<'_> {
             }
             saida
         };
-        // A maior série de pontos à distância certa.
+        // A maior série de pontos à distância certa: numa linha curta, o símbolo encolhe ou estica mais.
+        let certa = if caminho[n - 1] < 2.2 * passo { 0.72..1.28 } else { 0.8..1.25 };
         let serie = |c: Vec<f64>| -> Vec<f64> {
             (0..c.len()).map(|i| {
                 let mut esta = vec![c[i]];
                 for &x in &c[i + 1..] {
-                    if (0.8..1.25).contains(&((x - esta[esta.len() - 1]) / passo)) {
+                    if certa.contains(&((x - esta[esta.len() - 1]) / passo)) {
                         esta.push(x);
                     }
                 }
@@ -337,6 +372,12 @@ impl Procura<'_> {
             }).map(|p| vec![p]).collect();
             mapa.escolher(&grupos, |p| 0.35 * p.caixa.tamanho());
         }
+        let livre = preto.mascara.menos(&self.explicado(mapa));
+        let ja: Vec<Objeto> = mapa.pecas.iter().flatten().filter(|p| p.tipo == Tipo::Ponto).map(|p| {
+            Objeto { codigo: p.codigo.to_string(), tipo: p.tipo, aneis: p.aneis.clone(), angulo: p.angulo }
+        }).collect();
+        let grupos: Vec<Vec<Peca>> = blocos::filas_de_triangulos(&livre, &preto.cobertura, &ja, self.mm).into_iter().filter_map(|o| mapa.peca_de(o).ok()).map(|p| vec![p]).collect();
+        mapa.escolher(&grupos, |p| 0.2 * p.caixa.tamanho());
     }
 
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
