@@ -17,6 +17,8 @@ pub struct Ajuste {
     /// Se as quinas abertas que uma curva apertada também explica são curvas, como na vegetação e nas curvas de
     /// nível. Os edifícios e os muros têm quinas dessas.
     pub natural: bool,
+    /// Se os pontos são o eixo de um traço, e não um contorno.
+    pub eixo: bool,
 }
 
 /// Reta ajustada: um ponto, a direção e o maior afastamento.
@@ -64,9 +66,12 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
             continue;
         }
         let x = cruzamento((ca, ua), (cb, ub)).unwrap_or(p[i]);
-        // Numa quina, as duas retas ajustam-se bem e cruzam-se em cima da linha.
-        let nota = angulo - 12.0 * ea.max(eb) - 8.0 * norma(menos(x, p[i]));
-        if nota > 0.6 * a.angulo && norma(menos(x, p[i])) < 0.34 * a.braco {
+        // Numa quina, as duas retas ajustam-se bem e cruzam-se em cima da linha. O eixo de um traço recua nos bicos
+        // agudos, tanto mais quanto mais fechados forem.
+        let recuo = if a.eixo && angulo > 90.0 { (std::f64::consts::FRAC_1_SQRT_2 / ((180.0 - angulo) / 2.0).to_radians().sin()).min(2.4) } else { 1.0 };
+        let longe = norma(menos(x, p[i])) / recuo;
+        let nota = angulo - 12.0 * ea.max(eb) - 8.0 * longe;
+        if nota > 0.6 * a.angulo && longe < 0.34 * a.braco {
             achadas.push((nota, i, x));
         }
     }
@@ -335,7 +340,7 @@ mod testes {
     use super::*;
     use crate::manchas::Mascara;
 
-    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0, natural: false };
+    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0, natural: false, eixo: false };
     const NATURAL: Ajuste = Ajuste { natural: true, ..AJUSTE };
 
     fn maior_desvio(anel: &Anel, certo: impl Fn(Ponto) -> f64) -> f64 {
@@ -358,6 +363,16 @@ mod testes {
             let d = [v.x - 60.0, v.y - 60.0];
             assert!(((d[0] * c + d[1] * s).abs() - 40.0).abs() < 0.8 && ((d[1] * c - d[0] * s).abs() - 22.0).abs() < 0.8);
         }
+    }
+
+    /// O eixo de um traço de 2,7 píxeis num bico de 35 graus: fica a 4 píxeis da ponta.
+    #[test]
+    fn um_bico_agudo_no_eixo_de_um_traco_vai_ate_a_ponta() {
+        let (s, c) = 17.5f64.to_radians().sin_cos();
+        let lado = |sinal: f64| (4..40).map(move |k| [sinal * k as f64 * s, k as f64 * c]);
+        let p: Vec<Ponto> = lado(-1.0).rev().chain([[0.0, 3.8]]).chain(lado(1.0)).collect();
+        let linha = vetorizar(&p, false, &Ajuste { eixo: true, ..AJUSTE });
+        assert!(linha.len() == 3 && norma(linha[1].p()) < 1.0, "{linha:?}");
     }
 
     #[test]

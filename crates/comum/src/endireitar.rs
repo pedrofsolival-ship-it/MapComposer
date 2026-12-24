@@ -213,6 +213,9 @@ fn sem_bico(c: &Comparador, peca: &Peca, k: usize, nos: &[No], j: usize, volta: 
                 if let (Some(q), Some(curva)) = (sai, novos[j].curva.as_mut()) {
                     curva[0] = soma(p, vezes(t, escala * norma(menos(q, nos[j].p)).max(1.0)));
                 }
+                if com_no(&novos[antes], &novos[j], mm) || com_no(&novos[j], &novos[depois], mm) {
+                    continue;
+                }
                 let mut aneis = peca.aneis.clone();
                 aneis[k] = fechar(&novos);
                 let nova = peca.com_aneis(&mapa.desenhador, aneis);
@@ -406,6 +409,9 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
         // O ponto de traço que sai pode passar para um dos vértices que ficam.
         let marcas: &[[u8; 3]] = if contagem { &[[0; 3], [TRACO, 0, 0], [0, TRACO, 0], [0, 0, TRACO]] } else { &[[0; 3]] };
         let melhor = formas.into_iter().flat_map(|f| marcas.iter().map(move |m| (f, m))).filter_map(|((curva, quina), marca)| {
+            if curva.is_some_and(|[c, d]| embaracada([p, c, d, q], mm)) {
+                return None;
+            }
             if a == 0 && marca[0] != 0 || b + 1 == nos.len() && marca[2] != 0 || quina.is_none() && marca[1] != 0 {
                 return None; // nas pontas já começa uma contagem
             }

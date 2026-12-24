@@ -109,7 +109,8 @@ pub fn embaracada([a, b, c, d]: [Ponto; 4], mm: f64) -> bool {
     total < 0.9 * mm && (total > 1.5 * comprida + 0.5 || escalar(sai, u) < -0.5 || escalar(chega, u) < -0.5)
 }
 
-/// Quantas curvas embaraçadas tem um anel e, se for uma linha, quantas vezes volta para trás num lado curto.
+/// Quantas curvas embaraçadas tem um anel e, se for uma linha, quantas vezes volta para trás num lado curto. Um lado
+/// de um ou dois píxeis não conta: não se vê, e é assim que um ponto de traço fica mesmo na ponta da linha.
 pub fn embaracos(anel: &[Vertice], linha: bool, mm: f64) -> usize {
     let lista = lados(anel, !linha);
     let fim = |v: usize| (v + if anel[v].curvo() { 3 } else { 1 }) % anel.len();
@@ -117,7 +118,7 @@ pub fn embaracos(anel: &[Vertice], linha: bool, mm: f64) -> usize {
     let voltas = lista.windows(2).filter(|w| {
         let [a, b, c] = [w[0], w[1], fim(w[1])].map(|v| anel[v].p());
         let (u, v) = (menos(b, a), menos(c, b));
-        linha && norma(u).min(norma(v)) < 0.3 * mm && escalar(u, v) < -0.5 * norma(u) * norma(v)
+        linha && (0.08 * mm..0.3 * mm).contains(&norma(u).min(norma(v))) && escalar(u, v) < -0.5 * norma(u) * norma(v)
     }).count();
     curvas + voltas
 }

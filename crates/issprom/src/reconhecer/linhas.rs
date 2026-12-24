@@ -83,7 +83,7 @@ fn escuro(c: &Rgb) -> bool {
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
 pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
-    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
+    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false, eixo: true } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     // As escadas e os contornos dos edifícios.

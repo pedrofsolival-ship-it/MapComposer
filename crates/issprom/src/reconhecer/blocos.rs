@@ -654,7 +654,7 @@ fn pontilhado(mut pontos: Vec<Ponto>, sobra: f64, codigo: &str, mm: f64) -> Obje
         let k = norma(menos(w[1], w[0])).round().max(1.0) as usize;
         (0..k).map(move |i| soma(w[0], vezes(menos(w[1], w[0]), i as f64 / k as f64)))
     }).chain(pontos.last().copied()).collect();
-    let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0, natural: false });
+    let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0, natural: false, eixo: false });
     Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }
 }
 

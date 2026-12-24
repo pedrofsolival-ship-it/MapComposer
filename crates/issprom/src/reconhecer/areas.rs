@@ -46,7 +46,7 @@ pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64)
             None => {
                 // O contorno não se vê: sabe-se só onde acabam as riscas ou os pontos, e tudo o que for mais pequeno
                 // do que a distância entre eles é acaso.
-                let ajuste = Ajuste { braco: (1.5 * t.passo).max(0.36 * mm), tolerancia: 0.45 * t.passo, angulo: 38.0, natural: false };
+                let ajuste = Ajuste { braco: (1.5 * t.passo).max(0.36 * mm), tolerancia: 0.45 * t.passo, angulo: 38.0, natural: false, eixo: false };
                 let zona = zona.fechar(0.9 * t.passo).abrir(0.6 * t.passo);
                 soltas.extend(poligonos(&zona, &nada, &nada, mm, &ajuste).into_iter().map(|p| (t.codigo.clone(), p)));
             }
@@ -147,7 +147,7 @@ fn preencher(mapa: &Grelha<Cor>, falta: &Mascara, preto: &Mascara) -> Grelha<Cor
 
 /// Os polígonos, de baixo para cima: símbolo e anéis, com o de fora primeiro.
 pub fn extrair_areas(mapa: &Grelha<Cor>, cores: &Grelha<Cor>, escondido: &Mascara, apagado: &Mascara, mm: f64) -> Vec<(&'static str, Vec<Anel>)> {
-    let ajuste = Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false };
+    let ajuste = Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false, eixo: false };
     // As cores de baixo continuam um pouco por baixo das de cima, para não ficarem frestas.
     let mut acima = Grelha::nova(mapa.largura, mapa.altura, false);
     // O contorno roxo vê-se: a área não continua por baixo do muro que tiver ao lado.
