@@ -61,7 +61,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, ppp: f64, pass
                 m.refinar(1, Some(mexidos), &fixo);
             }
             's' => {
-                for c in m.calibrar(&mut f, |c| COM_MARCAS.contains(&c)) {
+                for c in m.calibrar(&mut f, |c| matches!(c, "108" | "416")) {
                     eprintln!("  {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
                 }
             }

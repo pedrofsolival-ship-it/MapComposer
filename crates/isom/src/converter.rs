@@ -14,10 +14,95 @@ use std::f64::consts::FRAC_PI_4;
 
 pub const CONTORNO: Ajuste = Ajuste { tolerancia: 0.25, quina: 38.0, braco: 7.0 };
 
-/// Onde um risco, prolongado para trás, encontra o eixo da linha de que sai.
-fn no_eixo(f: &Farpa, l: &[P]) -> P {
-    let em = |k: i32| som(f.base, vezes(f.direcao, -(k as f64) * 0.25));
-    (0..=20).map(em).min_by(|&a, &b| a_linha(a, l).total_cmp(&a_linha(b, l))).unwrap_or(f.base)
+/// Onde nasce um dente de vedação: a ponta vê-se melhor do que a base, e o dente avança sempre a
+/// mesma distância no sentido da linha.
+fn base_do_dente(f: &Farpa, l: &[P], avanco: f64) -> P {
+    let ponta = som(f.base, vezes(f.direcao, f.comprimento));
+    let pe = |w: &[P]| {
+        let v = sub(w[1], w[0]);
+        let t = (dot(sub(ponta, w[0]), v) / dot(v, v).max(1e-12)).clamp(0.0, 1.0);
+        (som(w[0], vezes(v, t)), unit(v))
+    };
+    let (p, u) = l.windows(2).map(pe).min_by(|a, b| dist(a.0, ponta).total_cmp(&dist(b.0, ponta))).unwrap();
+    som(p, vezes(u, -avanco))
+}
+
+/// Muro ou vedação, com as marcas que se viram na imagem.
+struct Marcada {
+    codigo: &'static str,
+    l: Anel,
+    fechada: bool,
+    marcas: Vec<P>,
+}
+
+impl Marcada {
+    fn nova(codigo: &'static str, l: &Linha, marcas: Vec<P>) -> Self {
+        Marcada { codigo, l: poligonal(&l.l, 2.5), fechada: l.fechada, marcas }
+    }
+
+    /// O canto onde o fim desta linha encontra o início da outra, se estiverem juntos.
+    fn canto(&self, outra: &Marcada) -> Option<P> {
+        let n = self.l.len();
+        let (a, b) = (self.l[n - 1].p, outra.l[0].p);
+        if self.codigo != outra.codigo || dist(a, b) > 8.0 {
+            return None;
+        }
+        let u = unit(sub(a, self.l[n - 2].p));
+        let v = unit(sub(outra.l[1].p, b));
+        let x = cruzar((a, u), (b, v)).filter(|&x| dist(x, a) < 8.0 && dist(x, b) < 8.0);
+        Some(x.unwrap_or(vezes(som(a, b), 0.5)))
+    }
+}
+
+/// Junta os lados do mesmo muro ou vedação que o reconhecimento separou nos cantos.
+fn juntar_marcadas(mut v: Vec<Marcada>) -> Vec<Marcada> {
+    let mut i = 0;
+    while i < v.len() {
+        let mut par = None;
+        if !v[i].fechada {
+            for j in 0..v.len() {
+                if j == i && v[i].l.len() <= 3 || v[j].fechada {
+                    continue;
+                }
+                // Os pontos do muro são iguais dos dois lados; os dentes da vedação não.
+                for virar in [false, true] {
+                    if virar && (j == i || v[i].codigo != "515") {
+                        continue;
+                    }
+                    if virar {
+                        v[j].l.reverse();
+                    }
+                    if let Some(x) = v[i].canto(&v[j]) {
+                        par = Some((j, x));
+                        break;
+                    }
+                    if virar {
+                        v[j].l.reverse();
+                    }
+                }
+                if par.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((j, x)) = par else {
+            i += 1;
+            continue;
+        };
+        let n = v[i].l.len();
+        v[i].l[n - 1] = no(x);
+        if j == i {
+            v[i].l[0] = no(x);
+            v[i].fechada = true;
+        } else {
+            let outra = v.remove(j);
+            let i = if j < i { i - 1 } else { i };
+            v[i].l.extend(outra.l.into_iter().skip(1));
+            v[i].marcas.extend(outra.marcas);
+        }
+        i = 0;
+    }
+    v
 }
 
 /// Pinta um disco numa máscara.
@@ -198,10 +283,10 @@ impl<'a> Conversor<'a> {
     }
 
     /// Eixos de uma tinta, já centrados, com as pontas soltas levadas até ao fim do traço.
-    pub fn eixos(&self, m: &Mascara, tinta: &Grelha<f32>, largura_maxima: f64) -> (Vec<Linha>, Vec<Farpa>) {
+    pub fn eixos(&self, m: &Mascara, tinta: &Grelha<f32>, largura_maxima: f64, risco: f64) -> (Vec<Linha>, Vec<Farpa>) {
         let mut g = Grafo::novo(m);
         g.sem_farpas();
-        let farpas = g.tirar_riscos(0.25 * self.u, 0.66 * self.u);
+        let farpas = g.tirar_riscos(0.25 * self.u, risco);
         g.resolver(42.0);
         let v = g
             .trocos
@@ -232,7 +317,7 @@ impl<'a> Conversor<'a> {
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("108", a)));
         self.pontuais(&mut m, &tinta, Castanho, &["111", "112"]);
         self.colinas(&mut m, &tinta);
-        let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u);
+        let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u, 0.66 * u);
         let tapa = dilatar(&por_cima.ou_tambem(&m), 1.5);
         let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.72, falha: (2.5, 8.0), traco: 2.6 * u, largura: 1.3 });
         for l in v {
@@ -346,7 +431,7 @@ impl<'a> Conversor<'a> {
             }
         }
         self.objetos.extend(areas::objetos("301.1", vetorizar(&lagos, 30.0, &CONTORNO)));
-        let (v, _) = self.eixos(&m, &tinta, 0.3 * u);
+        let (v, _) = self.eixos(&m, &tinta, 0.3 * u, 0.66 * u);
         let tapa = dilatar(&self.t.mascara(&[Preto, Castanho, Roxo]).ou_tambem(&cheio), 1.5);
         // Onde se vê o branco, a água não passa: é o que distingue uma ponte de um aqueduto.
         let tapa = tapa.menos(&self.t.mascara(&[Branco]));
@@ -569,16 +654,29 @@ impl<'a> Conversor<'a> {
                 }
             }
         }
-        let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u);
+        let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u, 0.74 * u);
         let v = ligar(v, &Ligar { tapa: &tudo, tapado: 18.0, coberto: 0.95, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
+        // Um dente cujo esqueleto saiu torto ficou nas linhas.
+        let grossas: Vec<Vec<P>> = v.iter().filter(|l| l.largura > 0.2 * u && l.largura < 0.32 * u).map(|l| l.l.clone()).collect();
+        let (dentes, v): (Vec<Linha>, Vec<Linha>) = v.into_iter().partition(|l| {
+            let (a, b) = (l.l[0], l.l[l.l.len() - 1]);
+            let preso = |p: P| grossas.iter().any(|g| a_linha(p, g) < 5.0);
+            l.tracos.len() == 1 && l.largura < 0.2 * u && l.comprimento() < 0.75 * u && preso(a) != preso(b)
+        });
+        farpas.extend(dentes.iter().map(|l| {
+            let (a, b) = (l.l[0], l.l[l.l.len() - 1]);
+            let (a, b) = if grossas.iter().any(|g| a_linha(a, g) < 5.0) { (a, b) } else { (b, a) };
+            Farpa { base: a, direcao: unit(sub(b, a)), comprimento: dist(a, b), largura: l.largura }
+        }));
+        let mut marcadas: Vec<Marcada> = vec![];
         for mut l in v {
             let w = l.largura / u;
             let n = l.tracos.len();
             let meu = |p: P, d: f64| a_linha(p, &l.l) < d;
-            let dentes: Vec<Farpa> = farpas.iter().copied().filter(|f| meu(f.base, 4.0)).collect();
+            let dentes: Vec<Farpa> = farpas.iter().copied().filter(|f| meu(f.base, 5.0)).collect();
             if w > 0.2 && w < 0.32 && pontos.iter().filter(|&&p| meu(p, 4.0)).count() >= 4 {
                 let meus: Vec<P> = pontos.iter().copied().filter(|&p| meu(p, 4.0)).collect();
-                self.com_marcas("515", poligonal(&l.l, 2.5), l.fechada, &meus);
+                marcadas.push(Marcada::nova("515", &l, meus));
                 continue;
             }
             if w > 0.2 && w < 0.32 && dentes.len() >= 3 {
@@ -594,8 +692,9 @@ impl<'a> Conversor<'a> {
                     l.l.reverse();
                 }
                 farpas.retain(|f| !dentes.iter().any(|d| d.base == f.base));
-                let meus: Vec<P> = dentes.iter().map(|d| no_eixo(d, &l.l)).collect();
-                self.com_marcas("518", poligonal(&l.l, 2.5), l.fechada, &meus);
+                let eixo: Vec<P> = poligonal(&l.l, 2.5).iter().map(|v| v.p).collect();
+                let meus: Vec<P> = dentes.iter().map(|d| base_do_dente(d, &eixo, 0.272 * u)).collect();
+                marcadas.push(Marcada::nova("518", &l, meus));
                 continue;
             }
             if n == 1 && l.comprimento() > if w > 0.3 { 4.5 * u } else if w > 0.21 { 3.0 * u } else { 1.7 * u } || w < 0.16 && n < 3 {
@@ -609,6 +708,9 @@ impl<'a> Conversor<'a> {
                 .min_by(|a, b| a.3.total_cmp(&b.3))
                 .unwrap();
             self.tracejada(c, &l, t * u, f * u, 1.2);
+        }
+        for l in juntar_marcadas(marcadas) {
+            self.com_marcas(l.codigo, l.l, l.fechada, &l.marcas);
         }
         // Traços curtos que saem de um contorno, como o de uma cabina.
         for f in farpas.iter().filter(|f| f.comprimento > 0.3 * u) {
