@@ -39,9 +39,9 @@ fn valor(e: &Element, atributo: &str) -> i32 {
     e.attributes.get(atributo).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro. Ficam de fora as dos riscos e pontos ao longo de
-/// uma linha: enquanto ela não começa e acaba onde deve, eles estão ao lado do sítio, e quanto mais finos, menos erro.
-fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
+/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro. Sem `riscos`, ficam de fora as dos riscos e pontos ao
+/// longo de uma linha: enquanto ela não começa e acaba onde deve, eles estão ao lado do sítio, e quanto mais finos, menos erro.
+fn medidas(e: &Element, riscos: bool, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
     let mut juntar = |nomes: &[&'static str]| {
         saida.extend(nomes.iter().filter(|n| valor(e, n) > 0).map(|&n| (caminho.clone(), n)));
     };
@@ -53,13 +53,16 @@ fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
             if e.attributes.get("dashed").is_some_and(|d| d == "true") {
                 juntar(&["dash_length", "break_length"]);
             }
+            if riscos && e.get_child("mid_symbol").is_some() {
+                juntar(&["segment_length", "end_length"]);
+            }
         }
         _ => {}
     }
     for (i, f) in e.children.iter().enumerate() {
-        if let Some(f) = f.as_element().filter(|f| !["description", "object", "mid_symbol"].contains(&f.name.as_str())) {
+        if let Some(f) = f.as_element().filter(|f| f.name != "description" && f.name != "object" && (riscos || f.name != "mid_symbol")) {
             caminho.push(i);
-            medidas(f, caminho, saida);
+            medidas(f, riscos, caminho, saida);
             caminho.pop();
         }
     }
@@ -161,7 +164,7 @@ impl Mapa {
             amostra.iter().map(|(p, c)| c.custo(&p.com_simbolo(&self.desenhador, simbolo.clone())).0).sum()
         };
         let mut lugares = Vec::new();
-        medidas(s, &mut Vec::new(), &mut lugares);
+        medidas(s, self.calibrar_riscos, &mut Vec::new(), &mut lugares);
         if lugares.is_empty() || amostra.len() < 3 {
             return Vec::new();
         }

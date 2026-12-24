@@ -109,6 +109,8 @@ pub struct Mapa {
     pub conta: Vec<bool>,
     /// Se o preto desenhado onde a trama não o tem é um erro, apesar de o píxel não contar.
     pub ver_preto_nas_tramas: bool,
+    /// Se a calibração também mede os riscos e pontos ao longo das linhas.
+    pub calibrar_riscos: bool,
     pub desenhador: Desenhador,
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
@@ -135,7 +137,7 @@ impl Mapa {
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
         let alvo = Nitidez::default().desfazer(&imagem);
-        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }

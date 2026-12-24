@@ -61,6 +61,8 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
     let mut m = Mapa::novo(i, Some(conta.clone()), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
     // As riscas da ISOM são finas e com muito branco entre elas: aqui a regra prende mais caminhos do que corrige.
     m.ver_preto_nas_tramas = false;
+    // Os pontos do pântano estreito são grandes e já estão no sítio quando se mede.
+    m.calibrar_riscos = true;
     m.aprender_cores();
     for p in passos.chars() {
         match p {
