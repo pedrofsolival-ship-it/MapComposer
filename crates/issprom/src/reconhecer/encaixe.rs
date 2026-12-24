@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use rayon::prelude::*;
 
+use crate::simbolos::ARVORE_ESCURA;
 use super::cores::Cor;
 use super::Observada;
 
@@ -256,6 +257,33 @@ impl Observada {
             }
         }
         achados
+    }
+
+    /// Separa as árvores pequenas (418) que tenham outro verde, se forem várias. Devolve esse verde.
+    pub fn separar_arvores_escuras(&self, achados: &mut [Achado]) -> Option<[f32; 3]> {
+        const DIFERENTE: f32 = 28.0;
+        let claro = self.paleta.de(Cor::Verde);
+        let diferenca = |c: &[f32; 3]| (0..3).map(|e| (c[e] - claro[e]).abs()).fold(0.0, f32::max);
+        let mediana = |cores: &[[f32; 3]]| [0, 1, 2].map(|e| {
+            let mut v: Vec<f32> = cores.iter().map(|c| c[e]).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        });
+        let raio = (0.4 * self.mm).ceil() as i32;
+        let escuras: Vec<(usize, [f32; 3])> = achados.iter().enumerate().filter(|(_, a)| a.codigo == "418").filter_map(|(i, a)| {
+            // A cor cheia está a meio do aro; as orlas misturam-na com o que está à volta.
+            let verdes: Vec<[f32; 3]> = (-raio..=raio).flat_map(|dy| (-raio..=raio).map(move |dx| (dx, dy)))
+                .filter(|&(dx, dy)| (0.2..0.32).contains(&((dx as f64).hypot(dy as f64) / self.mm)))
+                .filter_map(|(dx, dy)| self.rgb.em(a.x.round() as i32 + dx, a.y.round() as i32 + dy))
+                .filter(|c| c[1] > c[0] + 40.0 && c[1] > c[2] + 40.0).collect();
+            let cor = (verdes.len() > 6).then(|| mediana(&verdes))?;
+            (diferenca(&cor) > DIFERENTE).then_some((i, cor))
+        }).collect();
+        if escuras.len() < 3 {
+            return None;
+        }
+        escuras.iter().for_each(|&(i, _)| achados[i].codigo = ARVORE_ESCURA);
+        Some(mediana(&escuras.iter().map(|e| e.1).collect::<Vec<_>>()))
     }
 
     /// Cruzes pretas (531), soltas, encostadas ou sobrepostas a outros traços.

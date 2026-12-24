@@ -20,6 +20,8 @@ pub const TRIANGULO: &str = "512.9";
 pub const PILAR_ALONGADO: &str = "522.2";
 /// Ponto preto redondo, mais pequeno do que a pedra (204).
 pub const PONTO_REDONDO: &str = "204.9";
+/// Arbusto ou árvore pequena com outro verde: há mapas que distinguem dois tipos.
+pub const ARVORE_ESCURA: &str = "418.9";
 /// Pavimento com uma trama de pontos cinzentos.
 pub const PONTOS_CINZENTOS: &str = "501.30";
 /// A mesma trama sem o pavimento, para pôr sobre outra cor.
@@ -48,6 +50,30 @@ pub fn acrescentar_escada(f: &mut Ficheiro, largura_mm: f64, passo_mm: f64) -> R
     f.acrescentar_simbolo(&codigo_da_escada(largura_mm), &codigo_da_escada_apertada(largura_mm, passo_mm), &nome, |s| {
         em_todos(s, "line_symbol", |l| por(l, "segment_length", (passo_mm * 100.0).round() as u32 * 10));
     })
+}
+
+/// O símbolo 418 com o verde medido na imagem.
+pub fn acrescentar_arvore_escura(f: &mut Ficheiro, rgb: [f32; 3]) -> Resultado<()> {
+    let verde = |f: &Ficheiro| f.conjunto.nomes_das_cores.iter().find(|(_, n)| *n == "Green 100%").map(|(p, _)| p.to_string());
+    let maior = rgb.iter().fold(1.0f32, |m, &c| m.max(c)) as f64;
+    let [c, m, y] = rgb.map(|c| ((1.0 - c as f64 / maior) * 100.0).round() / 100.0);
+    let k = ((1.0 - maior / 255.0) * 100.0).round() / 100.0;
+    // O modelo soma o preto às outras tintas.
+    let escuro = f.acrescentar_cor("Green 100%", "Dark green for small trees", [c, m, y].map(|t| t * (1.0 - k)).into_iter().chain([k]).collect::<Vec<_>>().try_into().unwrap_or_default())?;
+    let claro = verde(f).ok_or("Cor inexistente no modelo: Green 100%")?;
+    f.acrescentar_simbolo("418", ARVORE_ESCURA, "Prominent bush or small tree, dark green", |s| trocar_cores(s, &[claro], &escuro.to_string()))
+}
+
+/// Troca algumas cores por outra, num símbolo e em tudo o que ele tem dentro.
+pub fn trocar_cores(e: &mut Element, antigas: &[String], nova: &str) {
+    for (nome, valor) in e.attributes.iter_mut() {
+        if nome.ends_with("color") && antigas.contains(valor) {
+            *valor = nova.into();
+        }
+    }
+    for filho in e.children.iter_mut().filter_map(|c| c.as_mut_element()) {
+        trocar_cores(filho, antigas, nova);
+    }
 }
 
 /// Código da faixa de riscas brancas com esta inclinação (y para baixo), arredondada a 5 graus.

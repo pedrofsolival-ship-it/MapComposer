@@ -24,6 +24,7 @@ use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado, Tipo};
 
 use rayon::prelude::*;
 
+use crate::simbolos::{acrescentar_arvore_escura, ARVORE_ESCURA};
 use cores::{ampliar, classificar, Cor, Paleta};
 use encaixe::Achado;
 
@@ -123,7 +124,7 @@ impl Observada {
         for a in achados {
             let raio = match a.codigo {
                 "417" => 0.74,
-                "418" => 0.46,
+                "418" | ARVORE_ESCURA => 0.46,
                 "419" => 0.9,
                 "313" => 0.68,
                 "311" => 0.66,
@@ -174,6 +175,9 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     let (mut o, k) = Observada::nova(imagem, ppp);
     let tramas = tramas::extrair(&mut o);
     let mut achados = o.procurar_vegetacao();
+    if let Some(verde) = o.separar_arvores_escuras(&mut achados) {
+        acrescentar_arvore_escura(ficheiro, verde)?;
+    }
     achados.extend(o.procurar_aros());
     achados.extend(o.procurar_cruzes());
     achados.extend(o.procurar_agua());

@@ -29,7 +29,6 @@ pub fn sem_trama(codigo: &str) -> &str {
 
 /// Junta as tramas às superfícies. Devolve as que não têm cor própria: símbolo e polígonos.
 pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64) -> Vec<(String, Vec<Anel>)> {
-    let ajuste = Ajuste { braco: 0.36 * mm, tolerancia: 0.06 * mm, angulo: 38.0, natural: false };
     let nada = Mascara::nova(superficies.largura, superficies.altura, false);
     let mut soltas = Vec::new();
     if tramas.is_empty() {
@@ -37,10 +36,20 @@ pub fn juntar_tramas(superficies: &mut Grelha<Cor>, tramas: Vec<Trama>, mm: f64)
     }
     let manchas = Manchas::de(superficies);
     for t in tramas {
+        if let Some(cantos) = t.cantos {
+            soltas.push((t.codigo, vec![cantos.iter().map(|&p| Vertice::em(p, 0)).collect()]));
+            continue;
+        }
         let zona = encostar(&t, &manchas);
         match ORDEM.iter().find(|o| t.fundo.is_some() && o.1 == t.codigo) {
             Some(&(cor, _)) => superficies.v.par_iter_mut().zip(&zona.v).filter(|(_, z)| **z).for_each(|(c, _)| *c = cor),
-            None => soltas.extend(poligonos(&zona.fechar(0.1 * mm), &nada, &nada, mm, &ajuste).into_iter().map(|p| (t.codigo.clone(), p))),
+            None => {
+                // O contorno não se vê: sabe-se só onde acabam as riscas ou os pontos, e tudo o que for mais pequeno
+                // do que a distância entre eles é acaso.
+                let ajuste = Ajuste { braco: t.passo.max(0.36 * mm), tolerancia: 0.22 * t.passo, angulo: 38.0, natural: false };
+                let zona = zona.fechar(0.6 * t.passo).abrir(0.5 * t.passo);
+                soltas.extend(poligonos(&zona, &nada, &nada, mm, &ajuste).into_iter().map(|p| (t.codigo.clone(), p)));
+            }
         }
     }
     soltas
