@@ -542,7 +542,8 @@ impl Procura<'_> {
     /// Se um traço preto passa pelo meio da mancha: é um ponto de um muro, não um bloco encostado a um traço.
     fn atravessado(&self, centro: Ponto) -> bool {
         const PASSOS: usize = 72;
-        [0.45, 0.5, 0.55, 0.6].iter().all(|raio| {
+        // As pontas de um triângulo de blocos chegam a 0,64 mm do centro; um traço continua para lá delas.
+        [0.45, 0.5, 0.55, 0.6, 0.7].iter().all(|raio| {
             let preto: Vec<bool> = (0..PASSOS).map(|k| {
                 let (s, c) = (k as f64 / PASSOS as f64 * std::f64::consts::TAU).sin_cos();
                 self.o.claridade.valor(soma(centro, vezes([c, s], raio * self.mm))) < 100.0
