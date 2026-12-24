@@ -83,6 +83,17 @@ impl Traco {
         }
     }
 
+    /// A quina mais viva a não mais do que `alcance` pontos de k. A direção mede-se num braço para cada lado.
+    pub fn quina_perto(&self, k: usize, alcance: usize, braco: usize) -> Option<usize> {
+        let n = self.pontos.len();
+        let cosseno = |j: usize| {
+            let (antes, depois) = (menos(self.pontos[j], self.pontos[j - braco]), menos(self.pontos[j + braco], self.pontos[j]));
+            escalar(unitario(antes), unitario(depois))
+        };
+        (k.saturating_sub(alcance).max(braco)..(k + alcance + 1).min(n.saturating_sub(braco)))
+            .map(|j| (cosseno(j), j)).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|m| m.0 < 0.8).map(|m| m.1)
+    }
+
     pub fn parte(&self, a: usize, b: usize) -> Self {
         Traco::novo(self.pontos[a..b].to_vec(), self.larguras[a..b].to_vec(), false)
     }

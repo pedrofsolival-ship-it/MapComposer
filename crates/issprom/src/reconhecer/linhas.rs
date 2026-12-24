@@ -146,7 +146,7 @@ impl Procura<'_> {
                 return s.lado() * lado * sentido > 0.0;
             }
             let linha = achatar(&p.aneis[0]);
-            let [direita, esquerda] = self.tinta_ao_lado(&linha, 0.62 * alcance * self.mm);
+            let [direita, esquerda] = self.tinta_ao_lado(&linha, 0.62 * alcance * self.mm, if &*p.codigo == "513.2" { 0.7 } else { 0.4 } * self.mm);
             let ((deste, riscos), (outro, _)) = if s.lado() > 0.0 { (direita, esquerda) } else { (esquerda, direita) };
             // Os riscos de uma escarpa são tantos, a cada 0,75 mm, que têm de se ver.
             let comprido: f64 = linha.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
@@ -485,28 +485,42 @@ impl Procura<'_> {
         let (a, b) = (primeiro.saturating_sub(folga), (ultimo + folga).min(n));
         let resto = (1.3 * mm) as usize;
         let (a, b) = (if a > resto { a } else { 0 }, if n - b > resto { b } else { n });
+        // Um símbolo não acaba logo a seguir a uma quina: acaba nela.
+        let [a, b] = [a, b].map(|k| if k == 0 || k == n { k } else { t.quina_perto(k, resto, (0.45 * mm) as usize).unwrap_or(k) });
         [(0, (a + 1).min(n)), (a, b), (b.saturating_sub(1), n)].into_iter().filter(|(i, j)| j - i > 2).map(|(i, j)| t.parte(i, j)).collect()
     }
 
-    /// Que parte da linha tem preto à direita e à esquerda, à distância dada, e em quantos troços.
-    fn tinta_ao_lado(&self, linha: &[Ponto], distancia: f64) -> [(f64, usize); 2] {
-        let (mut tinta, mut trocos, mut havia, mut total) = ([0.0; 2], [0; 2], [false; 2], 0.0f64);
+    /// Que parte da linha tem riscos ou pontos à direita e à esquerda, à distância dada, e quantos. Um troço de
+    /// preto mais comprido do que `maior` é outro traço, ao lado deste.
+    fn tinta_ao_lado(&self, linha: &[Ponto], distancia: f64, maior: f64) -> [(f64, usize); 2] {
+        let (mut tinta, mut trocos, mut seguido, mut total) = ([0.0; 2], [0; 2], [0.0; 2], 0.0f64);
+        let mut acabar = |i: usize, seguido: &mut [f64; 2]| {
+            if seguido[i] > 0.0 && seguido[i] <= maior {
+                tinta[i] += seguido[i];
+                trocos[i] += 1;
+            }
+            seguido[i] = 0.0;
+        };
         for w in linha.windows(2) {
             let d = menos(w[1], w[0]);
             let n = norma(d).ceil().max(1.0) as usize;
+            let passo = norma(d) / n as f64;
             let u = unitario(d);
             let lado = vezes([-u[1], u[0]], distancia);
             for k in 0..n {
                 let p = soma(w[0], vezes(d, k as f64 / n as f64));
                 for (i, q) in [soma(p, lado), menos(p, lado)].into_iter().enumerate() {
-                    let ha = self.o.claridade.valor(q) < 100.0;
-                    tinta[i] += f64::from(u8::from(ha));
-                    trocos[i] += usize::from(ha && !havia[i]);
-                    havia[i] = ha;
+                    if self.o.claridade.valor(q) < 100.0 {
+                        seguido[i] += passo;
+                    } else {
+                        acabar(i, &mut seguido);
+                    }
                 }
-                total += 1.0;
+                total += passo;
             }
         }
+        acabar(0, &mut seguido);
+        acabar(1, &mut seguido);
         [0, 1].map(|i| (tinta[i] / total.max(1.0), trocos[i]))
     }
 
@@ -574,8 +588,8 @@ impl Procura<'_> {
             let j = m.janela;
             f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
         });
-        // A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
-        let grosso = nucleo.dilatar(0.1 * mm).e(&preto.mascara);
+        // A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles, sem juntar dois muros próximos.
+        let grosso = nucleo.engrossar(&preto.mascara, 0.1 * mm);
         let raio = grosso.distancia();
         let tracos = tracar(&grosso, &preto.cobertura, mm);
         let mut lista = Vec::new();

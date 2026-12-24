@@ -219,6 +219,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());
     vedacoes::juntar_riscos(&mut objetos, o.mm);
+    vedacoes::acertar_escarpas(&mut objetos, |p| o.claridade.valor(p) < 100.0, o.mm);
     objetos.extend(soltas.into_iter().map(|(codigo, aneis)| area(&codigo, aneis)));
     objetos.iter_mut().flat_map(|o| &mut o.aneis).for_each(|a| reduzir(a, k));
     Ok(Reconhecido { objetos, tramas: o.tramas(k) })

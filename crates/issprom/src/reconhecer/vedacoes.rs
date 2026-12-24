@@ -8,6 +8,7 @@
 use mapcomposer_comum::desenho::posicoes;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::omap::{Objeto, Tipo};
+use rayon::prelude::*;
 
 use crate::simbolos::MURO_LISO;
 
@@ -23,9 +24,10 @@ fn espacos(codigo: &str) -> (f64, f64) {
 /// Distância entre os dois riscos de um par, em mm.
 const PAR: f64 = 0.9;
 
-fn riscos_do_simbolo(codigo: &str, comprimento: f64, sempre: bool) -> Vec<f64> {
+/// Onde o símbolo põe os riscos num troço. Diz-se de cada lado dele se é uma ponta da linha ou um ponto de traço.
+fn riscos_do_simbolo(codigo: &str, comprimento: f64, pontas: [bool; 2]) -> Vec<f64> {
     let (fim, passo) = espacos(codigo);
-    posicoes(comprimento, fim, passo, sempre)
+    posicoes(comprimento, pontas.map(|ponta| if ponta { fim } else { passo / 2.0 }), passo, pontas == [true; 2])
 }
 
 /// Uma linha medida ao longo do seu comprimento.
@@ -265,6 +267,123 @@ fn juntar(objetos: &mut Vec<Objeto>, mm: f64, procurar: fn(&Linha, bool, &[&Risc
     objetos.append(&mut novos);
 }
 
+/// Põe os riscos das escarpas onde a imagem os tem. O símbolo distribui-os por igual em toda a linha; quem desenha
+/// o mapa muda isso com pontos de traço, e com vários muito juntos onde não quer riscos, como nas quinas.
+pub fn acertar_escarpas(objetos: &mut [Objeto], escuro: impl Fn(Ponto) -> bool + Sync, mm: f64) {
+    objetos.par_iter_mut().filter(|o| o.tipo == Tipo::Linha && matches!(o.codigo.as_str(), "201" | "202.1")).for_each(|o| {
+        let anel = &mut o.aneis[0];
+        anel.iter_mut().for_each(|v| v.marca &= !TRACO);
+        let linha = Linha::nova(anel.clone());
+        if let Some(cortes) = cortes_da_escarpa(&o.codigo, &linha, &escuro, mm) {
+            *anel = linha.dividida(&cortes);
+        }
+    });
+}
+
+/// Os riscos que se veem à direita da linha, e os troços em que outro traço os pode tapar, em mm.
+fn riscos_a_vista(linha: &Linha, escuro: &impl Fn(Ponto) -> bool, mm: f64) -> (Vec<f64>, Vec<[f64; 2]>) {
+    [0.34, 0.42, 0.5, 0.6].map(|longe| {
+        let (mut riscos, mut tapado, mut inicio) = (Vec::new(), Vec::new(), None);
+        let n = (linha.total() / 0.25) as usize;
+        for k in 0..=n + 1 {
+            let s = k as f64 * 0.25;
+            let (p, u) = linha.em(s.min(linha.total()));
+            let preto = k <= n && escuro(soma(p, vezes([-u[1], u[0]], longe * mm)));
+            match (inicio, preto) {
+                (None, true) => inicio = Some(s),
+                (Some(a), false) => {
+                    let (a, b): (f64, f64) = (a / mm, s / mm);
+                    if (0.07..0.32).contains(&(b - a)) {
+                        riscos.push((a + b) / 2.0);
+                    } else if b - a >= 0.32 {
+                        tapado.push([a, b]);
+                    }
+                    inicio = None;
+                }
+                _ => {}
+            }
+        }
+        (riscos, tapado)
+    }).into_iter().rev().max_by_key(|m| m.0.len()).expect("há quatro distâncias")
+}
+
+/// Os pontos de traço que põem os riscos de uma escarpa onde se veem, se o símbolo não o fizer sozinho.
+fn cortes_da_escarpa(codigo: &str, linha: &Linha, escuro: &impl Fn(Ponto) -> bool, mm: f64) -> Option<Vec<f64>> {
+    /// Mais curto do que isto, um troço não tem riscos; na ponta da linha, nem com metade.
+    const VAZIO: f64 = 0.33;
+    let (total, (_, passo)) = (linha.total() / mm, espacos(codigo));
+    let (vistos, tapado) = riscos_a_vista(linha, escuro, mm);
+    let escondido = |s: f64| tapado.iter().any(|t| (t[0] - 0.12..t[1] + 0.12).contains(&s));
+    let falhas = |cortes: &[f64]| {
+        let limites: Vec<f64> = [0.0].into_iter().chain(cortes.iter().copied()).chain([total]).collect();
+        let ultimo = limites.len() - 2;
+        let previstos: Vec<f64> = (0..=ultimo).flat_map(|i| {
+            riscos_do_simbolo(codigo, limites[i + 1] - limites[i], [i == 0, i == ultimo]).into_iter().map(move |s| (i, s))
+        }).map(|(i, s)| limites[i] + s).collect();
+        let longe = |s: f64, de: &[f64]| de.iter().all(|d| (d - s).abs() > 0.13);
+        vistos.iter().filter(|&&v| longe(v, &previstos)).count() + previstos.iter().filter(|&&p| !escondido(p) && longe(p, &vistos)).count()
+    };
+    let antes = falhas(&[]);
+    if vistos.is_empty() || antes == 0 {
+        return None;
+    }
+    // Cada série de riscos seguidos é um troço, que começa e acaba meio intervalo para lá deles.
+    let mut series: Vec<(f64, f64, usize)> = Vec::new();
+    for &v in &vistos {
+        if let Some((_, fim, n)) = series.last_mut() {
+            let d = (v - *fim) / passo;
+            let faltam = d.round().max(1.0) as usize - 1;
+            let previsto = |i: usize| *fim + (v - *fim) * i as f64 / (faltam + 1) as f64;
+            if (0.78..1.25).contains(&(d / (faltam + 1) as f64)) && (1..=faltam).all(|i| escondido(previsto(i))) {
+                (*fim, *n) = (v, *n + faltam + 1);
+                continue;
+            }
+        }
+        series.push((v, v, 1));
+    }
+    let mut trocos: Vec<[f64; 2]> = series.iter().map(|&(a, b, n)| {
+        let meio = if n > 1 { (b - a) / (n - 1) as f64 / 2.0 } else { passo / 2.0 };
+        [a - meio, b + meio]
+    }).collect();
+    for i in 1..trocos.len() {
+        if trocos[i][0] < trocos[i - 1][1] {
+            let m = (trocos[i][0] + trocos[i - 1][1]) / 2.0;
+            (trocos[i - 1][1], trocos[i][0]) = (m, m);
+        }
+    }
+    // Junto às pontas da linha, o primeiro risco fica mais perto.
+    if trocos[0][0] < 0.28 {
+        trocos[0][0] = 0.0;
+    }
+    let n = trocos.len() - 1;
+    if trocos[n][1] > total - 0.28 {
+        trocos[n][1] = total;
+    }
+    let mut cortes: Vec<f64> = Vec::new();
+    let mut vazio = |a: f64, b: f64| {
+        let (primeiro, ultimo) = (a <= 0.0, b >= total);
+        let (de, ate) = (if primeiro { 0.12 } else { a }, if ultimo { total - 0.12 } else { b });
+        let partes = ((ate - de) / VAZIO).ceil().max(1.0) as usize;
+        cortes.extend((0..=partes).map(|i| de + (ate - de) * i as f64 / partes as f64));
+    };
+    let mut fim = 0.0;
+    for t in &trocos {
+        if t[0] > fim + 0.02 {
+            vazio(fim, t[0]);
+        } else if t[0] > 0.0 {
+            vazio(t[0], t[0]);
+        }
+        fim = t[1];
+    }
+    if fim < total - 0.02 {
+        vazio(fim, total);
+    }
+    cortes.sort_by(f64::total_cmp);
+    cortes.dedup_by(|a, b| *a - *b < 0.03);
+    cortes.retain(|c| (0.03..total - 0.03).contains(c));
+    (falhas(&cortes) < antes).then(|| cortes.into_iter().map(|c| c * mm).collect())
+}
+
 /// Os sítios, ao longo da linha, onde a contagem dos símbolos tem de recomeçar para eles caírem nos que se veem.
 pub fn cortes(codigo: &str, linha: &Linha, vistos: &[f64], mm: f64) -> Vec<f64> {
     let total = linha.total() / mm;
@@ -283,7 +402,7 @@ pub fn cortes(codigo: &str, linha: &Linha, vistos: &[f64], mm: f64) -> Vec<f64> 
     let ultimo = nos.len() - 1;
     let custo = |i: usize, j: usize| {
         let (a, b) = (nos[i].0, nos[j].0);
-        let previstos: Vec<f64> = riscos_do_simbolo(codigo, b - a, i == 0 && j == ultimo).into_iter().map(|s| a + s).collect();
+        let previstos: Vec<f64> = riscos_do_simbolo(codigo, b - a, [i == 0, j == ultimo]).into_iter().map(|s| a + s).collect();
         let (mut desvio, mut n) = (0.0, 0);
         for v in vistos.iter().filter(|v| (a..b).contains(*v)) {
             let longe = previstos.iter().map(|p| (p - v).abs()).fold(1.0, f64::min);
@@ -424,7 +543,7 @@ fn troco(codigo: &str, linha: &Linha, vistos: &[f64], mm: f64) -> (f64, f64) {
         depois.push(total);
     }
     let certos = antes.iter().flat_map(|&a| depois.iter().map(move |&b| (a, b))).filter(|&(a, b)| {
-        let previstos = riscos_do_simbolo(codigo, (b - a) / mm, true);
+        let previstos = riscos_do_simbolo(codigo, (b - a) / mm, [true; 2]);
         previstos.len() == vistos.len() && previstos.iter().zip(vistos).all(|(p, v)| (p - (v - a) / mm).abs() < 0.45)
     });
     certos.max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0))).unwrap_or_else(|| {
@@ -451,5 +570,30 @@ mod testes {
         // Riscos por igual em toda a linha: não há onde cortar.
         let iguais = [13.0 / 6.0, 13.0 / 2.0, 13.0 * 5.0 / 6.0].map(|s| s * MM);
         assert!(cortes("516", &linha, &iguais, MM).is_empty());
+    }
+
+    #[test]
+    fn junto_a_uma_quina_sem_riscos_a_escarpa_tambem_nao_os_tem() {
+        const MM: f64 = 20.0;
+        // Duas séries de riscos, a cada 0,75 mm, com 2 mm sem nenhum no meio, onde a linha faz uma quina.
+        let linha = Linha::nova([[0.0, 0.0], [120.0, 0.0], [120.0, 120.0]].map(|p| Vertice::em(p, 0)).to_vec());
+        let certos: Vec<f64> = (0..7).map(|i| 0.18 + 0.75 * i as f64).chain((0..7).map(|i| 12.0 - 0.18 - 0.75 * i as f64)).collect();
+        let escuro = |p: Ponto| certos.iter().any(|&s| {
+            let (q, u) = linha.em(s * MM);
+            let d = menos(p, q);
+            escalar(d, u).abs() < 0.08 * MM && (0.0..0.8 * MM).contains(&escalar(d, [-u[1], u[0]]))
+        });
+        let cortes: Vec<f64> = cortes_da_escarpa("201", &linha, &escuro, MM).expect("o símbolo não serve tal como é").iter().map(|c| c / MM).collect();
+        let limites: Vec<f64> = [0.0].into_iter().chain(cortes).chain([12.0]).collect();
+        let ultimo = limites.len() - 2;
+        let mut feitos: Vec<f64> = (0..=ultimo).flat_map(|i| {
+            let de = limites[i];
+            riscos_do_simbolo("201", limites[i + 1] - de, [i == 0, i == ultimo]).into_iter().map(move |s| de + s)
+        }).collect();
+        let mut certos = certos.clone();
+        certos.sort_by(f64::total_cmp);
+        feitos.sort_by(f64::total_cmp);
+        assert_eq!(feitos.len(), certos.len(), "{feitos:.2?}");
+        assert!(feitos.iter().zip(&certos).all(|(a, b)| (a - b).abs() < 0.05), "{feitos:.2?}");
     }
 }
