@@ -88,6 +88,8 @@ pub struct Mapa {
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
     pub mm: f64,
+    /// Subdivisões de cada lado do píxel: as mesmas com que a imagem foi feita, se se souberem.
+    pub fino: usize,
     /// Cor de cada prioridade, na imagem.
     pub cores: Box<[Rgb; 256]>,
     /// None: o objeto foi retirado.
@@ -110,9 +112,18 @@ impl Mapa {
             let simbolo = conjunto.por_codigo.get(&o.codigo).ok_or_else(|| format!("Símbolo desconhecido: {}", o.codigo))?;
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
-        let mut mapa = Mapa { imagem, conta, desenhador, conjunto, mm: ppp / 25.4, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, conta, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
+    }
+
+    /// Muda o modo como se desenha: subdivisões do píxel e se os traços têm um número inteiro delas.
+    pub fn amostrar(&mut self, fino: usize, inteiros: bool) {
+        self.fino = fino;
+        self.desenhador.grao = if inteiros { 1.0 / fino as f64 } else { 0.0 };
+        let d = self.desenhador;
+        self.pecas.par_iter_mut().flatten().for_each(|p| Arc::make_mut(p).preparar(&d));
+        self.arrumar();
     }
 
     /// Volta a distribuir os objetos pelas células da grelha.
@@ -177,11 +188,11 @@ impl Mapa {
 
     /// Passa das prioridades às cores, com os meios-tons das orlas.
     pub fn colorir(&self, tela: &Tela) -> Vec<Rgb> {
-        let (l, a) = (tela.janela.largura(), tela.janela.altura());
+        let (l, a, fino) = (tela.janela.largura(), tela.janela.altura(), tela.fino);
         let mut saida = vec![[0.0; 3]; l * a];
-        for (y, linha) in tela.v.chunks_exact(l * FINO).enumerate() {
-            let destino = &mut saida[(y / FINO) * l..(y / FINO + 1) * l];
-            for (pixel, partes) in destino.iter_mut().zip(linha.chunks_exact(FINO)) {
+        for (y, linha) in tela.v.chunks_exact(l * fino).enumerate() {
+            let destino = &mut saida[(y / fino) * l..(y / fino + 1) * l];
+            for (pixel, partes) in destino.iter_mut().zip(linha.chunks_exact(fino)) {
                 for &p in partes {
                     let c = &self.cores[p as usize];
                     for e in 0..3 {
@@ -190,7 +201,7 @@ impl Mapa {
                 }
             }
         }
-        let peso = 1.0 / (FINO * FINO) as f32;
+        let peso = 1.0 / (fino * fino) as f32;
         saida.iter_mut().for_each(|p| p.iter_mut().for_each(|v| *v *= peso));
         saida
     }
@@ -209,11 +220,11 @@ impl Mapa {
         let vista = self.vista();
         let amostras: Amostras = self.janelas(500).par_iter().map(|&j| {
             let tela = vista.desenhar(j, None);
-            let (l, a) = (j.largura(), j.altura());
+            let (l, a, fino) = (j.largura(), j.altura(), tela.fino);
             // Prioridade de cada píxel, se tiver uma só cor.
             let pura = |x: usize, y: usize| {
-                let p = tela.v[y * FINO * l * FINO + x * FINO];
-                (0..FINO * FINO).all(|i| tela.v[(y * FINO + i / FINO) * l * FINO + x * FINO + i % FINO] == p).then_some(p)
+                let p = tela.v[y * fino * l * fino + x * fino];
+                (0..fino * fino).all(|i| tela.v[(y * fino + i / fino) * l * fino + x * fino + i % fino] == p).then_some(p)
             };
             let puras: Vec<Option<u8>> = (0..l * a).map(|i| pura(i % l, i / l)).collect();
             let mut saida: Amostras = HashMap::new();
@@ -323,7 +334,7 @@ impl Vista<'_> {
 
     /// Desenha uma janela, sem o objeto indicado.
     pub fn desenhar(&self, j: Janela, fora: Option<usize>) -> Tela {
-        let mut tela = Tela::vazia(j);
+        let mut tela = Tela::vazia(j, self.mapa.fino);
         for p in self.vizinhos(j, fora) {
             p.formas.iter().for_each(|f| tela.pintar(f));
         }

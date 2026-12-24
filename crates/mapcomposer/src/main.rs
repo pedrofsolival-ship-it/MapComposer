@@ -5,8 +5,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use mapcomposer_comum::mapa::{Imagem, Mapa};
-use mapcomposer_comum::medida::{comparacao, medir};
+use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
+use mapcomposer_issprom::{fixo, norma};
 
 const AJUDA: &str = "Uso: mapcomposer acertar --mapa ENTRADA.omap --imagem IMAGEM.png --ppp N [opções]
 
@@ -16,10 +17,11 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --passos LETRAS        r: acerto fino (por omissão, rr)
+  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrcc)
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
-  --desenho FICHEIRO     PNG com o mapa desenhado";
+  --desenho FICHEIRO     PNG com o mapa desenhado
+  --relatorio N          os N símbolos com mais erro";
 
 struct Opcoes(HashMap<String, String>);
 
@@ -53,17 +55,24 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     let objetos = ficheiro.objetos(ppp);
     let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), &objetos, ppp)?;
     mapa.aprender_cores();
+    let norma = norma();
     let mostrar = |mapa: &Mapa, passo: &str| {
         let m = medir(mapa, &mapa.desenhar());
         println!("{passo:8} erro {:.3} % (falta {:.3}, sobra {:.3}, sem folga {:.3}), {} objetos, {:.1} s", m.erro,
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or("rr").chars() {
+    for passo in o.opcional("passos").unwrap_or("rrcc").chars() {
         match passo {
             'r' => {
-                mapa.refinar(1, None, &|_| false);
+                mapa.refinar(1, None, &fixo);
             }
+            'c' => {
+                let (contas, mexidos) = mapa.conferir(&norma, &fixo);
+                println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
+                mapa.refinar(1, Some(mexidos), &fixo);
+            }
+            '1'..='8' => mapa.amostrar(passo as usize - '0' as usize, passo < '4'),
             p => return Err(format!("Passo desconhecido: {p}")),
         }
         mostrar(&mapa, &passo.to_string());
@@ -72,6 +81,11 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
         ficheiro.gravar(saida, &mapa.objetos(), ppp)?;
     }
     let desenho = mapa.desenhar();
+    if let Some(n) = o.opcional("relatorio").and_then(|n| n.parse().ok()) {
+        for (codigo, erro, objetos) in por_simbolo(&mapa, &desenho).into_iter().take(n) {
+            println!("{codigo:8} {erro:.3} %  {objetos} objetos");
+        }
+    }
     if let Some(saida) = o.opcional("comparacao") {
         comparacao(&mapa, &desenho).gravar(saida)?;
     }

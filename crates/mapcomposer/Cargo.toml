@@ -7,4 +7,4 @@ edition.workspace = true
 [dependencies]
 image.workspace = true
 mapcomposer-comum = { path = "../comum" }
-rayon.workspace = true
+mapcomposer-issprom = { path = "../issprom" }

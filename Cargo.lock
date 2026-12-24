@@ -141,7 +141,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "mapcomposer-comum",
- "rayon",
+ "mapcomposer-issprom",
 ]
 
 [[package]]
@@ -151,6 +151,13 @@ dependencies = [
  "image",
  "rayon",
  "xmltree",
+]
+
+[[package]]
+name = "mapcomposer-issprom"
+version = "0.1.0"
+dependencies = [
+ "mapcomposer-comum",
 ]
 
 [[package]]

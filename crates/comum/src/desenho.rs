@@ -1,4 +1,4 @@
-//! Desenha os objetos com cada píxel dividido em FINO × FINO partes.
+//! Desenha os objetos com cada píxel dividido em partes iguais.
 //!
 //! Cada parte fica com a prioridade da cor que está por cima; as cores só entram no fim.
 
@@ -6,6 +6,7 @@ use crate::geometria::*;
 use crate::omap::Tipo;
 use crate::simbolos::{Cor, Meio, Ponta, Simbolo, SimboloLinha, SimboloPonto};
 
+/// Subdivisões de cada lado do píxel, por omissão.
 pub const FINO: usize = 4;
 /// Prioridade onde não há nada desenhado.
 pub const VAZIO: u8 = 255;
@@ -83,20 +84,22 @@ impl Janela {
 #[derive(Clone)]
 pub struct Tela {
     pub janela: Janela,
+    /// Subdivisões de cada lado do píxel.
+    pub fino: usize,
     pub v: Vec<u8>,
 }
 
 impl Tela {
-    pub fn vazia(janela: Janela) -> Self {
-        Tela { janela, v: vec![VAZIO; janela.pixeis() * FINO * FINO] }
+    pub fn vazia(janela: Janela, fino: usize) -> Self {
+        Tela { janela, fino, v: vec![VAZIO; janela.pixeis() * fino * fino] }
     }
 
     pub fn largura(&self) -> usize {
-        self.janela.largura() * FINO
+        self.janela.largura() * self.fino
     }
 
     pub fn altura(&self) -> usize {
-        self.janela.altura() * FINO
+        self.janela.altura() * self.fino
     }
 
     pub fn limpar(&mut self) {
@@ -105,7 +108,7 @@ impl Tela {
 
     /// Passa um ponto para subdivisões: os centros ficam nos números inteiros.
     fn fina(&self, p: Ponto) -> Ponto {
-        let f = FINO as f64;
+        let f = self.fino as f64;
         [(p[0] - self.janela.x0 as f64 + 0.5) * f - 0.5, (p[1] - self.janela.y0 as f64 + 0.5) * f - 0.5]
     }
 
@@ -150,14 +153,14 @@ impl Tela {
                 }
             }
             Figura::Disco(c, r) => {
-                let (c, r) = (self.fina(*c), r * FINO as f64);
+                let (c, r) = (self.fina(*c), r * self.fino as f64);
                 for y in linhas(c[1] - r, c[1] + r) {
                     let m = (r * r - (y as f64 - c[1]).powi(2)).max(0.0).sqrt();
                     self.risca(y, c[0] - m, c[0] + m, forma.cor);
                 }
             }
             Figura::Coroa(c, fora, dentro) => {
-                let (c, r, d) = (self.fina(*c), fora * FINO as f64, dentro * FINO as f64);
+                let (c, r, d) = (self.fina(*c), fora * self.fino as f64, dentro * self.fino as f64);
                 for y in linhas(c[1] - r, c[1] + r) {
                     let dy = (y as f64 - c[1]).powi(2);
                     let m = (r * r - dy).max(0.0).sqrt();
@@ -231,11 +234,16 @@ impl Tela {
 pub struct Desenhador {
     /// Píxeis por milésimo de milímetro.
     pub k: f64,
+    /// Se não for zero, a largura de cada traço é um múltiplo inteiro desta medida, em píxeis.
+    ///
+    /// Alguns programas desenham com o dobro da resolução, com penas de largura inteira, e reduzem
+    /// depois a imagem a metade.
+    pub grao: f64,
 }
 
 impl Desenhador {
     pub fn novo(ppp: f64) -> Self {
-        Desenhador { k: ppp / 25400.0 }
+        Desenhador { k: ppp / 25400.0, grao: 0.0 }
     }
 
     pub fn objeto(&self, s: &Simbolo, tipo: Tipo, aneis: &[Anel], angulo: f64) -> Vec<Forma> {
@@ -345,6 +353,7 @@ impl Desenhador {
     #[allow(clippy::too_many_arguments)]
     fn traco(&self, cor: Cor, pontos: &[Ponto], largura: f64, fechado: bool, ponta: Ponta, redonda: bool, saida: &mut Vec<Forma>) {
         let Some(cor) = cor.filter(|_| largura > 0.0) else { return };
+        let largura = if self.grao > 0.0 { (largura / self.grao).round().max(1.0) * self.grao } else { largura };
         let mut p: Vec<Ponto> = Vec::with_capacity(pontos.len());
         for &q in pontos {
             if p.last().is_none_or(|a| norma(menos(q, *a)) > 0.5 * self.k) {
@@ -513,7 +522,7 @@ mod testes {
     }
 
     fn partes(f: &[Forma]) -> f64 {
-        let mut t = Tela::vazia(janela(60));
+        let mut t = Tela::vazia(janela(60), FINO);
         f.iter().for_each(|f| t.pintar(f));
         t.v.iter().filter(|&&v| v != VAZIO).count() as f64 / (FINO * FINO) as f64
     }
@@ -541,7 +550,7 @@ mod testes {
 
     #[test]
     fn um_traco_tem_a_largura_e_a_quina_certas() {
-        let d = Desenhador { k: 1.0 };
+        let d = Desenhador { k: 1.0, grao: 0.0 };
         let mut f = Vec::new();
         d.traco(Some(2), &[[9.5, 9.5], [39.5, 9.5], [39.5, 39.5]], 4.0, false, Ponta::Reta, false, &mut f);
         assert!((partes(&f) - (32.0 * 4.0 + 28.0 * 4.0)).abs() < 1.0, "{}", partes(&f));

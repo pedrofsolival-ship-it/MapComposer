@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Janela, Tela, FINO};
+use crate::desenho::{Janela, Tela};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
@@ -129,11 +129,11 @@ impl<'a> Zona<'a> {
 
     /// Pinta um objeto por cima do que está em volta, numa parte da janela.
     fn pintar(&self, peca: &Peca, parte: Janela) -> Tela {
-        let mut tela = Tela::vazia(parte);
+        let mut tela = Tela::vazia(parte, self.mapa.fino);
         peca.formas.iter().for_each(|f| tela.pintar(f));
         let j = self.em_volta.janela;
         let (l, lt) = (tela.largura(), self.em_volta.largura());
-        let (dx, dy) = ((parte.x0 - j.x0) as usize * FINO, (parte.y0 - j.y0) as usize * FINO);
+        let (dx, dy) = ((parte.x0 - j.x0) as usize * tela.fino, (parte.y0 - j.y0) as usize * tela.fino);
         for (y, linha) in tela.v.chunks_exact_mut(l).enumerate() {
             let inicio = (y + dy) * lt + dx;
             for (a, b) in linha.iter_mut().zip(&self.em_volta.v[inicio..inicio + l]) {
@@ -146,20 +146,20 @@ impl<'a> Zona<'a> {
     /// Píxeis cuja cor muda entre dois desenhos da mesma parte, por ordem, e quanto.
     fn mudanca(&self, antes: &Tela, depois: &Tela, peso: f32) -> Esparso {
         let (parte, j) = (antes.janela, self.em_volta.janela);
-        let l = parte.largura();
-        let peso = peso / (FINO * FINO) as f32;
+        let (l, fino) = (parte.largura(), antes.fino);
+        let peso = peso / (fino * fino) as f32;
         let mut saida = Vec::new();
         let mut linha = vec![[0.0f32; 3]; l];
         let mut mexida = vec![false; l];
         for y in 0..parte.altura() {
-            let faixa = y * FINO * l * FINO..(y + 1) * FINO * l * FINO;
+            let faixa = y * fino * l * fino..(y + 1) * fino * l * fino;
             let (a, b) = (&antes.v[faixa.clone()], &depois.v[faixa]);
             if a == b {
                 continue;
             }
             for (i, (p, q)) in a.iter().zip(b).enumerate() {
                 if p != q {
-                    let x = i % (l * FINO) / FINO;
+                    let x = i % (l * fino) / fino;
                     let (c, d) = (&self.mapa.cores[*p as usize], &self.mapa.cores[*q as usize]);
                     for e in 0..3 {
                         linha[x][e] += (d[e] - c[e]) * peso;
@@ -256,7 +256,7 @@ impl Vista<'_> {
         let local = Local::novo(peca, grupo, janela, mapa, &mut em_volta);
         let partes: Vec<Option<Janela>> = caixas.iter().map(|c| mapa.janela(*c)).collect();
         let mut trabalho = local.peca(peca, &peca.aneis, mapa);
-        let vazia = Tela::vazia(Janela { x0: 0, y0: 0, x1: 0, y1: 0 });
+        let vazia = Tela::vazia(Janela { x0: 0, y0: 0, x1: 0, y1: 0 }, mapa.fino);
         let mut zona = Zona { mapa, em_volta, atual: vazia, resto: Vec::new() };
         let tela = zona.pintar(&trabalho, janela);
         zona = Zona::nova(mapa, zona.em_volta, tela);

@@ -77,7 +77,47 @@ pub fn erro_do_pixel(a: [f32; 3], b: [f32; 3]) -> f32 {
     (d.min(LIMITE) / LIMITE).powi(2)
 }
 
-/// Janela com tudo.
-pub fn tudo(mapa: &Mapa) -> Janela {
-    Janela { x0: 0, y0: 0, x1: mapa.imagem.largura as i32, y1: mapa.imagem.altura as i32 }
+/// Erro atribuído a cada símbolo: (código, percentagem do mapa, objetos), do maior para o menor.
+///
+/// Cada píxel errado conta para o objeto mais pequeno que lhe toca; as áreas só contam se não houver outro.
+pub fn por_simbolo(mapa: &Mapa, desenho: &Imagem) -> Vec<(String, f64, usize)> {
+    let dif = diferencas(mapa, desenho);
+    let l = mapa.imagem.largura;
+    let mut dono: Vec<(f64, u32)> = vec![(f64::MAX, u32::MAX); dif.len()];
+    for (i, p) in mapa.pecas.iter().enumerate() {
+        let Some(p) = p else { continue };
+        let Some(j) = mapa.janela(p.caixa.alargar(1.5)) else { continue };
+        let peso = p.caixa.tamanho() * if p.tipo == crate::omap::Tipo::Area { 1e6 } else { 1.0 };
+        // Por faixas, para os objetos grandes não pedirem telas enormes.
+        for y0 in (j.y0..j.y1).step_by(64) {
+            let faixa = Janela { y0, y1: (y0 + 64).min(j.y1), ..j };
+            let mut tela = crate::desenho::Tela::vazia(Janela { y0: (faixa.y0 - 1).max(0), y1: (faixa.y1 + 1).min(mapa.imagem.altura as i32), ..faixa }, 1);
+            p.formas.iter().for_each(|f| tela.pintar(f));
+            let largura = tela.largura();
+            for (k, _) in tela.v.iter().enumerate().filter(|(_, v)| **v != crate::desenho::VAZIO) {
+                let (x, y) = (tela.janela.x0 + (k % largura) as i32, tela.janela.y0 + (k / largura) as i32);
+                for (u, v) in [(x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                    if u >= 0 && v >= 0 && (u as usize) < l && (v as usize) < mapa.imagem.altura {
+                        let q = v as usize * l + u as usize;
+                        if dif[q] & 3 != 0 && dono[q].0 > peso {
+                            dono[q] = (peso, i as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let total = medir(mapa, desenho).erro;
+    let errados = dif.iter().filter(|d| **d & 3 != 0).count().max(1) as f64;
+    let mut contas: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+    for p in mapa.pecas.iter().flatten() {
+        contas.entry(p.codigo.to_string()).or_default().1 += 1;
+    }
+    for (d, _) in dono.iter().zip(&dif).filter(|(_, d)| **d & 3 != 0) {
+        let codigo = mapa.pecas.get(d.1 as usize).and_then(|p| p.as_ref()).map_or("nenhum".into(), |p| p.codigo.to_string());
+        contas.entry(codigo).or_default().0 += 1;
+    }
+    let mut lista: Vec<_> = contas.into_iter().map(|(c, (n, objetos))| (c, total * n as f64 / errados, objetos)).collect();
+    lista.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    lista
 }
