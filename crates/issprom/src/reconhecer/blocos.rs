@@ -440,16 +440,17 @@ fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64, formas: &[(&'static str, [P
     // Um triângulo maior apanha sempre mais preto: só ganha se estiver tão cheio como o mais pequeno.
     let vazios: Vec<f64> = formas.iter().map(|(_, t)| 0.3 * area(t)).collect();
     // Só se afinam as posições que à partida são as mais prometedoras.
-    let mut partidas: Vec<(f64, usize, f64)> = formas.iter().enumerate()
-        .flat_map(|(k, (_, t))| giros.iter().map(move |&g| (k, t, g)))
-        .map(|(k, t, g)| (nota(t, [p[0], p[1], g]) - vazios[k], k, g)).collect();
-    partidas.sort_by(|a, b| b.0.total_cmp(&a.0));
-    partidas.truncate(12);
+    let partidas = formas.iter().enumerate().flat_map(|(k, (_, t))| {
+        let mut desta: Vec<(f64, usize, f64)> = giros.iter().map(|&g| (nota(t, [p[0], p[1], g]), k, g)).collect();
+        desta.sort_by(|a, b| b.0.total_cmp(&a.0));
+        desta.truncate(3);
+        desta
+    });
     let mut melhor: Option<(f64, usize, [f64; 3])> = None;
     for (inicial, k, giro) in partidas {
         let (t, vazio) = (&formas[k].1, vazios[k]);
         let mut v = [p[0], p[1], giro];
-        let mut atual = inicial + vazio;
+        let mut atual = inicial;
         for passo in [2.0, 1.0, 0.5] {
             loop {
                 let antes = atual;
