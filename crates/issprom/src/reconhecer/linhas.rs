@@ -570,7 +570,7 @@ impl Procura<'_> {
             let grupos: Vec<Vec<Peca>> = achados.into_iter().filter_map(|o| mapa.peca_de(o).ok()).filter(|p| {
                 !self.atravessado(p.caixa.centro())
             }).map(|p| vec![p]).collect();
-            mapa.escolher(&grupos, |p| 0.35 * p.caixa.tamanho());
+            mapa.escolher(&grupos, |p| 0.82 * blocos::area_do_triangulo(&p.codigo).unwrap_or(0.0) * self.mm * self.mm);
         }
         let livre = preto.mascara.menos(&self.explicado(mapa));
         let ja: Vec<Objeto> = mapa.pecas.iter().flatten().filter(|p| p.tipo == Tipo::Ponto).map(|p| {

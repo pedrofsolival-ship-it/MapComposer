@@ -75,13 +75,20 @@ impl Observada {
     /// Tira da imagem o que a máscara indica e os meios-tons à volta. Fica a cor de área mais próxima ou,
     /// se dos dois lados houver o mesmo traço, a dele (o preto imprime-se por cima de tudo).
     fn apagar(&mut self, riscas: &Mascara) {
+        self.apagar_menos(riscas, &[]);
+    }
+
+    /// O mesmo, mas ficam como estão os píxeis entre as riscas que têm uma das cores `fundos`, lisa: não pode ser
+    /// de nenhum meio-tom delas.
+    fn apagar_menos(&mut self, riscas: &Mascara, fundos: &[Cor]) {
         const ESCURO: f32 = 0.8;
         let claras = riscas.v.iter().zip(&self.cores.v).find(|(r, _)| **r).is_some_and(|(_, c)| *c == Cor::Branco);
-        let tirar = riscas.dilatar(2.3).com(&self.claridade, |m, c| m && c > 90.0).ou(riscas);
         let lisa = self.rgb.com(&self.cores, |c, cor| {
             let p = self.paleta.de(cor);
             !cor.de_traco() && (0..3).all(|e| (c[e] - p[e]).abs() < 9.0)
         });
+        let fundo = self.cores.com(&lisa, |c, lisa| lisa && fundos.contains(&c));
+        let tirar = riscas.dilatar(2.3).com(&self.claridade, |m, c| m && c > 90.0).menos(&fundo).ou(riscas);
         let origem = origens(&tirar, &lisa, (3.0 * self.mm) as i32);
         let longe = (0.35 * self.mm) as i32;
         // O que está à vista numa direção, a seguir ao que se apaga.

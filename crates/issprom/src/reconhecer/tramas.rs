@@ -62,6 +62,9 @@ struct Riscas {
 const RISCAS_VERDES: [Riscas; 2] = [Riscas { codigo: "409", passo: 0.42, espessura: 0.30, comprida: 0.8 }, Riscas { codigo: "407", passo: 0.84, espessura: 0.30, comprida: 1.4 }];
 const RISCAS_AZUIS: [Riscas; 2] = [Riscas { codigo: "308", passo: 0.38, espessura: 0.22, comprida: 0.4 }, Riscas { codigo: "307.1", passo: 0.50, espessura: 0.36, comprida: 0.4 }];
 
+/// As cores de área que não se confundem com os meios-tons das riscas verdes e azuis.
+const FUNDOS_DAS_RISCAS: [Cor; 5] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
+
 /// Encontra as tramas e tira-as da imagem.
 pub fn extrair(o: &mut Observada) -> Vec<Trama> {
     let mm = o.mm;
@@ -78,12 +81,12 @@ pub fn extrair(o: &mut Observada) -> Vec<Trama> {
     }
     let verde = o.rgb.de(|c| c[1] - c[0].max(c[2]) > 12.0 && c[1] > 120.0);
     for (t, zona, riscas) in riscas(&verde, &RISCAS_VERDES, mm) {
-        o.apagar(&riscas);
+        o.apagar_menos(&riscas, &FUNDOS_DAS_RISCAS);
         saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, cantos: None, zona });
     }
     let azul = o.rgb.de(|c| c[2] - c[0] > 60.0 && c[2] >= c[1] - 5.0).transposta();
     for (t, zona, riscas) in riscas(&azul, &RISCAS_AZUIS, mm) {
-        o.apagar(&riscas.transposta());
+        o.apagar_menos(&riscas.transposta(), &FUNDOS_DAS_RISCAS);
         saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, cantos: None, zona: zona.transposta() });
     }
     saida
@@ -614,6 +617,8 @@ pub fn encostar(t: &Trama, superficies: &Manchas) -> Mascara {
 
 #[cfg(test)]
 mod testes {
+    use mapcomposer_comum::mapa::Imagem;
+
     use super::*;
 
     /// Riscas horizontais cortadas por dois lados inclinados, como numa passagem.
@@ -652,5 +657,31 @@ mod testes {
         };
         assert_eq!(achadas([30, 26, 20]), 1);
         assert_eq!(achadas([12, 10, 8]), 0);
+    }
+
+    #[test]
+    fn o_fundo_entre_as_riscas_fica_como_esta() {
+        // Uma área branca com as riscas da vegetação 409, tão juntas que entre elas só há quatro píxeis lisos.
+        let (l, a, passo) = (200, 200, 0.42 * 19.5);
+        let rgb = (0..l * a).map(|k| {
+            let (x, y) = (k % l, k / l);
+            if !(60..140).contains(&x) || !(50..150).contains(&y) {
+                return [255, 220, 160];
+            }
+            match (x as f64 - 60.0).rem_euclid(passo) {
+                d if d < 1.0 => [172, 230, 191],
+                d if d < 3.0 => [34, 181, 87],
+                d if d < 4.0 => [172, 230, 191],
+                _ => [255; 3],
+            }
+        }).collect();
+        let (mut o, k) = Observada::nova(&Imagem { largura: l, altura: a, rgb }, 495.3);
+        assert_eq!(k, 1);
+        assert_eq!(extrair(&mut o).iter().map(|t| &*t.codigo).collect::<Vec<_>>(), ["409"]);
+        for y in 53..147 {
+            for x in 63..137 {
+                assert_eq!(o.cores.em(x, y), Some(Cor::Branco), "em {x}, {y}");
+            }
+        }
     }
 }

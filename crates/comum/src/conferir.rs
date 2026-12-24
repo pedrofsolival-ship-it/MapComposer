@@ -411,6 +411,9 @@ impl Conferente<'_> {
         // Um tracejado com as falhas um pouco ao lado fica pior do que uma linha contínua, mas é um tracejado.
         if tracejado(&peca).is_some() && self.falhas_a_vista(&peca) {
             candidatos.retain(|c| tracejado(c).is_some());
+        } else {
+            // E só há tracejados onde se virem as falhas, ainda que tenham a largura mais certa.
+            candidatos.retain(|c| tracejado(c).is_none() || self.falhas_a_vista(c));
         }
         if candidatos.is_empty() {
             return;
