@@ -116,7 +116,7 @@ A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica 
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
 | Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% a 0,53% |
 | O mesmo, com a largura dos traços a mudar com a direção | 0,59% |
-| Imagem de ensaio | 0,62% |
+| Imagem de ensaio | 0,63% |
 
 Na imagem de ensaio veem-se as duas deformações:
 
