@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use super::blocos::{self, Pontilhado};
 use super::cores::Cor;
 use super::escadas;
+use super::taludes;
 use super::tracos::{continuar, mediana, tracar, Traco};
 use super::Observada;
 use crate::simbolos::{BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
@@ -302,12 +303,45 @@ impl Procura<'_> {
         m.dilatar(1.5)
     }
 
+    /// Junta ao mapa os taludes que se confirmem no desenho e devolve os traços que não são deles.
+    fn taludes(&self, tracos: Vec<Traco>, mapa: &mut Mapa) -> Vec<Traco> {
+        let mm = self.mm;
+        let (taludes, mut resto) = taludes::separar(tracos, mm);
+        let liso = Procura { ajuste: Ajuste { angulo: 50.0, tolerancia: 0.06 * mm, ..self.ajuste }, ..*self };
+        let grupos: Vec<Vec<Peca>> = taludes.iter().map(|t| {
+            // A posição dos riscos depende do sítio onde a linha começa.
+            [0.0, 0.08, -0.08].iter().filter_map(|d| {
+                let mut linha = t.linha.clone();
+                let n = (d * mm).abs().round() as usize;
+                if *d > 0.0 {
+                    linha = linha.parte(n.min(linha.pontos.len() - 2), linha.pontos.len());
+                } else {
+                    let u = linha.direcao(false, (0.4 * mm) as usize);
+                    (1..=n).for_each(|k| {
+                        linha.pontos.insert(0, soma(t.linha.pontos[0], vezes(u, k as f64)));
+                        linha.larguras.insert(0, linha.larguras[0]);
+                    });
+                }
+                mapa.peca_de(Objeto { codigo: t.codigo.into(), tipo: Tipo::Linha, aneis: vec![liso.linha(&linha)], angulo: 0.0 }).ok()
+            }).collect()
+        }).collect();
+        for (t, feito) in taludes.into_iter().zip(mapa.escolher(&grupos, |_| 6.0)) {
+            if feito.is_none() {
+                resto.push(t.linha);
+                resto.extend(t.riscos);
+            }
+        }
+        resto
+    }
+
     fn castanhos(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
         let mm = self.mm;
         let castanho = Pintura::de(self.o, superficies, Cor::Castanho);
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::Azul, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
         let mascara = castanho.mascara.so_manchas(true, |m| m.area as f64 >= 0.02 * mm * mm);
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
+        let mut tracos = self.taludes(tracos, mapa);
+        tracos.retain(|t| t.comprimento() > 0.2 * mm);
         let (compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
         let liso = Procura { ajuste: Ajuste { angulo: 65.0, tolerancia: 0.04 * mm, ..self.ajuste }, ..*self };
         let codigos = |t: &Traco| {

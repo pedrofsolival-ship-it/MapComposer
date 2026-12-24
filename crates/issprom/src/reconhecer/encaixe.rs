@@ -170,7 +170,10 @@ impl Observada {
     /// Árvores (417), arbustos (418) e outros objetos de vegetação (419).
     pub fn procurar_vegetacao(&self) -> Vec<Achado> {
         let mm = self.mm;
-        let verde = self.tinta(Cor::Verde, 30.0, 100.0);
+        // Há mapas com árvores de outro verde, mais escuro e sem azul.
+        let verde = self.tinta(Cor::Verde, 30.0, 100.0).com(&self.rgb, |v, c| {
+            v.max(((c[1] - c[0] - 20.0).min(c[1] - c[2] - 60.0) / 40.0).clamp(0.0, 1.0))
+        });
         let mut achados: Vec<Achado> = Vec::new();
         if verde.v.iter().all(|&v| v < 0.9) || self.largura().min(self.altura()) < (2.0 * mm) as usize {
             return achados;

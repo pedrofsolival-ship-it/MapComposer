@@ -10,6 +10,7 @@ pub mod cores;
 pub mod encaixe;
 mod escadas;
 mod linhas;
+mod taludes;
 mod tracos;
 
 use mapcomposer_comum::geometria::{Anel, Vertice};
@@ -87,9 +88,10 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> Resultado<V
     achados.extend(o.procurar_aros());
     achados.extend(o.procurar_cruzes());
     achados.extend(o.procurar_agua());
-    let superficies = areas::mapa_de_areas(&o.cores, &o.escondido(&achados), o.mm);
+    let escondido = o.escondido(&achados);
+    let superficies = areas::mapa_de_areas(&o.cores, &escondido, o.mm);
 
-    let mut objetos: Vec<Objeto> = areas::extrair_areas(&superficies, o.mm).into_iter()
+    let mut objetos: Vec<Objeto> = areas::extrair_areas(&superficies, &escondido, o.mm).into_iter()
         .filter(|a| a.0 != "405") // o papel já é branco
         .map(|(codigo, aneis)| Objeto { codigo: codigo.into(), tipo: Tipo::Area, aneis, angulo: 0.0 }).collect();
     objetos.extend(achados.iter().map(|a| Objeto {
@@ -99,7 +101,9 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> Resultado<V
     let ampliada = Imagem { largura: o.largura(), altura: o.altura(), rgb: o.rgb.v.iter().map(|c| c.map(|v| v.round() as u8)).collect() };
     let mut mapa = Mapa::novo(ampliada, None, ficheiro.conjunto.clone(), &objetos, ppp * k as f64)?;
     mapa.amostrar(2, false);
-    mapa.aprender_cores();
+    // Os traços ainda não estão no mapa: a cor deles vem da paleta.
+    let da_paleta = [("101", Cor::Castanho), ("305", Cor::Azul), ("410", Cor::Verde), ("708", Cor::RoxoEscuro)];
+    mapa.aprender_cores_sabendo(&da_paleta.map(|(codigo, cor)| (codigo, o.paleta.de(cor))));
     linhas::acrescentar(&o, &superficies, &mut mapa);
 
     let mut objetos = mapa.objetos();

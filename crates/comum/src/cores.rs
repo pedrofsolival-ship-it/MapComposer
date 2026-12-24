@@ -94,6 +94,11 @@ impl Mapa {
 
     /// Dá a cada tinta do mapa a cor que ela tem na imagem, medida onde o desenho a põe lisa.
     pub fn aprender_cores(&mut self) {
+        self.aprender_cores_sabendo(&[]);
+    }
+
+    /// O mesmo, com a cor já conhecida de alguns símbolos, para quando o desenho ainda não os tem.
+    pub fn aprender_cores_sabendo(&mut self, sabidas: &[(&str, Rgb)]) {
         let amostras = self.amostras_das_cores();
         // As cores que o mapa imprime de forma igual partilham a medida, se lhes faltarem amostras.
         let mut grupos: HashMap<[u8; 3], Vec<[u8; 3]>> = HashMap::new();
@@ -111,8 +116,12 @@ impl Mapa {
                 medidas.insert(t, mediana(lisas));
             }
         }
+        let sabidas: HashMap<[u8; 3], Rgb> = sabidas.iter().filter_map(|&(codigo, cor)| {
+            Some((impressa(self.conjunto.por_codigo.get(codigo)?.cor_principal()? as Tinta), cor))
+        }).collect();
         for p in self.conjunto.cores.keys().map(|&p| p as Tinta).chain([VAZIO]) {
-            let medida = grupos.get(&impressa(p)).filter(|g| g.len() >= 12).map(|g| mediana(g));
+            let medida = grupos.get(&impressa(p)).filter(|g| g.len() >= 12).map(|g| mediana(g))
+                .or_else(|| sabidas.get(&impressa(p)).copied());
             medidas.entry(p).or_insert_with(|| medida.unwrap_or_else(|| *self.cores.de(p)));
         }
         self.cores = Cores::de_medidas(&medidas, &self.desenhador);

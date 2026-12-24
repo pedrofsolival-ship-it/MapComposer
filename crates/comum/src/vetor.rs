@@ -17,7 +17,7 @@ pub struct Ajuste {
 }
 
 /// Reta ajustada: um ponto, a direção e o maior afastamento.
-fn reta(p: &[Ponto]) -> (Ponto, Ponto, f64) {
+pub fn reta(p: &[Ponto]) -> (Ponto, Ponto, f64) {
     let n = p.len() as f64;
     let c = vezes(p.iter().fold([0.0; 2], |a, &b| soma(a, b)), 1.0 / n);
     let (mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0);
