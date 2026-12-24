@@ -871,7 +871,8 @@ impl Procura<'_> {
         let mut compridos = continuar_aos_bocados(compridos, &tapado.ou(&castanho.mascara), &castanho.mascara, mm);
         if compridos.len() < antes {
             let perto = |t: &Traco| { let p = t.pontos[t.pontos.len() / 2]; compridos.iter().any(|c| c.pontos.iter().any(|&q| norma(menos(p, q)) < 0.22 * mm)) };
-            curtos.retain(|t| !perto(t) || !tapado.dilatar(1.5).perto(t.pontos[0]) || !tapado.dilatar(1.5).perto(t.pontos[t.pontos.len() - 1]));
+            let junto = tapado.dilatar(1.5);
+            curtos.retain(|t| !junto.perto(t.pontos[0]) || !junto.perto(t.pontos[t.pontos.len() - 1]) || !perto(t));
         }
         // Um traço curto encostado a uma curva mostra o lado que desce. No encontro dos dois, o meio do traço da
         // curva foge para o lado dele: passa-se a direito.
@@ -957,6 +958,30 @@ impl Procura<'_> {
         mapa.escolher(&grupos, |_| 8.0);
     }
 
+    /// Onde começa e acaba cada parte de um meridiano. Continua por baixo do que o tapa, e só se interrompe
+    /// onde se vê que não está lá.
+    fn seguir_meridiano(&self, x: f64, azul: &Mascara, tapado: &Mascara) -> Vec<[f64; 2]> {
+        let mm = self.mm;
+        let mut partes: Vec<[f64; 2]> = Vec::new();
+        // Desde o último píxel azul: quantos sem nada à vista, e quantos ao todo.
+        let (mut vazios, mut sem_azul) = (f64::MAX, f64::MAX);
+        for y in 0..self.o.altura() {
+            let y = y as f64;
+            if [-1.0, 0.0, 1.0].iter().any(|d| azul.perto([x + d, y])) {
+                match partes.last_mut() {
+                    Some(p) if vazios < 0.35 * mm && sem_azul < 4.0 * mm => p[1] = y,
+                    _ => partes.push([y, y]),
+                }
+                (vazios, sem_azul) = (0.0, 0.0);
+            } else {
+                sem_azul += 1.0;
+                vazios += f64::from(u8::from(!tapado.perto([x, y])));
+            }
+        }
+        partes.retain(|p| p[1] - p[0] > 0.5 * mm);
+        partes
+    }
+
     fn azuis(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
         let mm = self.mm;
         let azul = Pintura::de(self.o, superficies, Cor::Azul);
@@ -966,7 +991,7 @@ impl Procura<'_> {
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
         let tracos = continuar(tracar(&mascara, &azul.cobertura, mm), &tapado, mm, 0.3, 1.2);
         let mut norte: Vec<[f64; 3]> = Vec::new();
-        let mut agua = Vec::new();
+        let mut agua: Vec<(Vec<&'static str>, Traco)> = Vec::new();
         for t in tracos {
             let (p, q) = (t.pontos[0], t.pontos[t.pontos.len() - 1]);
             let mut xs: Vec<f64> = t.pontos.iter().map(|p| p[0]).collect();
@@ -990,6 +1015,15 @@ impl Procura<'_> {
         }
         let mut linhas = Vec::new();
         for mut m in meridianos {
+            let alto: f64 = m.iter().map(|t| t[2] - t[1]).sum();
+            if alto > 6.0 * mm {
+                // É de certeza um meridiano: segue-se a coluna toda, e o que lá houver de azul é dele.
+                let x = m.iter().map(|t| t[0] * (t[2] - t[1])).sum::<f64>() / alto;
+                let partes = self.seguir_meridiano(x, &mascara, &tapado);
+                agua = agua.into_iter().flat_map(|(codigos, t)| fora_da_coluna(t, x, &partes, mm).into_iter().map(move |t| (codigos.clone(), t))).collect();
+                linhas.extend(partes.into_iter().map(|p| vec![Vertice::em([x, p[0]], 0), Vertice::em([x, p[1]], 0)]));
+                continue;
+            }
             let x = m.iter().max_by(|a, b| (a[2] - a[1]).total_cmp(&(b[2] - b[1]))).unwrap()[0];
             m.sort_by(|a, b| a[1].total_cmp(&b[1]));
             let mut partes: Vec<[f64; 2]> = Vec::new();
@@ -1012,6 +1046,29 @@ impl Procura<'_> {
         let liso = Procura { ajuste: Ajuste { angulo: 55.0, ..self.ajuste }, ..*self };
         liso.escolher(mapa, agua);
     }
+}
+
+/// O que resta de um traço de água depois de tirado o que vai ao longo de um meridiano. Só cruzá-lo não conta.
+fn fora_da_coluna(t: Traco, x: f64, partes: &[[f64; 2]], mm: f64) -> Vec<Traco> {
+    let n = t.pontos.len();
+    let na_coluna = |k: usize| {
+        let p = t.pontos[k];
+        (p[0] - x).abs() < 0.14 * mm && partes.iter().any(|a| a[0] - 1.0 <= p[1] && p[1] <= a[1] + 1.0)
+    };
+    let (mut saida, mut inicio, mut k) = (Vec::new(), 0, 0);
+    while k < n {
+        let fim = (k..n).find(|&i| !na_coluna(i)).unwrap_or(n);
+        if fim - k > (0.7 * mm) as usize {
+            saida.push((inicio, k));
+            inicio = fim;
+        }
+        k = fim.max(k + 1);
+    }
+    if saida.is_empty() {
+        return vec![t];
+    }
+    saida.push((inicio, n));
+    saida.into_iter().filter(|(a, b)| (b - a) as f64 > 0.6 * mm).map(|(a, b)| t.parte(a, b)).collect()
 }
 
 /// Traço que mostra o lado que desce: em que curva está, em que ponto dela, e o ângulo.

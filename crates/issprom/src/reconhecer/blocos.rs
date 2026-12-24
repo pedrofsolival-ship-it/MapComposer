@@ -438,33 +438,38 @@ fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64, formas: &[(&'static str, [P
     let lado = |t: &[Ponto; 3], a: usize, b: usize| menos(t[b], t[a]);
     let area = |t: &[Ponto; 3]| (lado(t, 0, 1)[0] * lado(t, 0, 2)[1] - lado(t, 0, 1)[1] * lado(t, 0, 2)[0]).abs() / 2.0 * mm * mm;
     // Um triângulo maior apanha sempre mais preto: só ganha se estiver tão cheio como o mais pequeno.
+    let vazios: Vec<f64> = formas.iter().map(|(_, t)| 0.3 * area(t)).collect();
+    // Só se afinam as posições que à partida são as mais prometedoras.
+    let mut partidas: Vec<(f64, usize, f64)> = formas.iter().enumerate()
+        .flat_map(|(k, (_, t))| giros.iter().map(move |&g| (k, t, g)))
+        .map(|(k, t, g)| (nota(t, [p[0], p[1], g]) - vazios[k], k, g)).collect();
+    partidas.sort_by(|a, b| b.0.total_cmp(&a.0));
+    partidas.truncate(12);
     let mut melhor: Option<(f64, usize, [f64; 3])> = None;
-    for (k, (_, t)) in formas.iter().enumerate() {
-        let vazio = 0.3 * area(t);
-        for &giro in giros {
-            let mut v = [p[0], p[1], giro];
-            let mut atual = nota(t, v);
-            for passo in [2.0, 1.0, 0.5] {
-                loop {
-                    let antes = atual;
-                    for (i, escala) in [(0, 1.0), (1, 1.0), (2, 0.1)] {
-                        for sinal in [passo * escala, -passo * escala] {
-                            let mut novo = v;
-                            novo[i] += sinal;
-                            let n = nota(t, novo);
-                            if n > atual {
-                                (atual, v) = (n, novo);
-                            }
+    for (inicial, k, giro) in partidas {
+        let (t, vazio) = (&formas[k].1, vazios[k]);
+        let mut v = [p[0], p[1], giro];
+        let mut atual = inicial + vazio;
+        for passo in [2.0, 1.0, 0.5] {
+            loop {
+                let antes = atual;
+                for (i, escala) in [(0, 1.0), (1, 1.0), (2, 0.1)] {
+                    for sinal in [passo * escala, -passo * escala] {
+                        let mut novo = v;
+                        novo[i] += sinal;
+                        let n = nota(t, novo);
+                        if n > atual {
+                            (atual, v) = (n, novo);
                         }
                     }
-                    if atual <= antes {
-                        break;
-                    }
+                }
+                if atual <= antes {
+                    break;
                 }
             }
-            if melhor.is_none_or(|m| atual - vazio > m.0) {
-                melhor = Some((atual - vazio, k, v));
-            }
+        }
+        if melhor.is_none_or(|m| atual - vazio > m.0) {
+            melhor = Some((atual - vazio, k, v));
         }
     }
     let (n, k, v) = melhor?;
