@@ -3,6 +3,7 @@
 //! Os códigos com algarismos a mais (513.7, 515.9 e outros) são símbolos auxiliares, acrescentados
 //! ao ficheiro pelo reconhecimento.
 
+pub mod passos;
 pub mod reconhecer;
 pub mod simbolos;
 

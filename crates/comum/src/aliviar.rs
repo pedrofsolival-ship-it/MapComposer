@@ -12,6 +12,7 @@ use crate::conferir::Comparador;
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Vista};
 use crate::omap::Tipo;
+use crate::progresso::Conta;
 use crate::refino::Fixo;
 use crate::vetor::uma_curva;
 
@@ -177,7 +178,9 @@ impl Mapa {
             .filter(|&i| self.pecas[i].as_ref().is_some_and(|p| p.tipo != Tipo::Ponto && !fixo(p)))
             .collect();
         let mut mexidos = HashSet::new();
-        for lotes in self.zonas(&quais, 0) {
+        let zonas = self.zonas(&quais, 0);
+        let conta = Conta::nova(zonas.iter().map(Vec::len).sum());
+        for lotes in zonas {
             let resultados: Vec<_> = lotes.par_iter().map(|lote| {
                 let mut vista = self.vista();
                 for &i in lote {
@@ -186,6 +189,7 @@ impl Mapa {
                         vista.mudadas.insert(i, Some(Arc::new(nova)));
                     }
                 }
+                conta.mais_um();
                 vista.mudadas
             }).collect();
             for (i, peca) in resultados.into_iter().flatten() {

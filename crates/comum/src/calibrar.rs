@@ -14,6 +14,7 @@ use crate::conferir::{Comparador, GANHO};
 use crate::emendar::Simbolos;
 use crate::mapa::{Mapa, Peca};
 use crate::omap::{com_filhos_mut, Ficheiro};
+use crate::progresso::Conta;
 use crate::simbolos::{simbolo_isolado, simbolos_do_mapa, Simbolo};
 
 /// Objetos de cada símbolo que servem de amostra.
@@ -138,9 +139,11 @@ impl Mapa {
         }
         let elementos: Vec<Element> = simbolos_do_mapa(ficheiro.raiz())
             .filter(|s| s.attributes.get("code").and_then(|c| usos.get(c.as_str())).is_some_and(|u| u.len() >= 3)).cloned().collect();
+        let conta = Conta::nova(elementos.len());
         let resultados: Vec<(Element, Vec<Calibrada>)> = elementos.into_par_iter().map(|mut s| {
             let codigo = s.attributes["code"].clone();
             let mudancas = self.calibrar_simbolo(&mut s, &codigo, &usos[codigo.as_str()]);
+            conta.mais_um();
             (s, mudancas)
         }).filter(|(_, m)| !m.is_empty()).collect();
         self.trocar_simbolos(ficheiro, resultados.iter().map(|r| &r.0));

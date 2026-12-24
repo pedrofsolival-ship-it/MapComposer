@@ -14,6 +14,7 @@ use crate::desenho::{falhas_em, Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::{tipo_do_simbolo, Tipo};
+use crate::progresso::Conta;
 use crate::refino::{pegas, Fixo};
 use crate::simbolos::{Simbolo, Tracejado};
 
@@ -79,10 +80,13 @@ impl Mapa {
         let resto = self.mapa_do_erro();
         let ruido = self.medir_ruido(norma, fixo, &resto);
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| self.pecas[i].is_some()).collect();
-        for lotes in self.zonas(&todos, 0) {
+        let zonas = self.zonas(&todos, 0);
+        let conta = Conta::nova(zonas.iter().map(Vec::len).sum());
+        for lotes in zonas {
             let resultados: Vec<_> = lotes.par_iter().map(|lote| {
                 let mut c = Conferente { vista: self.vista(), norma, fixo, ruido: &ruido, resto: &resto, locais: HashMap::new() };
                 lote.iter().for_each(|&i| c.conferir(i));
+                conta.mais_um();
                 (c.vista.mudadas, c.vista.novas)
             }).collect();
             let (mudadas, novas): (Vec<_>, Vec<_>) = resultados.into_iter().unzip();

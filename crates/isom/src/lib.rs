@@ -3,6 +3,12 @@
 //! As medidas são as da norma, na escala base de 1:15 000. `u` é o número de píxeis por
 //! milímetro da norma: num mapa a 1:7500 os símbolos são ampliados a 200% e `u` duplica.
 
+use std::path::Path;
+
+use mapcomposer_comum::geometria::Caixa;
+use mapcomposer_comum::progresso;
+use mapcomposer_comum::recorte::recortar;
+
 pub mod acerto;
 pub mod areas;
 pub mod converter;
@@ -21,4 +27,61 @@ pub const ESCALA_BASE: f64 = 15000.0;
 
 pub fn pixeis_por_unidade(ppp: f64, escala: f64) -> f64 {
     ppp / 25.4 * ESCALA_BASE / escala
+}
+
+/// Os passos do acerto de uma conversão completa.
+pub const PASSOS: &str = "rrdrjscapjcap";
+/// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
+const TEMPOS: [f64; 14] = [14.0, 7.4, 5.7, 4.6, 3.4, 1.6, 1.6, 7.7, 39.4, 27.0, 0.7, 9.7, 7.2, 20.0];
+
+/// Uma imagem convertida.
+pub struct Convertido {
+    /// Os símbolos com as medidas da norma.
+    pub modelo: omap::Modelo,
+    /// Os símbolos com as medidas da imagem.
+    pub igual: omap::Modelo,
+    pub objetos: Vec<omap::Objeto>,
+    pub paleta: tintas::Paleta,
+    pub tramas: imagem::Mascara,
+    pub avivamento: f32,
+    /// A imagem sem o avivamento.
+    pub limpa: imagem::Imagem,
+}
+
+impl Convertido {
+    /// Fica só o que está na caixa, em píxeis; o que passa a margem é cortado por ela.
+    pub fn recortar(&mut self, caixa: &Caixa) {
+        let objetos = std::mem::take(&mut self.objetos).into_iter().map(acerto::escrever).collect();
+        self.objetos = recortar(objetos, caixa).into_iter().map(acerto::ler).collect();
+    }
+}
+
+/// Converte uma imagem. Sem passos, fica só o reconhecimento; com eles, usa `ficheiro` pelo meio.
+pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ficheiro: &Path) -> Result<Convertido, String> {
+    use morfologia::dilatar;
+    let total: f64 = TEMPOS.iter().sum();
+    let ate = |n: usize| TEMPOS[..n.min(TEMPOS.len())].iter().sum::<f64>() / total;
+    progresso::etapa("Reconhecer os símbolos", 0.0, ate(1));
+    let k = imagem::avivamento(original);
+    let i = imagem::desavivar(original, k);
+    let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp)?;
+    let (mut objetos, paleta, tramas, pontos, na_orla, limpa) = {
+        let mut c = converter::Conversor::novo(&i, pixeis_por_unidade(ppp, escala), &mut modelo);
+        c.converter();
+        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&c.tramas, 2.0), dilatar(&c.pontos, 2.0), c.na_orla, c.limpa)
+    };
+    let mut igual = modelo.como_na_imagem();
+    if !passos.is_empty() {
+        // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
+        omap::gravar(&igual.preencher(&objetos)?, ficheiro)?;
+        // Só muda a imagem original onde se tiraram pontos.
+        let mudou = dilatar(&limpa.com(&i, |a, b| a != b), 1.0);
+        let mut limpa = imagem::avivar(&limpa, k);
+        (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
+        let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
+        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, ppp, passos, &comecar)?;
+        objetos = novos;
+        igual.trocar(medidos);
+    }
+    Ok(Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i })
 }
