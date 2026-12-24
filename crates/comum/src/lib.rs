@@ -1,0 +1,11 @@
+//! Partes do conversor que não dependem da norma do mapa.
+//!
+//! Coordenadas em píxeis da imagem recebida, com o centro do primeiro píxel em (0, 0).
+
+pub mod desenho;
+pub mod geometria;
+pub mod mapa;
+pub mod medida;
+pub mod omap;
+pub mod refino;
+pub mod simbolos;

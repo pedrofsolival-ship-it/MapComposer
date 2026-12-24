@@ -1,0 +1,164 @@
+//! Anéis de vértices com as marcas do formato OMAP.
+
+/// O vértice começa uma curva de Bézier: os dois seguintes são os pontos de controlo.
+pub const CURVA: u8 = 1;
+/// Ponto de traço: divide a contagem dos símbolos ao longo de uma linha.
+pub const TRACO: u8 = 32;
+const PASSOS: usize = 8;
+
+pub type Ponto = [f64; 2];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertice {
+    pub x: f64,
+    pub y: f64,
+    pub marca: u8,
+}
+
+pub type Anel = Vec<Vertice>;
+
+impl Vertice {
+    pub fn novo(x: f64, y: f64) -> Self {
+        Vertice { x, y, marca: 0 }
+    }
+
+    pub fn em(p: Ponto, marca: u8) -> Self {
+        Vertice { x: p[0], y: p[1], marca }
+    }
+
+    pub fn p(&self) -> Ponto {
+        [self.x, self.y]
+    }
+
+    pub fn curvo(&self) -> bool {
+        self.marca & CURVA != 0
+    }
+}
+
+pub fn soma(a: Ponto, b: Ponto) -> Ponto {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+pub fn menos(a: Ponto, b: Ponto) -> Ponto {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+pub fn vezes(a: Ponto, k: f64) -> Ponto {
+    [a[0] * k, a[1] * k]
+}
+
+pub fn escalar(a: Ponto, b: Ponto) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+pub fn norma(a: Ponto) -> f64 {
+    a[0].hypot(a[1])
+}
+
+pub fn unitario(a: Ponto) -> Ponto {
+    vezes(a, 1.0 / norma(a).max(1e-9))
+}
+
+/// Ponto da curva de Bézier no parâmetro t.
+pub fn bezier(p: &[Ponto; 4], t: f64) -> Ponto {
+    let s = 1.0 - t;
+    let c = [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t];
+    [0, 1].map(|e| (0..4).map(|i| c[i] * p[i][e]).sum())
+}
+
+/// Índice do vértice onde começa cada lado; num anel aberto, o último vértice não começa nenhum.
+pub fn lados(anel: &[Vertice], fechado: bool) -> Vec<usize> {
+    let fim = if fechado { anel.len() } else { anel.len().saturating_sub(1) };
+    let (mut saida, mut i) = (Vec::new(), 0);
+    while i < fim {
+        saida.push(i);
+        i += if anel[i].curvo() { 3 } else { 1 };
+    }
+    saida
+}
+
+/// Índices dos vértices, sem os pontos de controlo das curvas.
+pub fn vertices(anel: &[Vertice]) -> Vec<usize> {
+    lados(anel, true)
+}
+
+/// Os quatro pontos da curva que começa em v.
+pub fn curva_em(anel: &[Vertice], v: usize) -> [Ponto; 4] {
+    [0, 1, 2, 3].map(|d| anel[(v + d) % anel.len()].p())
+}
+
+/// Converte as curvas em segmentos, sem repetir o primeiro ponto nos anéis fechados.
+pub fn achatar(anel: &[Vertice]) -> Vec<Ponto> {
+    let mut saida = Vec::with_capacity(anel.len() * 3);
+    for v in vertices(anel) {
+        saida.push(anel[v].p());
+        if anel[v].curvo() {
+            let p = curva_em(anel, v);
+            saida.extend((1..PASSOS).map(|i| bezier(&p, i as f64 / PASSOS as f64)));
+        }
+    }
+    saida
+}
+
+/// Verdadeiro se a linha acabar onde começa.
+pub fn volta_ao_inicio(anel: &[Vertice]) -> bool {
+    anel.len() > 3 && norma(menos(anel[0].p(), anel[anel.len() - 1].p())) < 1e-3
+}
+
+/// Caixa (x0, y0, x1, y1) de um conjunto de pontos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caixa(pub [f64; 4]);
+
+impl Caixa {
+    pub const VAZIA: Caixa = Caixa([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]);
+
+    pub fn de(pontos: impl IntoIterator<Item = Ponto>) -> Self {
+        pontos.into_iter().fold(Self::VAZIA, |c, p| c.com(p))
+    }
+
+    pub fn com(self, p: Ponto) -> Self {
+        let c = self.0;
+        Caixa([c[0].min(p[0]), c[1].min(p[1]), c[2].max(p[0]), c[3].max(p[1])])
+    }
+
+    pub fn unir(self, o: Self) -> Self {
+        let (a, b) = (self.0, o.0);
+        Caixa([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    }
+
+    pub fn alargar(self, d: f64) -> Self {
+        let c = self.0;
+        Caixa([c[0] - d, c[1] - d, c[2] + d, c[3] + d])
+    }
+
+    pub fn toca(&self, o: &Self) -> bool {
+        let (a, b) = (self.0, o.0);
+        a[0] <= b[2] && a[1] <= b[3] && a[2] >= b[0] && a[3] >= b[1]
+    }
+
+    pub fn vazia(&self) -> bool {
+        self.0[0] > self.0[2] || self.0[1] > self.0[3]
+    }
+
+    pub fn tamanho(&self) -> f64 {
+        (self.0[2] - self.0[0]).max(0.0) * (self.0[3] - self.0[1]).max(0.0)
+    }
+
+    pub fn centro(&self) -> Ponto {
+        [(self.0[0] + self.0[2]) / 2.0, (self.0[1] + self.0[3]) / 2.0]
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_curva_do_ultimo_lado_fecha_no_primeiro_vertice() {
+        let anel = [Vertice::novo(0.0, 0.0), Vertice::em([10.0, 0.0], CURVA), Vertice::novo(10.0, 8.0), Vertice::novo(0.0, 8.0)];
+        let p = achatar(&anel);
+        assert_eq!(p.len(), 9);
+        assert!((p[5][0] - 5.0).abs() < 1e-9 && (p[5][1] - 6.0).abs() < 1e-9);
+        assert_eq!(vertices(&anel), [0, 1]);
+    }
+}

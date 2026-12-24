@@ -1,0 +1,556 @@
+//! Desenha os objetos com cada píxel dividido em FINO × FINO partes.
+//!
+//! Cada parte fica com a prioridade da cor que está por cima; as cores só entram no fim.
+
+use crate::geometria::*;
+use crate::omap::Tipo;
+use crate::simbolos::{Cor, Meio, Ponta, Simbolo, SimboloLinha, SimboloPonto};
+
+pub const FINO: usize = 4;
+/// Prioridade onde não há nada desenhado.
+pub const VAZIO: u8 = 255;
+
+#[derive(Clone, Debug)]
+pub enum Figura {
+    Quadrilatero([Ponto; 4]),
+    Disco(Ponto, f64),
+    Coroa(Ponto, f64, f64),
+    /// Anéis de um polígono; onde se sobrepõem, alternam entre dentro e fora.
+    Poligono(Vec<Vec<Ponto>>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Forma {
+    pub cor: u8,
+    pub figura: Figura,
+    pub caixa: Caixa,
+}
+
+impl Forma {
+    fn nova(cor: u8, figura: Figura) -> Self {
+        let caixa = match &figura {
+            Figura::Quadrilatero(p) => Caixa::de(*p),
+            Figura::Disco(c, r) | Figura::Coroa(c, r, _) => Caixa::de([*c]).alargar(*r),
+            Figura::Poligono(aneis) => Caixa::de(aneis.iter().flatten().copied()),
+        };
+        Forma { cor, figura, caixa }
+    }
+}
+
+/// Retângulo de píxeis: de (x0, y0) até antes de (x1, y1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Janela {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+impl Janela {
+    /// Píxeis que a caixa toca, dentro da imagem; None se não sobrar nada.
+    pub fn de(caixa: Caixa, largura: usize, altura: usize) -> Option<Self> {
+        if caixa.vazia() {
+            return None;
+        }
+        let c = caixa.0;
+        let j = Janela {
+            x0: (c[0] + 0.5).floor().max(0.0) as i32,
+            y0: (c[1] + 0.5).floor().max(0.0) as i32,
+            x1: (c[2] + 0.5).ceil().min(largura as f64) as i32,
+            y1: (c[3] + 0.5).ceil().min(altura as f64) as i32,
+        };
+        (j.x1 > j.x0 && j.y1 > j.y0).then_some(j)
+    }
+
+    pub fn largura(&self) -> usize {
+        (self.x1 - self.x0) as usize
+    }
+
+    pub fn altura(&self) -> usize {
+        (self.y1 - self.y0) as usize
+    }
+
+    pub fn pixeis(&self) -> usize {
+        self.largura() * self.altura()
+    }
+
+    pub fn caixa(&self) -> Caixa {
+        Caixa([self.x0 as f64 - 0.5, self.y0 as f64 - 0.5, self.x1 as f64 - 0.5, self.y1 as f64 - 0.5])
+    }
+}
+
+/// Prioridades das cores numa janela, por subdivisões de píxel.
+#[derive(Clone)]
+pub struct Tela {
+    pub janela: Janela,
+    pub v: Vec<u8>,
+}
+
+impl Tela {
+    pub fn vazia(janela: Janela) -> Self {
+        Tela { janela, v: vec![VAZIO; janela.pixeis() * FINO * FINO] }
+    }
+
+    pub fn largura(&self) -> usize {
+        self.janela.largura() * FINO
+    }
+
+    pub fn altura(&self) -> usize {
+        self.janela.altura() * FINO
+    }
+
+    pub fn limpar(&mut self) {
+        self.v.fill(VAZIO);
+    }
+
+    /// Passa um ponto para subdivisões: os centros ficam nos números inteiros.
+    fn fina(&self, p: Ponto) -> Ponto {
+        let f = FINO as f64;
+        [(p[0] - self.janela.x0 as f64 + 0.5) * f - 0.5, (p[1] - self.janela.y0 as f64 + 0.5) * f - 0.5]
+    }
+
+    fn risca(&mut self, linha: usize, de: f64, ate: f64, cor: u8) {
+        let largura = self.largura();
+        let a = de.ceil().max(0.0) as usize;
+        let b = ate.floor();
+        if b < 0.0 || a >= largura {
+            return;
+        }
+        let b = (b as usize + 1).min(largura);
+        if a < b {
+            for v in &mut self.v[linha * largura + a..linha * largura + b] {
+                *v = (*v).min(cor);
+            }
+        }
+    }
+
+    pub fn pintar(&mut self, forma: &Forma) {
+        if !forma.caixa.toca(&self.janela.caixa()) {
+            return;
+        }
+        let altura = self.altura() as f64;
+        let linhas = |de: f64, ate: f64| (de.ceil().max(0.0) as usize)..((ate.floor() + 1.0).clamp(0.0, altura) as usize);
+        match &forma.figura {
+            Figura::Quadrilatero(p) => {
+                let q = p.map(|p| self.fina(p));
+                let (de, ate) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+                for y in linhas(de, ate) {
+                    let (mut a, mut b, v) = (f64::MAX, f64::MIN, y as f64);
+                    for i in 0..4 {
+                        let (p, r) = (q[i], q[(i + 1) % 4]);
+                        if (p[1] <= v) != (r[1] <= v) {
+                            let x = p[0] + (r[0] - p[0]) * (v - p[1]) / (r[1] - p[1]);
+                            a = a.min(x);
+                            b = b.max(x);
+                        }
+                    }
+                    if a <= b {
+                        self.risca(y, a, b, forma.cor);
+                    }
+                }
+            }
+            Figura::Disco(c, r) => {
+                let (c, r) = (self.fina(*c), r * FINO as f64);
+                for y in linhas(c[1] - r, c[1] + r) {
+                    let m = (r * r - (y as f64 - c[1]).powi(2)).max(0.0).sqrt();
+                    self.risca(y, c[0] - m, c[0] + m, forma.cor);
+                }
+            }
+            Figura::Coroa(c, fora, dentro) => {
+                let (c, r, d) = (self.fina(*c), fora * FINO as f64, dentro * FINO as f64);
+                for y in linhas(c[1] - r, c[1] + r) {
+                    let dy = (y as f64 - c[1]).powi(2);
+                    let m = (r * r - dy).max(0.0).sqrt();
+                    if dy >= d * d {
+                        self.risca(y, c[0] - m, c[0] + m, forma.cor);
+                    } else {
+                        let n = (d * d - dy).sqrt();
+                        self.risca(y, c[0] - m, c[0] - n, forma.cor);
+                        self.risca(y, c[0] + n, c[0] + m, forma.cor);
+                    }
+                }
+            }
+            Figura::Poligono(aneis) => self.poligono(aneis, forma.cor, forma.caixa),
+        }
+    }
+
+    fn poligono(&mut self, aneis: &[Vec<Ponto>], cor: u8, caixa: Caixa) {
+        let (largura, altura) = (self.largura(), self.altura());
+        let (a, b) = (self.fina([caixa.0[0], caixa.0[1]]), self.fina([caixa.0[2], caixa.0[3]]));
+        let limite = |v: f64, maximo: usize| v.clamp(0.0, maximo as f64) as usize;
+        let (x0, x1) = (limite(a[0].ceil(), largura), limite(b[0].floor() + 1.0, largura));
+        let (y0, y1) = (limite(a[1].ceil(), altura), limite(b[1].floor() + 1.0, altura));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // Em cada linha, assinala-se onde o contorno a cruza; entre dois cruzamentos está-se dentro.
+        let passo = x1 - x0 + 1;
+        let mut cruza = vec![0u8; passo * (y1 - y0)];
+        for anel in aneis {
+            let mut p = match anel.last() {
+                Some(p) => self.fina(*p),
+                None => continue,
+            };
+            for r in anel {
+                let r = self.fina(*r);
+                let (cima, baixo) = if p[1] < r[1] { (p, r) } else { (r, p) };
+                let (de, ate) = (cima[1].ceil().max(y0 as f64), baixo[1].ceil().min(y1 as f64));
+                if de < ate {
+                    let declive = (baixo[0] - cima[0]) / (baixo[1] - cima[1]);
+                    for y in de as usize..ate as usize {
+                        let x = (cima[0] + declive * (y as f64 - cima[1])).ceil();
+                        cruza[(y - y0) * passo + (x - x0 as f64).clamp(0.0, (x1 - x0) as f64) as usize] ^= 1;
+                    }
+                }
+                p = r;
+            }
+        }
+        for y in y0..y1 {
+            let linha = &mut self.v[y * largura + x0..y * largura + x1];
+            let mut dentro = 0;
+            for (v, c) in linha.iter_mut().zip(&cruza[(y - y0) * passo..]) {
+                dentro ^= c;
+                if dentro != 0 {
+                    *v = (*v).min(cor);
+                }
+            }
+        }
+    }
+
+    /// Junta outra tela com a mesma janela: fica a cor de cima.
+    pub fn juntar(&mut self, outra: &Tela) {
+        debug_assert_eq!(self.janela, outra.janela);
+        for (a, b) in self.v.iter_mut().zip(&outra.v) {
+            *a = (*a).min(*b);
+        }
+    }
+}
+
+/// Transforma os objetos em formas, com os símbolos na escala da imagem.
+#[derive(Clone, Copy, Debug)]
+pub struct Desenhador {
+    /// Píxeis por milésimo de milímetro.
+    pub k: f64,
+}
+
+impl Desenhador {
+    pub fn novo(ppp: f64) -> Self {
+        Desenhador { k: ppp / 25400.0 }
+    }
+
+    pub fn objeto(&self, s: &Simbolo, tipo: Tipo, aneis: &[Anel], angulo: f64) -> Vec<Forma> {
+        let mut saida = Vec::new();
+        if tipo == Tipo::Ponto {
+            if let Simbolo::Ponto(p) = s {
+                self.ponto(p, aneis[0][0].p(), angulo, &mut saida);
+            }
+            return saida;
+        }
+        let partes: Vec<Parte> = aneis.iter().filter(|a| !a.is_empty()).map(|a| {
+            let mut pontos = achatar(a);
+            let fechado = tipo == Tipo::Area || volta_ao_inicio(a);
+            if tipo == Tipo::Area {
+                pontos.push(pontos[0]);
+            }
+            Parte { divisoes: divisoes(a), pontos, fechado }
+        }).collect();
+        self.partes(s, &partes, angulo, &mut saida);
+        saida
+    }
+
+    fn partes(&self, s: &Simbolo, partes: &[Parte], angulo: f64, saida: &mut Vec<Forma>) {
+        match s {
+            Simbolo::Ponto(p) => {
+                if let Some(c) = partes.first().and_then(|p| p.pontos.first()) {
+                    self.ponto(p, *c, angulo, saida);
+                }
+            }
+            Simbolo::Linha(l) => partes.iter().for_each(|p| self.linha(l, p, saida)),
+            Simbolo::Area(a) => {
+                if let Some(cor) = a.cor {
+                    let aneis: Vec<_> = partes.iter().map(|p| p.pontos.clone()).collect();
+                    if !aneis.is_empty() {
+                        saida.push(Forma::nova(cor, Figura::Poligono(aneis)));
+                    }
+                }
+            }
+            Simbolo::Composto(simbolos) => simbolos.iter().for_each(|s| self.partes(s, partes, angulo, saida)),
+            Simbolo::Outro => {}
+        }
+    }
+
+    fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
+        if let Some(cor) = s.cor.filter(|_| s.raio > 0.0) {
+            saida.push(Forma::nova(cor, Figura::Disco(centro, s.raio * self.k)));
+        }
+        if let Some(cor) = s.cor_da_borda.filter(|_| s.borda > 0.0) {
+            saida.push(Forma::nova(cor, Figura::Coroa(centro, (s.raio + s.borda) * self.k, s.raio * self.k)));
+        }
+        let (seno, cosseno) = angulo.sin_cos();
+        for (simbolo, tracos) in &s.elementos {
+            let partes: Vec<Parte> = tracos.iter().map(|t| Parte {
+                pontos: t.pontos.iter().map(|p| soma(centro, vezes([p[0] * cosseno - p[1] * seno, p[0] * seno + p[1] * cosseno], self.k))).collect(),
+                fechado: t.fechado,
+                divisoes: Vec::new(),
+            }).collect();
+            self.partes(simbolo, &partes, angulo, saida);
+        }
+    }
+
+    fn linha(&self, s: &SimboloLinha, parte: &Parte, saida: &mut Vec<Forma>) {
+        let caminho = Caminho::novo(&parte.pontos);
+        if caminho.pontos.len() < 2 {
+            return;
+        }
+        let largura = s.largura * self.k;
+        let tracos = match s.tracejado {
+            Some((traco, falha)) => caminho.tracejar(traco * self.k, falha * self.k),
+            None => Vec::new(),
+        };
+        let desenhar = |pontos: &[Ponto], fechado: bool, saida: &mut Vec<Forma>| {
+            self.traco(s.cor, pontos, largura, fechado, s.ponta, s.uniao_redonda, saida);
+            for &(cor, largura, desvio) in &s.bordas {
+                self.traco(cor, &deslocar(pontos, desvio * self.k), largura * self.k, false, Ponta::Reta, false, saida);
+            }
+        };
+        if s.tracejado.is_some() {
+            tracos.iter().for_each(|t| desenhar(t, false, saida));
+        } else {
+            desenhar(&parte.pontos, parte.fechado, saida);
+        }
+        if let Some(meio) = &s.meio {
+            for d in self.lugares(meio, caminho.total(), &parte.divisoes) {
+                let (p, u) = caminho.em(d);
+                self.ponto(&meio.ponto, p, u[1].atan2(u[0]), saida);
+            }
+        }
+    }
+
+    /// Distâncias, desde o início da linha, a que ficam os símbolos repetidos.
+    fn lugares(&self, meio: &Meio, total: f64, divisoes: &[f64]) -> Vec<f64> {
+        let (fim, passo) = (meio.fim * self.k, meio.passo * self.k);
+        if fim <= 0.0 {
+            let n = (total / passo).round().max(1.0);
+            return (0..=n as usize).map(|j| total * j as f64 / n).collect();
+        }
+        let mut saida = Vec::new();
+        let mut inicio = 0.0;
+        for &limite in divisoes.iter().chain([&total]) {
+            saida.extend(posicoes(limite - inicio, fim, passo, meio.sempre).into_iter().map(|d| inicio + d));
+            inicio = limite;
+        }
+        saida
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn traco(&self, cor: Cor, pontos: &[Ponto], largura: f64, fechado: bool, ponta: Ponta, redonda: bool, saida: &mut Vec<Forma>) {
+        let Some(cor) = cor.filter(|_| largura > 0.0) else { return };
+        let mut p: Vec<Ponto> = Vec::with_capacity(pontos.len());
+        for &q in pontos {
+            if p.last().is_none_or(|a| norma(menos(q, *a)) > 0.5 * self.k) {
+                p.push(q);
+            }
+        }
+        if p.len() < 2 {
+            return;
+        }
+        let fechado = fechado && p.len() > 2 && norma(menos(p[0], p[p.len() - 1])) < self.k;
+        if fechado {
+            p.pop();
+        }
+        let n = p.len();
+        let segmentos = if fechado { n } else { n - 1 };
+        let meia = largura / 2.0;
+        let u: Vec<Ponto> = (0..segmentos).map(|i| unitario(menos(p[(i + 1) % n], p[i]))).collect();
+        for i in 0..segmentos {
+            let (mut a, mut b) = (p[i], p[(i + 1) % n]);
+            if ponta == Ponta::Quadrada && !fechado {
+                if i == 0 {
+                    a = menos(a, vezes(u[i], meia));
+                }
+                if i == segmentos - 1 {
+                    b = soma(b, vezes(u[i], meia));
+                }
+            }
+            let l = [-u[i][1] * meia, u[i][0] * meia];
+            saida.push(Forma::nova(cor, Figura::Quadrilatero([soma(a, l), soma(b, l), menos(b, l), menos(a, l)])));
+        }
+        for i in 0..segmentos {
+            let j = if i + 1 < segmentos { i + 1 } else if fechado { 0 } else { break };
+            let (q, a, b) = (p[(i + 1) % n], u[i], u[j]);
+            // Entre dois segmentos quase alinhados, a falha não chega a uma subdivisão.
+            if norma(menos(a, b)) * meia * (FINO as f64) < 0.15 {
+                continue;
+            }
+            if redonda {
+                saida.push(Forma::nova(cor, Figura::Disco(q, meia)));
+                continue;
+            }
+            if escalar(a, b) < -0.7 {
+                continue; // nos ângulos muito agudos, o bico é cortado
+            }
+            let lado = if a[0] * b[1] - a[1] * b[0] > 0.0 { -meia } else { meia };
+            let (l1, l2) = ([-a[1] * lado, a[0] * lado], [-b[1] * lado, b[0] * lado]);
+            let s = soma(l1, l2);
+            let bico = vezes(s, 2.0 * meia * meia / escalar(s, s).max(1e-9));
+            saida.push(Forma::nova(cor, Figura::Quadrilatero([q, soma(q, l1), soma(q, bico), soma(q, l2)])));
+        }
+        if ponta == Ponta::Redonda && !fechado {
+            saida.push(Forma::nova(cor, Figura::Disco(p[0], meia)));
+            saida.push(Forma::nova(cor, Figura::Disco(p[n - 1], meia)));
+        }
+    }
+}
+
+struct Parte {
+    pontos: Vec<Ponto>,
+    fechado: bool,
+    divisoes: Vec<f64>,
+}
+
+/// Distâncias, desde o início da linha, dos pontos de traço.
+fn divisoes(anel: &[Vertice]) -> Vec<f64> {
+    if anel.iter().all(|v| v.marca & TRACO == 0) {
+        return Vec::new();
+    }
+    let (mut saida, mut s) = (Vec::new(), 0.0);
+    let lista = lados(anel, false);
+    for (i, &v) in lista.iter().enumerate() {
+        if anel[v].marca & TRACO != 0 && i > 0 {
+            saida.push(s);
+        }
+        s += comprimento_do_lado(anel, v);
+    }
+    saida
+}
+
+/// Comprimento do lado que começa em v, medido como é desenhado.
+pub fn comprimento_do_lado(anel: &[Vertice], v: usize) -> f64 {
+    let fim = anel[(v + 1) % anel.len()].p();
+    if !anel[v].curvo() {
+        return norma(menos(fim, anel[v].p()));
+    }
+    let p = curva_em(anel, v);
+    let mut lado = [anel[v], anel[(v + 1) % anel.len()], anel[(v + 2) % anel.len()], Vertice::em(p[3], 0)].to_vec();
+    lado[1].marca = 0;
+    lado[2].marca = 0;
+    achatar(&lado).windows(2).map(|w| norma(menos(w[1], w[0]))).sum()
+}
+
+/// Onde o Mapper põe os símbolos ao longo de um troço.
+pub fn posicoes(comprimento: f64, fim: f64, passo: f64, sempre: bool) -> Vec<f64> {
+    if comprimento <= 0.0 {
+        return Vec::new();
+    }
+    let cabem = (comprimento - 2.0 * fim).max(0.0) / passo;
+    let (baixo, alto) = (cabem.floor(), cabem.ceil());
+    let erro = |k: f64| (comprimento - k * passo - 2.0 * fim).abs();
+    let n = if erro(baixo) < erro(alto) { baixo } else { alto };
+    if !(sempre || alto > 0.0 || comprimento > 2.0 * fim - passo / 2.0) {
+        return Vec::new();
+    }
+    let escala = comprimento / (n * passo + 2.0 * fim);
+    (0..=n as usize).map(|i| (fim + i as f64 * passo) * escala).collect()
+}
+
+struct Caminho<'a> {
+    pontos: &'a [Ponto],
+    s: Vec<f64>,
+}
+
+impl<'a> Caminho<'a> {
+    fn novo(pontos: &'a [Ponto]) -> Self {
+        let mut s = vec![0.0];
+        for w in pontos.windows(2) {
+            s.push(s[s.len() - 1] + norma(menos(w[1], w[0])));
+        }
+        Caminho { pontos, s }
+    }
+
+    fn total(&self) -> f64 {
+        self.s[self.s.len() - 1]
+    }
+
+    /// Ponto e direção à distância d do início.
+    fn em(&self, d: f64) -> (Ponto, Ponto) {
+        let i = self.s.partition_point(|&s| s <= d).clamp(1, self.pontos.len() - 1) - 1;
+        let v = menos(self.pontos[i + 1], self.pontos[i]);
+        let u = unitario(v);
+        (soma(self.pontos[i], vezes(u, d - self.s[i])), u)
+    }
+
+    fn tracejar(&self, traco: f64, falha: f64) -> Vec<Vec<Ponto>> {
+        let n = ((self.total() + falha) / (traco + falha)).round().max(1.0);
+        let escala = self.total() / (n * traco + (n - 1.0) * falha);
+        (0..n as usize).map(|j| {
+            let a = j as f64 * (traco + falha) * escala;
+            let b = a + traco * escala;
+            let meio = self.pontos.iter().zip(&self.s).filter(|(_, &s)| a < s && s < b).map(|(p, _)| *p);
+            std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
+        }).collect()
+    }
+}
+
+/// A linha deslocada d para o lado.
+fn deslocar(p: &[Ponto], d: f64) -> Vec<Ponto> {
+    let normais: Vec<Ponto> = p.windows(2).map(|w| unitario(menos(w[1], w[0]))).map(|u| [-u[1], u[0]]).collect();
+    let ultima = normais.len() - 1;
+    (0..p.len()).map(|i| {
+        if i == 0 || i > ultima {
+            return soma(p[i], vezes(normais[i.min(ultima)], d));
+        }
+        let m = unitario(soma(normais[i - 1], normais[i]));
+        soma(p[i], vezes(m, d / escalar(m, normais[i]).max(0.4)))
+    }).collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn janela(l: i32) -> Janela {
+        Janela { x0: 0, y0: 0, x1: l, y1: l }
+    }
+
+    fn partes(f: &[Forma]) -> f64 {
+        let mut t = Tela::vazia(janela(60));
+        f.iter().for_each(|f| t.pintar(f));
+        t.v.iter().filter(|&&v| v != VAZIO).count() as f64 / (FINO * FINO) as f64
+    }
+
+    #[test]
+    fn as_formas_ficam_com_a_area_certa() {
+        let q = Forma::nova(3, Figura::Quadrilatero([[10.3, 10.1], [40.2, 14.6], [37.0, 41.3], [8.1, 38.8]]));
+        let p = Forma::nova(3, Figura::Poligono(vec![vec![[10.3, 10.1], [40.2, 14.6], [37.0, 41.3], [8.1, 38.8]]]));
+        let area = 0.5 * ((40.2 - 8.1) * (38.8 - 14.6) - (14.6 - 38.8) * (8.1 - 40.2)
+            + (37.0f64 - 10.3) * (38.8 - 10.1) - (41.3 - 10.1) * (8.1 - 10.3)).abs();
+        assert!((partes(std::slice::from_ref(&q)) - partes(std::slice::from_ref(&p))).abs() < 0.2);
+        assert!((partes(&[q]) - 811.0).abs() < 60.0, "{area}");
+        let r = 12.3;
+        assert!((partes(&[Forma::nova(1, Figura::Disco([30.2, 29.7], r))]) - std::f64::consts::PI * r * r).abs() < 2.0);
+        let coroa = Forma::nova(1, Figura::Coroa([30.2, 29.7], r, 6.0));
+        assert!((partes(&[coroa]) - std::f64::consts::PI * (r * r - 36.0)).abs() < 2.0);
+    }
+
+    #[test]
+    fn os_buracos_ficam_vazios_e_a_janela_corta() {
+        let fora = vec![[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]];
+        let dentro = vec![[9.5, 9.5], [19.5, 9.5], [19.5, 19.5], [9.5, 19.5]];
+        assert_eq!(partes(&[Forma::nova(1, Figura::Poligono(vec![fora, dentro]))]), 3500.0);
+    }
+
+    #[test]
+    fn um_traco_tem_a_largura_e_a_quina_certas() {
+        let d = Desenhador { k: 1.0 };
+        let mut f = Vec::new();
+        d.traco(Some(2), &[[9.5, 9.5], [39.5, 9.5], [39.5, 39.5]], 4.0, false, Ponta::Reta, false, &mut f);
+        assert!((partes(&f) - (32.0 * 4.0 + 28.0 * 4.0)).abs() < 1.0, "{}", partes(&f));
+    }
+
+    #[test]
+    fn os_simbolos_repetidos_seguem_a_regra_do_mapper() {
+        assert_eq!(posicoes(7.5, 1.875, 3.75, false), [1.875, 5.625]);
+        assert!(posicoes(1.0, 1.875, 3.75, false).is_empty());
+        assert_eq!(posicoes(1.0, 1.875, 3.75, true).len(), 1);
+    }
+}

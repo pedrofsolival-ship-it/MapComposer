@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rayon = "1.10"
+xmltree = { version = "0.12", features = ["attribute-order"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+debug = 1
+
+[profile.test]
+opt-level = 2

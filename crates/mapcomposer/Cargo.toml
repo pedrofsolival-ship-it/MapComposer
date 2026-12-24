@@ -1,0 +1,10 @@
+[package]
+name = "mapcomposer"
+description = "Converte imagens de mapas de orientação em mapas vetoriais"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+image.workspace = true
+mapcomposer-comum = { path = "../comum" }
+rayon.workspace = true
