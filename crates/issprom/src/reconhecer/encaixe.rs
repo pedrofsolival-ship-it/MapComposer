@@ -309,7 +309,9 @@ impl Observada {
             let seguem = CANTOS.map(|c| [0.62, 0.80].map(|r| em(c, r, r + 0.07, 0.0, 0.24)));
             procurar(&onde, &livre, margem, 0.5 * mm, 0.84, |s| {
                 let p = s.pintados(&preto, &bracos, 0.88, 0.72, 0).filter(|p| p.nota > 0.84)?;
-                (s.sujos(&preto, &vaos, 0.35).0 <= 1 && s.sujos(&preto, &juntos, 0.6).0 <= 1).then_some(())?;
+                // Quanto mais tinta houver à volta, melhor têm de se ver os braços: dois triângulos encostados também têm bicos.
+                let (nos_vaos, ao_lado) = (s.sujos(&preto, &vaos, 0.35).0, s.sujos(&preto, &juntos, 0.6).0);
+                (nos_vaos <= 1 && ao_lado <= 1 && p.nota > 0.84 + 0.04 * (nos_vaos + ao_lado) as f32).then_some(())?;
                 let continuam = seguem.iter().filter(|r| r.iter().all(|r| s.media(&preto, r).0 > 0.3)).count();
                 (continuam <= 1).then_some(p.nota)
             }).into_iter().map(|(v, x, y)| (v, x, y, giro)).collect::<Vec<_>>()

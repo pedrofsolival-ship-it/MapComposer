@@ -15,12 +15,18 @@ pub struct Traco {
     pub fechado: bool,
     /// Onde recomeça a contagem dos símbolos ao longo da linha.
     pub divisoes: Vec<Ponto>,
+    /// De que lado se viram meios pontos: 1 à direita, -1 à esquerda, 0 se não se sabe.
+    pub meios_pontos: f64,
 }
 
 type Pixel = [i32; 2];
 type Caminho = Vec<Pixel>;
 
 impl Traco {
+    pub fn novo(pontos: Vec<Ponto>, larguras: Vec<f64>, fechado: bool) -> Self {
+        Traco { pontos, larguras, fechado, divisoes: Vec::new(), meios_pontos: 0.0 }
+    }
+
     pub fn comprimento(&self) -> f64 {
         self.pontos.windows(2).map(|w| norma(menos(w[1], w[0]))).sum()
     }
@@ -32,6 +38,7 @@ impl Traco {
     pub fn inverter(&mut self) {
         self.pontos.reverse();
         self.larguras.reverse();
+        self.meios_pontos = -self.meios_pontos;
     }
 
     /// Passa a direito junto ao ponto `k`, onde outra tinta encostada desviou o meio do traço, se o desvio não for
@@ -55,7 +62,7 @@ impl Traco {
     }
 
     pub fn parte(&self, a: usize, b: usize) -> Self {
-        Traco { pontos: self.pontos[a..b].to_vec(), larguras: self.larguras[a..b].to_vec(), fechado: false, divisoes: Vec::new() }
+        Traco::novo(self.pontos[a..b].to_vec(), self.larguras[a..b].to_vec(), false)
     }
 
     /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte.
@@ -186,7 +193,7 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
         let vizinhos = &desvios[i.saturating_sub(w / 2)..(i + w / 2 + 1).min(n)];
         soma(pontos[i], vezes(normais[i], mediana(vizinhos)))
     }).collect();
-    Traco { pontos: alisados, larguras, fechado, divisoes: Vec::new() }
+    Traco::novo(alisados, larguras, fechado)
 }
 
 fn graus(caminhos: &[Caminho]) -> HashMap<Pixel, usize> {
@@ -374,7 +381,7 @@ pub fn continuar(tracos: Vec<Traco>, tapado: &Mascara, mm: f64, a_vista: f64, po
             let Some((k, no_fim)) = ligada(i, !comeca_no_fim) else { break };
             if k == primeiro {
                 let j = junto.as_mut().unwrap();
-                let primeiro_ponto = Traco { pontos: vec![j.pontos[0]], larguras: vec![j.larguras[0]], fechado: false, divisoes: Vec::new() };
+                let primeiro_ponto = Traco::novo(vec![j.pontos[0]], vec![j.larguras[0]], false);
                 ligar(j, primeiro_ponto);
                 j.fechado = true;
             }

@@ -16,7 +16,7 @@ use super::taludes;
 use super::tracos::{continuar, mediana, tracar, Traco};
 use super::vedacoes::{cortes, Linha};
 use super::Observada;
-use crate::simbolos::{espacar, BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
+use crate::simbolos::{espacar, BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS, TRIANGULO};
 
 /// Símbolos de linha com pontos ou riscos, e até onde estes chegam, em mm.
 const COM_RISCOS: [(&str, f64); 6] = [("513.1", 0.42), ("513.2", 0.42), ("518", 0.85), ("516", 0.7), ("201", 0.8), ("202.1", 0.7)];
@@ -118,8 +118,8 @@ impl Procura<'_> {
         let mut contrario = t.clone();
         contrario.inverter();
         let esquerda = self.linha(&contrario);
-        // De que lado estão os meios pontos, quando se conseguem contar.
-        let meios = codigos.contains(&"513.2").then(|| self.pontos_do_muro(mapa, t, "513.2")).flatten().map(|m| m.lado);
+        // De que lado estão os meios pontos, quando se conseguiram contar.
+        let meios = Some(t.meios_pontos).filter(|&m| m != 0.0);
         codigos.iter().flat_map(|&codigo| {
             let dois = !matches!(codigo, "513.1" | "104.9") && (COM_RISCOS.iter().any(|c| c.0 == codigo) || codigo == "104");
             let nivel = matches!(codigo, "101" | "102" | "103");
@@ -160,6 +160,50 @@ impl Procura<'_> {
         let Some(partes) = ["513.2", "513.1"].into_iter().find_map(|c| self.muro_com_pontos(mapa, &t, c)) else { return vec![(None, t)] };
         // O resto pode ser outro muro, com os pontos para o outro lado.
         partes.into_iter().flat_map(|(codigo, p)| if codigo.is_none() && p.pontos.len() < t.pontos.len() { self.separar_pontos(mapa, p) } else { vec![(codigo, p)] }).collect()
+    }
+
+    /// Se um traço acabar dentro de uma mancha mais larga do que ele, como um ponto do muro, a ponta fugiu para lá:
+    /// segue-se a direito, desde antes dela, até onde houver tinta.
+    fn endireitar_pontas(&self, mut t: Traco) -> Traco {
+        if t.fechado {
+            return t;
+        }
+        let largura = t.largura();
+        for _ in 0..2 {
+            t.inverter();
+            let n = t.pontos.len();
+            let largo = |i: usize| t.larguras[i] > 1.25 * largura;
+            let Some(ultimo) = (n.saturating_sub((0.2 * self.mm) as usize + 1)..n).rev().find(|&i| largo(i)) else { continue };
+            let Some(ate) = (0..ultimo).rev().find(|&i| !largo(i)) else { continue };
+            let falta = n - 1 - ate;
+            if falta as f64 > 0.9 * self.mm || (ate as f64) < 0.8 * self.mm {
+                continue;
+            }
+            // Já perto da mancha a linha começa a fugir.
+            let certo = ate - (0.12 * self.mm) as usize;
+            let base = t.parte(0, certo + 1);
+            let p = base.pontos[certo];
+            // A direção certa é a que deixa a linha dentro da tinta e com a beira limpa do lado contrário ao do ponto.
+            let escuro = |q: Ponto| self.o.claridade.valor(q) <= 120.0;
+            let tentar = |alcance: f64| {
+                let u = base.direcao(true, (alcance * self.mm) as usize + 1);
+                let lado = [-u[1], u[0]];
+                let mais: Vec<Ponto> = (1..=(falta as f64 + 0.8 * self.mm) as usize).map(|d| soma(p, vezes(u, d as f64)))
+                    .take_while(|&q| escuro(q)).collect();
+                let beira = |k: f64| mais.iter().filter(|&&q| {
+                    escuro(soma(q, vezes(lado, 0.25 * k * largura * self.mm))) && !escuro(soma(q, vezes(lado, k * (0.5 * largura * self.mm + 1.2))))
+                }).count();
+                (beira(1.0).max(beira(-1.0)), mais)
+            };
+            let (limpos, mais) = [0.35, 0.6, 1.0].into_iter().map(tentar).rev().max_by_key(|m| m.0).expect("há três");
+            if (mais.len() as f64) < 0.4 * (n - certo) as f64 || (limpos as f64) < 0.7 * mais.len() as f64 {
+                continue;
+            }
+            t = base;
+            t.larguras.extend(mais.iter().map(|_| largura));
+            t.pontos.extend(mais);
+        }
+        t
     }
 
     /// Conta os pontos de um muro: os meios pontos têm tinta de um só lado; os inteiros, dos dois.
@@ -226,6 +270,9 @@ impl Procura<'_> {
         }).collect();
         // A corda do círculo (raio de 0,3 mm) a esta distância do centro, com folga: um risco é mais estreito.
         let corda_minima = 0.55 * 2.0 * (0.09 - (longe / self.mm).powi(2)).max(0.012).sqrt();
+        // Um triângulo encostado ao muro não é um ponto dele.
+        let blocos: Vec<Ponto> = mapa.pecas.iter().flatten().filter(|p| p.codigo.starts_with("208") || &*p.codigo == TRIANGULO).map(|p| p.caixa.centro()).collect();
+        let de_bloco = |p: Ponto| blocos.iter().any(|&b| norma(menos(b, p)) < 0.55 * self.mm);
         let centros = |serve: &dyn Fn([bool; 2]) -> bool| -> Vec<f64> {
             let (mut saida, mut inicio, mut riscos) = (Vec::new(), None, 0);
             for k in 0..=n {
@@ -233,7 +280,7 @@ impl Procura<'_> {
                     (None, true) => inicio = Some(k),
                     (Some(a), false) => {
                         let largura = (caminho[k - 1] - caminho[a]) / self.mm;
-                        if (corda_minima..0.62).contains(&largura) && a > 0 && k < n {
+                        if (corda_minima..0.62).contains(&largura) && a > 0 && k < n && !de_bloco(t.pontos[(a + k) / 2]) {
                             saida.push((caminho[a] + caminho[k - 1]) / 2.0);
                         }
                         riscos += usize::from(largura < corda_minima);
@@ -281,7 +328,8 @@ impl Procura<'_> {
     }
 
     fn muro_com_pontos(&self, mapa: &Mapa, t: &Traco, codigo: &'static str) -> Option<Vec<(Option<&'static str>, Traco)>> {
-        let PontosDoMuro { mut pontos, passo, fim, caminho, lados, .. } = self.pontos_do_muro(mapa, t, codigo)?;
+        let visto = self.pontos_do_muro(mapa, t, codigo);
+        let PontosDoMuro { mut pontos, lado, passo, fim, caminho, lados } = visto?;
         let (n, total) = (t.pontos.len(), caminho[caminho.len() - 1]);
         let distancia = if pontos.len() > 1 { (pontos[pontos.len() - 1] - pontos[0]) / (pontos.len() - 1) as f64 } else { passo };
         let fim = fim * distancia / passo;
@@ -360,6 +408,7 @@ impl Procura<'_> {
         // O símbolo distribui os pontos por igual entre dois pontos de traço.
         let linha = Linha::nova(self.linha(&novo));
         let vistos: Vec<f64> = pontos.iter().filter_map(|&c| t.pontos.get(corte(c))).map(|&p| linha.pe(p).0).collect();
+        novo.meios_pontos = lado;
         novo.divisoes = cortes(codigo, &linha, &vistos, self.mm).into_iter().map(|s| linha.em(s).0).collect();
         let mut partes = vec![(Some(codigo), novo)];
         if a > perto {
@@ -569,7 +618,7 @@ impl Procura<'_> {
                         lista.push((codigos, parte));
                         continue;
                     }
-                    for (pontos, parte) in self.separar_pontos(mapa, parte) {
+                    for (pontos, parte) in self.separar_pontos(mapa, self.endireitar_pontas(parte)) {
                         // Estes símbolos têm sempre pelo menos um ponto: só servem se os pontos se virem.
                         let mut codigos: Vec<&str> = codigos.iter().copied().filter(|d| !d.starts_with("513.") || *d == MURO_LISO).collect();
                         // Com um só ponto não se sabe se é inteiro ou meio: decide a imagem.
