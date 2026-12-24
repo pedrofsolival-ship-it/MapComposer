@@ -731,6 +731,19 @@ impl Procura<'_> {
             }
             self.escolher(mapa, lista);
         }
+        self.finos_junto_a_muros(preto, mapa);
+    }
+
+    /// Os traços finos ao lado de um muro ou de uma vedação, no espaço que se guarda para os pontos e riscos deles.
+    fn finos_junto_a_muros(&self, preto: &Pintura, mapa: &mut Mapa) {
+        let mm = self.mm;
+        let explicado = self.explicado(mapa);
+        let por_desenhar = preto.mascara.menos(&mapa.onde(escuro).dilatar(0.075 * mm)).e(&explicado);
+        let lista = tracar(&por_desenhar, &preto.cobertura, mm).into_iter().filter(|t| {
+            // Mais comprido do que um risco, e mais largo do que a beira de um traço um pouco fora do sítio.
+            t.comprimento() > 0.9 * mm && (0.07..0.178).contains(&t.largura())
+        }).map(|t| (vec!["501.1"], t)).collect();
+        self.escolher(mapa, lista);
     }
 
     /// Pilares, triângulos, pedras e linhas de pontos.
