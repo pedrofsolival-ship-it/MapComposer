@@ -263,6 +263,10 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
             }
             tirados += antes - nos.len();
         }
+        // Com menos vértices, veem-se ganchos que estavam enrolados.
+        let desatados;
+        (_, peca, desatados) = desatada(&comparador, peca, k, nos);
+        tirados += desatados;
     }
     let nova = (mudou || tirados > 0).then(|| peca.com_aneis(&mapa.desenhador, peca.aneis.clone()))?;
     Some((nova, tirados))
@@ -346,11 +350,12 @@ fn desatada(c: &Comparador, mut peca: Peca, k: usize, mut nos: Vec<No>) -> (Vec<
     for do_fim in [false, true] {
         let virada = |nos: &[No]| if do_fim { invertida(nos) } else { nos.to_vec() };
         let atual = c.custo(&peca).0;
+        let peso = |m: &(f64, Vec<No>, Peca)| m.0 + 0.5 * aceita * m.1.len() as f64;
         let melhor = sem_gancho(&peca, &virada(&nos), mapa.mm).into_iter().map(|novos| {
             let novos = virada(&novos);
             let (custo, nova) = trocar(&peca, &novos);
             (custo, novos, nova)
-        }).min_by(|x, y| x.0.total_cmp(&y.0)).filter(|m| m.0 - atual <= aceita);
+        }).filter(|m| m.0 - atual <= aceita).min_by(|x, y| peso(x).total_cmp(&peso(y)));
         if let Some((_, novos, nova)) = melhor {
             contados += nos.len() - novos.len();
             (nos, peca) = (novos, nova);
@@ -371,7 +376,8 @@ fn sem_gancho(peca: &Peca, nos: &[No], mm: f64) -> Vec<Vec<No>> {
     let (mut comprido, mut saida) = (0.0, Vec::new());
     for j in 1..nos.len().saturating_sub(1) {
         comprido += norma(menos(nos[j].p, nos[j - 1].p));
-        if comprido > espessura {
+        // Um gancho enrolado é mais comprido do que largo.
+        if norma(menos(nos[j].p, nos[0].p)) > espessura || comprido > 3.0 * espessura {
             break;
         }
         let segue = direcoes(&nos[j], &nos[j + 1])[0];
@@ -383,6 +389,11 @@ fn sem_gancho(peca: &Peca, nos: &[No], mm: f64) -> Vec<Vec<No>> {
             let mut novos = nos[j..].to_vec();
             novos[0].p = soma(novos[0].p, vezes(segue, t * espessura));
             novos[0].marca &= !TRACO;
+            // Um ponto de traço no gancho impedia um risco na ponta: fica no sítio onde a linha passa a ser direita.
+            if t < 0.0 && nos[1..=j].iter().any(|n| n.marca & TRACO != 0) && j > 1 {
+                let marcado = No { marca: nos[j].marca | TRACO, ..nos[j] };
+                saida.push([&[No { curva: None, ..novos[0] }, marcado], &nos[j + 1..]].concat());
+            }
             saida.push(novos);
         }
     }
@@ -573,6 +584,8 @@ mod testes {
     fn um_gancho_na_ponta_e_uma_curva_com_um_no_desaparecem() {
         let gancho = [[8.0, 33.0], [5.0, 30.0], [115.0, 30.0]];
         assert_eq!(vertices_depois(&gancho, |_| 30), 2);
+        let enrolado = [[1.0, 34.5], [4.0, 33.0], [2.5, 29.5], [5.0, 30.5], [115.0, 30.5]];
+        assert_eq!(vertices_depois(&enrolado, |_| 30), 2);
         let no = |c, d| No { p: [0.0, 0.0], marca: 0, curva: Some([c, d]) };
         let b = No { p: [4.0, 0.0], marca: 0, curva: None };
         assert!(com_no(&no([-4.0, 1.0], [2.0, 5.0]), &b, 19.5));

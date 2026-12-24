@@ -119,8 +119,8 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 mapa.refinar(1, None, &fixo);
             }
             's' => {
-                for (codigo, ganho) in mapa.escolher_formas(&mut ficheiro, outra_forma) {
-                    println!("         {codigo}: a outra forma do símbolo ({ganho:.0} píxeis)");
+                for (codigo, ganho) in mapa.escolher_formas(&mut ficheiro, &norma.com_pontos, outra_forma) {
+                    println!("         {codigo}: a outra forma do símbolo ({ganho:.0})");
                 }
                 for c in mapa.calibrar(&mut ficheiro, |codigo| codigo.starts_with("532.")) {
                     println!("         {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
