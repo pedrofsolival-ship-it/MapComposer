@@ -101,8 +101,9 @@ impl Mapa {
         let pontos: Vec<_> = self.pecas.iter().enumerate()
             .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Ponto).map(|p| (i, p.codigo.clone(), p.aneis[0][0].p())))
             .collect();
+        let alcance = EM_CIMA * self.mm;
         for (k, (i, codigo, p)) in pontos.iter().enumerate() {
-            for (j, ..) in pontos[..k].iter().filter(|(_, c, q)| c == codigo && norma(menos(*p, *q)) < EM_CIMA * self.mm) {
+            for (j, ..) in pontos[..k].iter().filter(|(_, c, q)| c == codigo && norma(menos(*p, *q)) < alcance) {
                 let custo = |q: usize| {
                     let vista = self.vista();
                     self.pecas[q].as_deref().map(|p| Comparador::novo(&vista, Some(q), None).custo(p).0)
