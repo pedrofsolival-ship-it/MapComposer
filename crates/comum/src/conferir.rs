@@ -405,10 +405,19 @@ impl Conferente<'_> {
         let atual = comparador.custo(&peca).0;
         // Com outra largura, a posição certa também é outra: ajusta-se antes de comparar.
         let mal = peca.tipo == Tipo::Linha && self.lados_com_falha(&peca).iter().any(|f| f.erro > 2.0 * self.ruido.falha);
-        let melhor = candidatos.into_iter().map(|c| {
-            let c = if mal { self.vista.ajustada(&c, Some(i), 0.25).unwrap_or(c) } else { c };
-            (comparador.custo(&c).0, c)
-        }).min_by(|a, b| a.0.total_cmp(&b.0));
+        let mut candidatos: Vec<(f64, Peca)> = candidatos.into_iter().map(|c| (comparador.custo(&c).0, c)).collect();
+        if mal {
+            // Ajustar uma linha comprida demora: só os símbolos que já ficam perto.
+            candidatos.sort_by(|a, b| a.0.total_cmp(&b.0));
+            candidatos.truncate(2);
+            candidatos.retain(|(custo, _)| *custo < atual + 0.3 * atual.abs().max(self.ruido.falha));
+            for (custo, c) in &mut candidatos {
+                if let Some(nova) = self.vista.ajustada(c, Some(i), 0.25) {
+                    (*custo, *c) = (comparador.custo(&nova).0, nova);
+                }
+            }
+        }
+        let melhor = candidatos.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((custo, nova)) = melhor {
             if atual - custo > self.ruido.minimo * if mal { 2.0 } else { 1.0 } {
                 self.aceitar(i, nova, None);
@@ -575,6 +584,8 @@ impl Conferente<'_> {
         let mut tentativas = 40;
         while tentativas > 0 {
             let peca = self.peca(i).clone();
+            // Numa linha com riscos ou pontos cada tentativa desenha-a toda: desiste-se mais cedo.
+            let mut seguidas = if peca.tipo == Tipo::Linha && !peca.simbolo.traco_simples() { 6 } else { tentativas };
             let chave = |f: &Falha| {
                 let (a, b) = (peca.aneis[f.anel][f.v], peca.aneis[f.anel][f.seguinte]);
                 [a.x, a.y, b.x, b.y].map(|v| (v * 8.0).round() as i64)
@@ -586,10 +597,11 @@ impl Conferente<'_> {
                 return;
             }
             for f in &faltas {
-                if tentativas == 0 {
+                if tentativas == 0 || seguidas == 0 {
                     return;
                 }
                 tentativas -= 1;
+                seguidas -= 1;
                 if self.dividir_lado(i, &peca, f) {
                     break; // os índices mudaram
                 }

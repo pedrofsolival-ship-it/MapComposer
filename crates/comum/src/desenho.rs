@@ -84,6 +84,12 @@ impl Janela {
         self.largura() * self.altura()
     }
 
+    /// A parte comum a duas janelas.
+    pub fn comum(&self, outra: &Janela) -> Option<Janela> {
+        let j = Janela { x0: self.x0.max(outra.x0), y0: self.y0.max(outra.y0), x1: self.x1.min(outra.x1), y1: self.y1.min(outra.y1) };
+        (j.x1 > j.x0 && j.y1 > j.y0).then_some(j)
+    }
+
     pub fn caixa(&self) -> Caixa {
         Caixa([self.x0 as f64 - 0.5, self.y0 as f64 - 0.5, self.x1 as f64 - 0.5, self.y1 as f64 - 0.5])
     }
