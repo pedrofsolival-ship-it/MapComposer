@@ -39,7 +39,7 @@ impl Traco {
         unitario(menos(self.pontos[b], self.pontos[a]))
     }
 
-    fn parte(&self, a: usize, b: usize) -> Self {
+    pub fn parte(&self, a: usize, b: usize) -> Self {
         Traco { pontos: self.pontos[a..b].to_vec(), larguras: self.larguras[a..b].to_vec(), fechado: false }
     }
 

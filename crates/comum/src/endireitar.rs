@@ -11,9 +11,11 @@ use rayon::prelude::*;
 use crate::conferir::Comparador;
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Vista};
+use crate::medida::erro_do_pixel;
 use crate::omap::Tipo;
 use crate::refino::Fixo;
 use crate::simbolos::Simbolo;
+use crate::vetor::uma_curva;
 
 /// Área de erro, em mm², que se aceita por cada vértice a menos.
 const POR_VERTICE: f64 = 0.005;
@@ -26,6 +28,9 @@ const AMPLITUDE: f64 = 0.7;
 const DESVIO: [f64; 2] = [0.1, 0.04];
 /// Lados mais compridos do que isto, em mm, não fazem um ziguezague.
 const LADO_CURTO: f64 = 0.9;
+/// Parte do que se aceita por cada torção em cada passagem: primeiro o que quase não custa, para uma
+/// curva ondulada passar a curva lisa e não a duas retas.
+const FOLGAS: [f64; 4] = [0.0, 0.1, 0.4, 1.0];
 /// Vértices que se tiram de uma só vez.
 const MAIOR_JANELA: usize = 7;
 
@@ -124,7 +129,7 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
     let mut tirados = 0;
     for k in 0..peca.aneis.len() {
         let mut nos = abrir(&peca.aneis[k]);
-        for volta in 0..if area { 2 } else { 3 } {
+        for (volta, parte) in FOLGAS.into_iter().enumerate() {
             let antes = nos.len();
             if area && volta > 0 {
                 nos.rotate_left(antes / 2); // para tratar também do sítio onde o contorno fecha
@@ -132,16 +137,13 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
             let minimo = if area { 3 } else { 2 };
             let mut a = 0;
             while a + 2 < nos.len() && nos.len() > minimo {
-                match simplificar(&comparador, &peca, k, &nos, a, minimo) {
+                match simplificar(&comparador, &peca, k, &nos, a, minimo, parte) {
                     Some((novos, nova)) => {
                         (nos, peca) = (novos, nova);
                         a = a.saturating_sub(1);
                     }
                     None => a += 1,
                 }
-            }
-            if nos.len() == antes && volta > 0 {
-                break;
             }
             tirados += antes - nos.len();
         }
@@ -151,7 +153,7 @@ fn endireitada(vista: &Vista, i: usize) -> Option<(Peca, usize)> {
 }
 
 /// Tira os vértices a seguir a `a`, tantos quantos se puder.
-fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, minimo: usize) -> Option<(Vec<No>, Peca)> {
+fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, minimo: usize, parte: f64) -> Option<(Vec<No>, Peca)> {
     let mapa = c.mapa();
     let mm = mapa.mm;
     let area = peca.tipo == Tipo::Area;
@@ -171,26 +173,30 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
         if n > 1 && !torcido {
             continue;
         }
-        let aceita = mm * mm * (POR_VERTICE * n as f64 + if torcido { POR_TORCAO[usize::from(area)] * (voltas / 60.0).min(4.0) } else { 0.0 });
-        let (p, q) = (nos[a].p, nos[b].p);
         let caminho = achatar(&fechar(&[&nos[a..b], &[No { curva: None, ..nos[b] }]].concat()));
+        let pontos = a_passo(&caminho);
+        let contraste = if area { contraste(mapa, &pontos) } else { 1.0 };
+        let aceita = contraste * mm * mm * (POR_VERTICE * n as f64 + if torcido { parte * POR_TORCAO[usize::from(area)] * (voltas / 60.0).min(4.0) } else { 0.0 });
+        let (p, q) = (nos[a].p, nos[b].p);
         let (l, h) = (mapa.imagem.largura as i32, mapa.imagem.altura as i32);
         let cego = caminho.iter().map(|q| (q[0].round() as i32, q[1].round() as i32))
             .any(|(x, y)| x >= 0 && y >= 0 && x < l && y < h && !mapa.conta(x, y));
         let desvio = if cego { DESVIO[1] } else if torcido { DESVIO[0].max(AMPLITUDE * largura) } else { DESVIO[0] } * mm;
-        let braco = nos[a..=b].windows(2).map(|w| norma(menos(w[1].p, w[0].p))).sum::<f64>() / 3.0;
-        let (u, v) = (direcoes(&nos[a], &nos[a + 1])[0], direcoes(&nos[b - 1], &nos[b])[1]);
-        let mut formas = vec![None, Some([soma(p, vezes(u, braco)), menos(q, vezes(v, braco))])];
-        if torcido {
-            // Com as pontas também torcidas, as direções delas não servem: segue-se o que vem antes e depois.
-            let antes = a.checked_sub(1).map(|x| direcoes(&nos[x], &nos[a])[1]);
-            let depois = nos.get(b + 1).map(|x| direcoes(&nos[b], x)[0]);
-            if antes.is_some() || depois.is_some() {
-                let corda = unitario(menos(q, p));
-                let (u, v) = (antes.unwrap_or(corda), depois.unwrap_or(corda));
-                if escalar(u, corda) > 0.4 && escalar(v, corda) > 0.4 {
-                    formas.push(Some([soma(p, vezes(u, braco)), menos(q, vezes(v, braco))]));
-                }
+        // Uma reta, uma curva com as direções das pontas, outra que siga o que vem antes e depois e um
+        // arco que passe a meio do caminho: as direções das pontas podem também estar torcidas.
+        let corda = unitario(menos(q, p));
+        let pontas = [direcoes(&nos[a], &nos[a + 1])[0], direcoes(&nos[b - 1], &nos[b])[1]];
+        let vizinhas = [
+            a.checked_sub(1).map_or(pontas[0], |x| direcoes(&nos[x], &nos[a])[1]),
+            nos.get(b + 1).map_or(pontas[1], |x| direcoes(&nos[b], x)[0]),
+        ];
+        let meio = pontos[pontos.len() / 2];
+        let arco = [menos(meio, p), menos(q, meio)].map(|v| if norma(v) > 0.1 { refletido(corda, unitario(v)) } else { corda });
+        let mut formas = vec![None];
+        for [u, v] in [pontas, vizinhas, arco] {
+            if escalar(u, corda) > 0.3 && escalar(v, corda) > 0.3 {
+                let (c, _) = uma_curva(&pontos, u, v);
+                formas.push(Some([c[1], c[2]]));
             }
         }
         let zona = mapa.janela(Caixa::de(nos[a..=b].iter().flat_map(|v| std::iter::once(v.p).chain(v.curva.into_iter().flatten()))).alargar(1.2 * mm + 3.0));
@@ -218,6 +224,35 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
         }
     }
     None
+}
+
+/// Quanto pesa no erro um píxel do lado errado do caminho: pouco, entre duas cores parecidas.
+fn contraste(mapa: &Mapa, pontos: &[Ponto]) -> f64 {
+    let cor = |p: Ponto| {
+        let (x, y) = (p[0].round() as i32, p[1].round() as i32);
+        (x >= 0 && y >= 0 && x < mapa.imagem.largura as i32 && y < mapa.imagem.altura as i32).then(|| mapa.alvo(x, y))
+    };
+    let pesos: Vec<f64> = pontos.windows(2).filter_map(|w| {
+        let d = unitario(menos(w[1], w[0]));
+        let lado = vezes([-d[1], d[0]], 2.5);
+        Some(erro_do_pixel(cor(soma(w[0], lado))?, cor(menos(w[0], lado))?) as f64)
+    }).collect();
+    pesos.iter().sum::<f64>() / pesos.len().max(1) as f64
+}
+
+/// O vetor do outro lado do eixo, que é unitário.
+fn refletido(v: Ponto, eixo: Ponto) -> Ponto {
+    menos(vezes(eixo, 2.0 * escalar(v, eixo)), v)
+}
+
+/// Os pontos do caminho, a cerca de um píxel uns dos outros.
+fn a_passo(caminho: &[Ponto]) -> Vec<Ponto> {
+    let mut saida = vec![caminho[0]];
+    for w in caminho.windows(2) {
+        let n = norma(menos(w[1], w[0])).ceil().max(1.0) as usize;
+        saida.extend((1..=n).map(|k| soma(w[0], vezes(menos(w[1], w[0]), k as f64 / n as f64))));
+    }
+    saida
 }
 
 fn distancia(p: Ponto, a: Ponto, b: Ponto) -> f64 {

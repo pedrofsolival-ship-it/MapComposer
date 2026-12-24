@@ -4,12 +4,14 @@ use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca, Rgb};
 use mapcomposer_comum::omap::{Objeto, Tipo};
+use mapcomposer_comum::simbolos::Simbolo;
 use mapcomposer_comum::vetor::{vetorizar, Ajuste};
 use rayon::prelude::*;
 
 use super::blocos::{self, Pontilhado};
 use super::cores::Cor;
 use super::escadas;
+use super::taludes;
 use super::tracos::{continuar, mediana, tracar, Traco};
 use super::Observada;
 use crate::simbolos::{BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
@@ -68,6 +70,7 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0 } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm);
+    p.campos_de_blocos(&preto, mapa);
     p.grossos(&preto, mapa);
     p.finos(&preto, mapa);
     p.castanhos(superficies, mapa);
@@ -87,15 +90,44 @@ impl Procura<'_> {
     /// Uma hipótese por símbolo; os que têm lados, também com a linha ao contrário.
     fn hipoteses(&self, mapa: &Mapa, t: &Traco, codigos: &[&str]) -> Vec<Peca> {
         let direita = self.linha(t);
+        // As curvas de nível raramente têm quinas: experimenta-se também sem nenhuma.
+        let sem_quinas = Procura { ajuste: Ajuste { angulo: 181.0, ..self.ajuste }, ..*self }.linha(t);
         let mut contrario = t.clone();
         contrario.inverter();
         let esquerda = self.linha(&contrario);
         codigos.iter().flat_map(|&codigo| {
             let dois = !matches!(codigo, "513.1" | "104.9") && (COM_RISCOS.iter().any(|c| c.0 == codigo) || codigo == "104");
-            [Some(&direita), dois.then_some(&esquerda)].into_iter().flatten().map(move |a| (codigo, a.clone()))
+            let curva = matches!(codigo, "101" | "102" | "103") && sem_quinas.len() != direita.len();
+            [Some(&direita), dois.then_some(&esquerda), curva.then_some(&sem_quinas)].into_iter().flatten().map(move |a| (codigo, a.clone()))
         }).filter_map(|(codigo, anel)| {
             mapa.peca_de(Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }).ok()
+        }).filter(|p| {
+            // Os pontos e os riscos têm de ficar do lado em que se vê mais tinta.
+            let Simbolo::Linha(s) = &*p.simbolo else { return true };
+            let Some((_, alcance)) = COM_RISCOS.iter().find(|c| *c.0 == *p.codigo).filter(|_| s.lado() != 0.0) else { return true };
+            let tinta = self.tinta_ao_lado(&achatar(&p.aneis[0]), 0.75 * alcance * self.mm);
+            s.lado() * tinta >= 0.0
         }).collect()
+    }
+
+    /// Positivo se à direita da linha, à distância dada, houver claramente mais preto do que à esquerda;
+    /// negativo no caso contrário; zero se não se notar diferença.
+    fn tinta_ao_lado(&self, linha: &[Ponto], distancia: f64) -> f64 {
+        let (mut direita, mut esquerda, mut total) = (0.0, 0.0, 0.0f64);
+        for w in linha.windows(2) {
+            let d = menos(w[1], w[0]);
+            let n = norma(d).ceil().max(1.0) as usize;
+            let u = unitario(d);
+            let lado = vezes([-u[1], u[0]], distancia);
+            for k in 0..n {
+                let p = soma(w[0], vezes(d, k as f64 / n as f64));
+                let preto = |q: Ponto| f64::from(u8::from(self.o.claridade.valor(q) < 100.0));
+                direita += preto(soma(p, lado));
+                esquerda += preto(menos(p, lado));
+                total += 1.0;
+            }
+        }
+        if direita.max(esquerda) < 0.04 * total || direita.min(esquerda) > 0.5 * direita.max(esquerda) { 0.0 } else { direita - esquerda }
     }
 
     /// Escolhe os símbolos dos traços, dos mais compridos para os mais curtos. Devolve os que ficaram sem nenhum.
@@ -106,11 +138,24 @@ impl Procura<'_> {
         lista.into_iter().zip(feitos).filter(|(_, f)| f.is_none()).map(|((_, t), _)| t).collect()
     }
 
+    fn campos_de_blocos(&self, preto: &Pintura, mapa: &mut Mapa) {
+        for separar in [false, true] {
+            let mut livre = preto.mascara.menos(&self.explicado(mapa));
+            if separar {
+                // Os que tocam num traço fino.
+                livre = livre.abrir(0.1 * self.mm).dilatar(0.08 * self.mm).e(&livre);
+            }
+            let achados = blocos::campos_de_blocos(&livre, &preto.cobertura, self.mm);
+            let grupos: Vec<Vec<Peca>> = achados.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
+            mapa.escolher(&grupos, |p| 0.35 * p.caixa.tamanho());
+        }
+    }
+
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
     fn grossos(&self, preto: &Pintura, mapa: &mut Mapa) {
         let mm = self.mm;
         // Uma mancha pouco comprida é um símbolo cheio, que se procura depois.
-        let nucleo = preto.mascara.abrir(0.14 * mm).so_manchas(true, |m| {
+        let nucleo = preto.mascara.menos(&self.explicado(mapa)).abrir(0.14 * mm).so_manchas(true, |m| {
             let j = m.janela;
             f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
         });
@@ -299,15 +344,53 @@ impl Procura<'_> {
         for t in tintas {
             m = m.ou(&self.o.tinta(*t, 30.0, 90.0).de(|v| v > 0.4));
         }
-        m.dilatar(1.5)
+        m.ou(&self.o.apagado).dilatar(1.5)
+    }
+
+    /// Junta ao mapa os taludes que se confirmem no desenho e devolve os traços que não são deles.
+    fn taludes(&self, tracos: Vec<Traco>, mapa: &mut Mapa) -> Vec<Traco> {
+        let mm = self.mm;
+        let (taludes, mut resto) = taludes::separar(tracos, mm);
+        let liso = Procura { ajuste: Ajuste { angulo: 50.0, tolerancia: 0.06 * mm, ..self.ajuste }, ..*self };
+        let grupos: Vec<Vec<Peca>> = taludes.iter().map(|t| {
+            // A posição dos riscos depende do sítio onde a linha começa.
+            [0.0, 0.08, -0.08].iter().filter_map(|d| {
+                let mut linha = t.linha.clone();
+                let n = (d * mm).abs().round() as usize;
+                if *d > 0.0 {
+                    linha = linha.parte(n.min(linha.pontos.len() - 2), linha.pontos.len());
+                } else {
+                    let u = linha.direcao(false, (0.4 * mm) as usize);
+                    (1..=n).for_each(|k| {
+                        linha.pontos.insert(0, soma(t.linha.pontos[0], vezes(u, k as f64)));
+                        linha.larguras.insert(0, linha.larguras[0]);
+                    });
+                }
+                mapa.peca_de(Objeto { codigo: t.codigo.into(), tipo: Tipo::Linha, aneis: vec![liso.linha(&linha)], angulo: 0.0 }).ok()
+            }).collect()
+        }).collect();
+        for (t, feito) in taludes.into_iter().zip(mapa.escolher(&grupos, |_| 6.0)) {
+            if feito.is_none() {
+                resto.push(t.linha);
+                resto.extend(t.riscos);
+            }
+        }
+        resto
     }
 
     fn castanhos(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
         let mm = self.mm;
         let castanho = Pintura::de(self.o, superficies, Cor::Castanho);
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::Azul, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
-        let mascara = castanho.mascara.so_manchas(true, |m| m.area as f64 >= 0.02 * mm * mm);
+        let soltos = blocos::blocos(&castanho.mascara, &castanho.cobertura, mm, 0.7);
+        let sulcos = blocos::pontilhados(&soltos, &Pontilhado { codigo: "108", passo: [0.42, 0.72], lado: [0.10, 0.56] }, &castanho.cobertura, mm);
+        let grupos: Vec<Vec<Peca>> = sulcos.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
+        mapa.escolher(&grupos, |_| 4.0);
+        let feito = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.12 * mm);
+        let mascara = castanho.mascara.menos(&feito).so_manchas(true, |m| m.area as f64 >= 0.02 * mm * mm);
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
+        let mut tracos = self.taludes(tracos, mapa);
+        tracos.retain(|t| t.comprimento() > 0.2 * mm);
         let (compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
         let liso = Procura { ajuste: Ajuste { angulo: 65.0, tolerancia: 0.04 * mm, ..self.ajuste }, ..*self };
         let codigos = |t: &Traco| {
@@ -322,7 +405,13 @@ impl Procura<'_> {
                 _ => vec!["102", "101", TALUDE_SEM_RISCOS],
             }
         };
-        let mut lista: Vec<_> = compridos.iter().map(|t| (codigos(t), t.clone())).collect();
+        liso.escolher(mapa, compridos.iter().map(|t| (codigos(t), t.clone())).collect());
+        // Os montes procuram-se no que as linhas não explicam, para não ficarem com bocados delas.
+        let castanhos = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.12 * mm);
+        blocos::acrescentar_castanhos(&blocos::blocos(&castanho.mascara.menos(&castanhos), &castanho.cobertura, mm, 1.4), mapa, mm);
+        let feito = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.05 * mm);
+        let curtos: Vec<Traco> = curtos.into_iter().filter(|t| !feito.perto(t.pontos[t.pontos.len() / 2])).collect();
+        let mut lista = Vec::new();
         // Um traço curto encostado a uma curva mostra o lado que desce.
         let mut declives = Vec::new();
         for t in curtos {
@@ -338,9 +427,47 @@ impl Procura<'_> {
         mapa.escolher(&declives, |_| 2.0);
     }
 
+    /// O contorno das águas pouco fundas, que podem ser quase tão estreitas como ele.
+    fn margens(&self, superficies: &Grelha<Cor>, azul: &Pintura, mapa: &mut Mapa) {
+        let mm = self.mm;
+        let grosso = 0.18 * mm;
+        let agua = superficies.de(|c| c == Cor::AguaPouca);
+        let cheio = azul.mascara.ou(&agua);
+        // O que está cercado de azul e é azulado.
+        let (etiquetas, manchas) = azul.mascara.nao().manchas(false);
+        let mut claros = vec![0usize; manchas.len() + 1];
+        etiquetas.v.iter().zip(&self.o.rgb.v).filter(|(_, c)| c[2] - c[0] > 15.0).for_each(|(e, _)| claros[*e as usize] += 1);
+        let (l, a) = (self.o.largura() as i32, self.o.altura() as i32);
+        let poca: Vec<bool> = std::iter::once(false).chain(manchas.iter().map(|m| {
+            let j = m.janela;
+            j.x0 > 0 && j.y0 > 0 && j.x1 < l && j.y1 < a && m.area as f64 > 0.05 * mm * mm && claros[m.etiqueta as usize] as f64 > 0.7 * m.area as f64
+        })).collect();
+        let dentro = etiquetas.de(|e| poca[e as usize]).ou(&agua);
+        if !dentro.v.contains(&true) {
+            return;
+        }
+        let zona = dentro.dilatar(0.5 * grosso).e(&cheio.dilatar(1.0)).ou(&dentro);
+        let (_, zonas) = zona.manchas(false);
+        let etiquetas = zona.manchas(false).0;
+        let grupos: Vec<Vec<Peca>> = zonas.par_iter().filter(|m| m.area as f64 > 0.1 * mm * mm).flat_map_iter(|m| {
+            let forma = etiquetas.recortar(m.janela).de(|e| e == m.etiqueta);
+            forma.contornos().into_iter().map(|c| {
+                let pontos: Vec<Ponto> = c.iter().map(|p| [p[0] + m.janela.x0 as f64, p[1] + m.janela.y0 as f64]).collect();
+                let mut anel = vetorizar(&pontos, true, &self.ajuste);
+                let primeiro = Vertice::em(anel[0].p(), 0);
+                anel.push(primeiro);
+                anel
+            }).collect::<Vec<_>>()
+        }).filter_map(|anel| {
+            mapa.peca_de(Objeto { codigo: "302.6".into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }).ok().map(|p| vec![p])
+        }).collect();
+        mapa.escolher(&grupos, |_| 8.0);
+    }
+
     fn azuis(&self, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
         let mm = self.mm;
         let azul = Pintura::de(self.o, superficies, Cor::Azul);
+        self.margens(superficies, &azul, mapa);
         let ja = mapa.onde(|c| c[2] > 180.0 && c[0] < 60.0).dilatar(0.1 * mm);
         let mascara = azul.mascara.menos(&ja).so_manchas(true, |m| m.area as f64 >= 0.05 * mm * mm);
         let tapado = self.tapado(&[Cor::Preto, Cor::Verde, Cor::RoxoEscuro]).ou(&mapa.onde(escuro));
@@ -376,10 +503,10 @@ impl Procura<'_> {
             for t in m {
                 let livres = |de: f64, ate: f64| {
                     let n = (ate - de).max(1.0) as usize;
-                    (0..n).filter(|&k| !tapado.perto([x, de + k as f64])).count() as f64 / n as f64
+                    (0..n).filter(|&k| !tapado.perto([x, de + k as f64])).count() as f64
                 };
                 match partes.last_mut() {
-                    Some(p) if t[1] - p[1] < 0.35 * mm || livres(p[1], t[1]) < 0.35 => p[1] = p[1].max(t[2]),
+                    Some(p) if t[1] - p[1] < 0.35 * mm || livres(p[1], t[1]) < 0.25 * mm => p[1] = p[1].max(t[2]),
                     _ => partes.push([t[1], t[2]]),
                 }
             }
