@@ -98,6 +98,42 @@ fn molde(codigo: &'static str, p: Ponto, angulo: f64, rodar: bool) -> Molde<'sta
     }
 }
 
+fn equilatero(meio: Ponto, bico: f64, lado: f64) -> Vec<Vertice> {
+    let raio = lado / 3f64.sqrt();
+    (0..3).map(|k| {
+        let t = bico + std::f64::consts::TAU / 3.0 * k as f64;
+        Vertice::novo(meio[0] + raio * t.cos(), meio[1] + raio * t.sin())
+    }).collect()
+}
+
+fn triangulos(aneis: Vec<Vec<Vertice>>) -> Objeto {
+    Objeto { codigo: TRIANGULO.into(), tipo: Tipo::Area, aneis, angulo: 0.0 }
+}
+
+fn molde_triangular(b: &Bloco, mm: f64) -> Molde<'static> {
+    let lado = (4.0 * b.area / 3f64.sqrt()).sqrt() * mm;
+    Molde {
+        valores: vec![b.centro[0], b.centro[1], b.bico, lado],
+        passos: vec![1.0, 1.0, 0.1, 1.0],
+        fazer: Box::new(|v| (v[3] > 1.0).then(|| triangulos(vec![equilatero([v[0], v[1]], v[2], v[3])]))),
+    }
+}
+
+/// Dois triângulos iguais, lado a lado, com os bicos para o mesmo lado. Depois separam-se.
+fn par_de_triangulos(b: &Bloco, mm: f64, giro: f64, sentido: f64) -> Molde<'static> {
+    let lado = (2.0 * b.area / 3f64.sqrt()).sqrt() * mm;
+    let eixo = b.giro + giro;
+    Molde {
+        valores: vec![b.centro[0], b.centro[1], eixo, lado, eixo + std::f64::consts::FRAC_PI_2 + sentido * std::f64::consts::PI],
+        passos: vec![1.0, 1.0, 0.1, 1.0, 0.1],
+        fazer: Box::new(|v| {
+            let u = vezes([v[2].cos(), v[2].sin()], v[3] / 2.0);
+            let c = [v[0], v[1]];
+            (v[3] > 1.0).then(|| triangulos([menos(c, u), soma(c, u)].map(|m| equilatero(m, v[4], v[3])).into()))
+        }),
+    }
+}
+
 /// Os símbolos que podem ter esta forma, do mais certo para o menos certo.
 fn moldes(b: &Bloco, mm: f64) -> Vec<Molde<'static>> {
     let mut lista = Vec::new();
@@ -116,21 +152,13 @@ fn moldes(b: &Bloco, mm: f64) -> Vec<Molde<'static>> {
         lista.push(molde("522.1", b.meio, b.giro, true));
     }
     // Com poucos píxeis, os bicos de um triângulo perdem-se e ele parece mais cheio.
-    if b.cheio() < 0.9 && b.redondo() {
-        let lado = (4.0 * b.area / 3f64.sqrt()).sqrt() * mm;
-        lista.push(Molde {
-            valores: vec![b.centro[0], b.centro[1], b.bico, lado],
-            passos: vec![1.0, 1.0, 0.1, 1.0],
-            fazer: Box::new(|v| {
-                let raio = v[3] / 3f64.sqrt();
-                let canto = |k: usize| {
-                    let t = v[2] + std::f64::consts::TAU / 3.0 * k as f64;
-                    Vertice::novo(v[0] + raio * t.cos(), v[1] + raio * t.sin())
-                };
-                (v[3] > 1.0).then(|| Objeto { codigo: TRIANGULO.into(), tipo: Tipo::Area, aneis: vec![(0..3).map(canto).collect()], angulo: 0.0 })
-            }),
-        });
+    if b.redondo() {
+        lista.push(molde_triangular(b, mm));
         lista.push(molde("207", b.centro, 0.0, false));
+    }
+    // Os dois triângulos de uma passagem estreita tocam-se.
+    if (0.2..0.7).contains(&b.area) && (0.45..0.9).contains(&b.cheio()) && b.lados[0] < 2.6 * b.lados[1] {
+        lista.extend((0..2).flat_map(|k| [0.0, 1.0].map(|s| par_de_triangulos(b, mm, k as f64 * std::f64::consts::FRAC_PI_2, s))));
     }
     if b.cheio() < 0.78 && (0.13..0.45).contains(&b.area) {
         // O lado comprido do triângulo fica para o lado do centro de massa.
@@ -299,13 +327,25 @@ pub fn acrescentar_castanhos(lista: &[Bloco], mapa: &mut Mapa, mm: f64) {
 /// A forma certa explica quase toda a mancha: fica se o erro descer mais do que `parte` da área dela.
 fn escolher(lista: &[Bloco], moldes: fn(&Bloco, f64) -> Vec<Molde<'static>>, parte: f64, mapa: &mut Mapa, mm: f64) {
     let (donos, todos): (Vec<usize>, Vec<Molde>) = lista.iter().enumerate().flat_map(|(i, b)| moldes(b, mm).into_iter().map(move |m| (i, m))).unzip();
-    let mut grupos: Vec<Vec<Peca>> = lista.iter().map(|_| Vec::new()).collect();
+    let mut grupos: Vec<(f64, Vec<Peca>)> = lista.iter().map(|_| (0.0, Vec::new())).collect();
     for (i, feito) in donos.into_iter().zip(mapa.afinar(&todos, 3)) {
-        if let Some((_, peca)) = feito.filter(|f| f.0 > parte * lista[i].area * mm * mm) {
-            grupos[i].push(peca);
+        let area = lista[i].area * mm * mm;
+        if let Some((ganho, peca)) = feito.filter(|f| f.0 > parte * area) {
+            grupos[i].0 = grupos[i].0.max(ganho / area);
+            grupos[i].1.push(peca);
         }
     }
-    mapa.escolher(&grupos, |_| 3.0);
+    // Primeiro os mais certos: os outros já não contam com a tinta deles.
+    grupos.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let grupos: Vec<Vec<Peca>> = grupos.into_iter().map(|g| g.1).collect();
+    let lugares = mapa.escolher(&grupos, |_| 3.0);
+    mapa.rever(&grupos, &lugares);
+    for i in lugares.into_iter().flatten() {
+        let Some(par) = mapa.pecas[i].clone().filter(|p| &*p.codigo == TRIANGULO && p.aneis.len() == 2) else { continue };
+        let [um, outro] = [0, 1].map(|k| par.com_aneis(&mapa.desenhador, vec![par.aneis[k].clone()]));
+        mapa.trocar(i, Some(um));
+        mapa.acrescentar(outro);
+    }
 }
 
 /// Linhas de pontos: símbolo, distância entre pontos e lado de cada um, em mm.
@@ -315,8 +355,10 @@ pub struct Pontilhado {
     pub lado: [f64; 2],
 }
 
-/// Encadeia os pontos iguais e à mesma distância. Devolve as linhas que passam por eles.
-pub fn pontilhados(lista: &[Bloco], p: &Pontilhado, cobertura: &Grelha<f32>, mm: f64) -> Vec<Objeto> {
+/// Encadeia os pontos iguais e à mesma distância. Devolve, para cada linha, as versões que ela pode ter
+/// e, se as houver compridas, a distância média entre os pontos, em mm. À beira das `faixas` de uma passagem
+/// bastam dois pontos soltos para começar.
+pub fn pontilhados(lista: &[Bloco], p: &Pontilhado, cobertura: &Grelha<f32>, faixas: &Mascara, mm: f64) -> (Vec<Vec<Objeto>>, Option<f64>) {
     const MINIMO: usize = 4;
     let livres: Vec<&Bloco> = lista.iter().filter(|b| {
         b.lados[0] <= p.lado[1] && b.lados[1] >= p.lado[0] && b.lados[0] <= 1.8 * b.lados[1]
@@ -328,7 +370,8 @@ pub fn pontilhados(lista: &[Bloco], p: &Pontilhado, cobertura: &Grelha<f32>, mm:
     };
     let pares: Vec<Vec<usize>> = (0..livres.len()).map(|i| (0..livres.len()).filter(|&j| par(i, j)).collect()).collect();
     let mut usados = vec![false; livres.len()];
-    let mut saida = Vec::new();
+    let mut series: Vec<Vec<Ponto>> = Vec::new();
+    let mut medidos: Vec<f64> = Vec::new();
     for i in 0..livres.len() {
         if usados[i] {
             continue;
@@ -352,7 +395,8 @@ pub fn pontilhados(lista: &[Bloco], p: &Pontilhado, cobertura: &Grelha<f32>, mm:
                 melhor = serie;
             }
         }
-        if melhor.len() < MINIMO {
+        let a_beira = melhor.iter().filter(|&&k| faixas.perto(livres[k].centro)).count();
+        if melhor.len() < 2 || melhor.len() < MINIMO && 2 * a_beira < melhor.len() {
             continue;
         }
         let mut pontos: Vec<Ponto> = melhor.iter().map(|&k| livres[k].centro).collect();
@@ -362,40 +406,89 @@ pub fn pontilhados(lista: &[Bloco], p: &Pontilhado, cobertura: &Grelha<f32>, mm:
         if desvio > 0.16 * medio + 0.3 {
             continue;
         }
-        melhor.iter().for_each(|&k| usados[k] = true);
         for _ in 0..2 {
             prolongar(&mut pontos, cobertura);
             pontos.reverse();
         }
-        // O símbolo conta os pontos a partir do meio do primeiro: a linha tem de o passar um pouco.
-        let n = pontos.len();
-        let (a, b) = (menos(pontos[0], pontos[1]), menos(pontos[n - 1], pontos[n - 2]));
-        let (inicio, fim) = (soma(pontos[0], vezes(a, 0.1)), soma(pontos[n - 1], vezes(b, 0.1)));
-        pontos.insert(0, inicio);
-        pontos.push(fim);
-        let densos: Vec<Ponto> = pontos.windows(2).flat_map(|w| {
-            let k = norma(menos(w[1], w[0])).round().max(1.0) as usize;
-            (0..k).map(move |i| soma(w[0], vezes(menos(w[1], w[0]), i as f64 / k as f64)))
-        }).chain(pontos.last().copied()).collect();
-        let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0 });
-        saida.push(Objeto { codigo: p.codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 });
+        if pontos.len() < MINIMO {
+            continue;
+        }
+        melhor.iter().for_each(|&k| usados[k] = true);
+        if passos.len() > 4 {
+            medidos.extend(passos);
+        }
+        series.push(pontos);
     }
-    saida
+    // Duas séries separadas por um traço que as atravessa prolongam-se uma sobre a outra: fica a maior.
+    series.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut aceites: Vec<Vec<Ponto>> = Vec::new();
+    for s in series {
+        let repetidos = s.iter().filter(|&&q| aceites.iter().flatten().any(|&r| norma(menos(q, r)) < 0.4 * p.passo[0] * mm)).count();
+        if 2 * repetidos < s.len() {
+            aceites.push(s);
+        }
+    }
+    let passo = (!medidos.is_empty()).then(|| medidos.iter().sum::<f64>() / medidos.len() as f64 / mm);
+    // Os pontos prolongados podem ter ido longe de mais. O número deles sai do comprimento: a sobra nas
+    // pontas decide-o quando fica entre dois.
+    let versoes = |s: Vec<Ponto>| {
+        let cortes = 0..=(s.len() - MINIMO).min(3);
+        cortes.clone().flat_map(|a| cortes.clone().map(move |b| (a, b))).filter(|(a, b)| a + b + MINIMO <= s.len())
+            .flat_map(|(a, b)| [0.02, 0.15, -0.1].map(|sobra| pontilhado(s[a..s.len() - b].to_vec(), sobra, p.codigo, mm))).collect()
+    };
+    (aceites.into_iter().map(versoes).collect(), passo)
 }
 
-/// Acrescenta no fim os pontos encostados a outro traço: há tinta no sítio previsto e um intervalo antes.
+/// A linha com um símbolo em cada ponto. O primeiro e o último ficam nas pontas, que passam deles a parte
+/// `sobra` de um intervalo.
+fn pontilhado(mut pontos: Vec<Ponto>, sobra: f64, codigo: &str, mm: f64) -> Objeto {
+    let n = pontos.len();
+    let (a, b) = (menos(pontos[0], pontos[1]), menos(pontos[n - 1], pontos[n - 2]));
+    (pontos[0], pontos[n - 1]) = (soma(pontos[0], vezes(a, sobra)), soma(pontos[n - 1], vezes(b, sobra)));
+    let densos: Vec<Ponto> = pontos.windows(2).flat_map(|w| {
+        let k = norma(menos(w[1], w[0])).round().max(1.0) as usize;
+        (0..k).map(move |i| soma(w[0], vezes(menos(w[1], w[0]), i as f64 / k as f64)))
+    }).chain(pontos.last().copied()).collect();
+    let anel = vetorizar(&densos, false, &Ajuste { braco: 0.6 * mm, tolerancia: 0.08 * mm, angulo: 65.0, natural: false });
+    Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }
+}
+
+/// Acrescenta no fim os pontos que ficaram encostados a outro traço ou para lá dele. Um ponto solto tem
+/// intervalos antes e depois; entre dois soltos pode haver até três tapados por outra tinta.
 fn prolongar(p: &mut Vec<Ponto>, cobertura: &Grelha<f32>) {
-    for _ in 0..12 {
+    const TAPADOS: usize = 3;
+    let (mut certos, mut seguidos) = (p.len(), 2);
+    while p.len() < 200 && p.len() <= certos + TAPADOS {
         let n = p.len();
-        let k = n.min(4);
+        let k = n.min(3);
         let passo = vezes(menos(p[n - 1], p[n - k]), 1.0 / (k - 1) as f64);
-        let (cheio, vazio) = (soma(p[n - 1], passo), soma(p[n - 1], vezes(passo, 0.5)));
         let lado = [-0.5 * passo[1], 0.5 * passo[0]];
-        // Tinta dos dois lados é um traço que atravessa, ou o triângulo de uma passagem.
-        let atravessa = cobertura.valor(soma(cheio, lado)).min(cobertura.valor(menos(cheio, lado))) > 0.6;
-        if cobertura.valor(cheio) < 0.7 || cobertura.valor(vazio) > 0.4 || atravessa {
-            break;
+        let previsto = soma(p[n - 1], passo);
+        let folga = (0.3 * norma(passo)).ceil() as i32;
+        let solto = |q: Ponto| {
+            let em = |a: f64, b: f64| cobertura.valor(soma(q, soma(vezes(passo, a), vezes(lado, b)))) as f64;
+            let (cheio, antes, depois) = (em(0.0, 0.0), em(-0.5, 0.0), em(0.5, 0.0));
+            // Tinta dos dois lados é um traço que atravessa, ou o triângulo de uma passagem.
+            (cheio > 0.7 && antes < 0.45 && em(0.0, 1.0).min(em(0.0, -1.0)) < 0.6).then_some((cheio - antes - 0.5 * depois, depois < 0.45))
+        };
+        let melhor = (-folga..=folga).flat_map(|y| (-folga..=folga).map(move |x| [x as f64, y as f64]))
+            .filter_map(|d| solto(soma(previsto, d)).map(|(v, livre)| (v - 0.02 * norma(d), soma(previsto, d), livre)))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        match melhor {
+            // Depois de pontos tapados, só dois soltos de ambos os lados mostram que a linha continua.
+            Some((_, q, livre)) if livre || certos == n => {
+                p.push(q);
+                seguidos += 1;
+                if seguidos >= 2 {
+                    certos = n + 1;
+                }
+            }
+            _ if cobertura.valor(previsto) > 0.6 => {
+                p.push(previsto);
+                seguidos = 0;
+            }
+            _ => break,
         }
-        p.push(cheio);
     }
+    p.truncate(certos);
 }

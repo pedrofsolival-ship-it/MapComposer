@@ -32,6 +32,19 @@ impl Traco {
         self.larguras.reverse();
     }
 
+    /// Passa a direito junto ao ponto `k`, onde outra tinta encostada desviou o meio do traço, se o desvio não for
+    /// maior do que `maximo`.
+    pub fn endireitar_em(&mut self, k: usize, alcance: f64, maximo: f64) {
+        let longe = |a: usize, b: usize| norma(menos(self.pontos[a], self.pontos[b])) >= alcance;
+        let (Some(i), Some(j)) = ((0..k).rev().find(|&i| longe(i, k)), (k + 1..self.pontos.len()).find(|&j| longe(j, k))) else { return };
+        let (p, q) = (self.pontos[i], self.pontos[j]);
+        let (u, n) = (unitario(menos(q, p)), norma(menos(q, p)));
+        let novos: Vec<Ponto> = (i + 1..j).map(|k| soma(p, vezes(u, escalar(menos(self.pontos[k], p), u).clamp(0.0, n)))).collect();
+        if novos.iter().zip(&self.pontos[i + 1..j]).all(|(a, b)| norma(menos(*a, *b)) <= maximo) {
+            self.pontos[i + 1..j].copy_from_slice(&novos);
+        }
+    }
+
     /// Direção para fora na ponta do fim (ou do início), medida nos últimos `n` pontos.
     pub fn direcao(&self, fim: bool, n: usize) -> Ponto {
         let ultimo = self.pontos.len() - 1;

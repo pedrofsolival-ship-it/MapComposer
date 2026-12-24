@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use rayon::prelude::*;
 
+use crate::simbolos::ARVORE_ESCURA;
 use super::cores::Cor;
 use super::Observada;
 
@@ -208,10 +209,15 @@ impl Observada {
         const LADOS: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
         let bracos = CANTOS.map(|[p, q]| Setor::traco(mm, [0.0, 0.0, a * p, a * q], 0.2, 0.0));
         let vaos = LADOS.map(|[p, q]| Setor::traco(mm, [0.32 * p, 0.32 * q, 0.6 * p, 0.6 * q], 0.2, 0.0));
+        let orla: Vec<Setor> = CANTOS.iter().flat_map(|&[p, q]| [0.13, -0.13].map(|d| {
+            Setor::traco(mm, [0.25 * p - d * q, 0.25 * q + d * p, 0.45 * p - d * q, 0.45 * q + d * p], 0.08, 0.0)
+        })).collect();
         let onde = volta.com(&verde.com(&livre, |v, l| v > 0.7 || l == 0.0), |p, v| v && p > 0.12 && p < 0.8);
         let cruzes = procurar(&onde, &livre, margem, 0.6 * mm, 0.75, |s| {
             let p = s.pintados(&verde, &bracos, 0.55, 0.6, 0)?;
-            (s.sujos(&verde, &vaos, 0.3).0 == 0).then_some(p.nota)
+            // Sem a orla é só uma área verde entre outros traços.
+            let (soma, vista) = orla.iter().map(|k| s.media(&branco, k)).fold((0.0, 0.0), |(m, v), k| (m + k.0 * k.1, v + k.1));
+            (s.sujos(&verde, &vaos, 0.3).0 == 0 && soma > 0.35 * vista).then_some(p.nota)
         });
         achados.extend(cruzes.into_iter().map(|(_, x, y)| Achado { codigo: "419", x, y, angulo: 0.0 }));
 
@@ -251,6 +257,33 @@ impl Observada {
             }
         }
         achados
+    }
+
+    /// Separa as árvores pequenas (418) que tenham outro verde, se forem várias. Devolve esse verde.
+    pub fn separar_arvores_escuras(&self, achados: &mut [Achado]) -> Option<[f32; 3]> {
+        const DIFERENTE: f32 = 28.0;
+        let claro = self.paleta.de(Cor::Verde);
+        let diferenca = |c: &[f32; 3]| (0..3).map(|e| (c[e] - claro[e]).abs()).fold(0.0, f32::max);
+        let mediana = |cores: &[[f32; 3]]| [0, 1, 2].map(|e| {
+            let mut v: Vec<f32> = cores.iter().map(|c| c[e]).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        });
+        let raio = (0.4 * self.mm).ceil() as i32;
+        let escuras: Vec<(usize, [f32; 3])> = achados.iter().enumerate().filter(|(_, a)| a.codigo == "418").filter_map(|(i, a)| {
+            // A cor cheia está a meio do aro; as orlas misturam-na com o que está à volta.
+            let verdes: Vec<[f32; 3]> = (-raio..=raio).flat_map(|dy| (-raio..=raio).map(move |dx| (dx, dy)))
+                .filter(|&(dx, dy)| (0.2..0.32).contains(&((dx as f64).hypot(dy as f64) / self.mm)))
+                .filter_map(|(dx, dy)| self.rgb.em(a.x.round() as i32 + dx, a.y.round() as i32 + dy))
+                .filter(|c| c[1] > c[0] + 40.0 && c[1] > c[2] + 40.0).collect();
+            let cor = (verdes.len() > 6).then(|| mediana(&verdes))?;
+            (diferenca(&cor) > DIFERENTE).then_some((i, cor))
+        }).collect();
+        if escuras.len() < 3 {
+            return None;
+        }
+        escuras.iter().for_each(|&(i, _)| achados[i].codigo = ARVORE_ESCURA);
+        Some(mediana(&escuras.iter().map(|e| e.1).collect::<Vec<_>>()))
     }
 
     /// Cruzes pretas (531), soltas, encostadas ou sobrepostas a outros traços.

@@ -206,8 +206,18 @@ impl Ficheiro {
         saida
     }
 
-    /// Grava uma cópia do ficheiro com outros objetos.
+    /// Grava uma cópia do ficheiro com outros objetos: em OCAD, se o nome acabar em .ocd; se não, em OMAP.
     pub fn gravar(&self, caminho: impl AsRef<Path>, objetos: &[Objeto], ppp: f64) -> Resultado<()> {
+        let raiz = self.com_objetos(objetos, ppp)?;
+        if caminho.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("ocd")) {
+            return crate::ocd::gravar(&raiz, caminho);
+        }
+        let erro = |e: &dyn std::fmt::Display| format!("Não foi possível gravar {}: {e}", caminho.as_ref().display());
+        let ficheiro = File::create(&caminho).map_err(|e| erro(&e))?;
+        raiz.write(BufWriter::new(ficheiro)).map_err(|e| erro(&e))
+    }
+
+    fn com_objetos(&self, objetos: &[Objeto], ppp: f64) -> Resultado<Element> {
         let ids: HashMap<&str, &str> = simbolos_do_mapa(&self.raiz)
             .filter_map(|s| Some((s.attributes.get("code")?.as_str(), s.attributes.get("id")?.as_str()))).collect();
         let mut nos = Vec::with_capacity(objetos.len());
@@ -233,9 +243,7 @@ impl Ficheiro {
                 p.attributes.insert("id".into(), "Local".into());
             }
         });
-        let erro = |e: &dyn std::fmt::Display| format!("Não foi possível gravar {}: {e}", caminho.as_ref().display());
-        let ficheiro = File::create(&caminho).map_err(|e| erro(&e))?;
-        raiz.write(BufWriter::new(ficheiro)).map_err(|e| erro(&e))
+        Ok(raiz)
     }
 }
 

@@ -151,7 +151,7 @@ pub fn filho<'a>(e: &'a Element, nome: &'a str) -> Option<&'a Element> {
     elementos(e, nome).next()
 }
 
-fn numero(e: &Element, nome: &str) -> f64 {
+pub fn numero(e: &Element, nome: &str) -> f64 {
     e.attributes.get(nome).and_then(|v| v.parse().ok()).unwrap_or(0.0)
 }
 

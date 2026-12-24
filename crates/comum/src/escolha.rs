@@ -65,7 +65,7 @@ impl Mapa {
     /// Junta ao mapa a melhor hipótese de cada grupo, se tirar ao erro pelo menos o que se exige dela.
     ///
     /// Os grupos seguem-se pela ordem recebida e cada um já conta com os anteriores da mesma zona. Entre
-    /// hipóteses quase iguais fica a primeira. Devolve o lugar de cada uma no mapa.
+    /// hipóteses quase iguais com símbolos diferentes fica a primeira. Devolve o lugar de cada uma no mapa.
     pub fn escolher(&mut self, grupos: &[Vec<Peca>], exige: impl Fn(&Peca) -> f64 + Sync) -> Vec<Option<usize>> {
         let mut zonas: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         for (g, hipoteses) in grupos.iter().enumerate() {
@@ -81,7 +81,7 @@ impl Mapa {
                 let mut vista = self.vista();
                 let mut feitas = Vec::new();
                 for &g in *zona {
-                    if let Some(p) = melhor(&vista, &grupos[g], &exige) {
+                    if let Some(p) = melhor(&vista, None, &grupos[g], &exige) {
                         let p = Arc::new(p);
                         vista.novas.push(p.clone());
                         feitas.push((g, p));
@@ -94,6 +94,17 @@ impl Mapa {
             }
         }
         saida
+    }
+
+    /// Volta a escolher entre as hipóteses de cada grupo, agora que os vizinhos também estão no mapa.
+    pub fn rever(&mut self, grupos: &[Vec<Peca>], lugares: &[Option<usize>]) {
+        let vista = self.vista();
+        let novas: Vec<(usize, Option<Peca>)> = grupos.par_iter().zip(lugares).filter(|(g, _)| g.len() > 1).filter_map(|(g, &lugar)| {
+            Some((lugar?, melhor(&vista, lugar, g, &|_| f64::MIN)))
+        }).collect();
+        for (i, nova) in novas {
+            self.trocar(i, nova);
+        }
     }
 
     /// Onde o desenho tem uma cor que serve.
@@ -115,12 +126,14 @@ impl Mapa {
     }
 }
 
-fn melhor(vista: &Vista, hipoteses: &[Peca], exige: &impl Fn(&Peca) -> f64) -> Option<Peca> {
-    let c = Comparador::novo(vista, None, None);
+/// A melhor hipótese para o lugar `fora`, ou para um objeto novo.
+fn melhor(vista: &Vista, fora: Option<usize>, hipoteses: &[Peca], exige: &impl Fn(&Peca) -> f64) -> Option<Peca> {
+    let c = Comparador::novo(vista, fora, None);
     let mut melhor: Option<(f64, &Peca)> = None;
     for h in hipoteses {
         let custo = c.custo(h).0;
-        if melhor.is_none_or(|(m, _)| custo < m - 0.03 * m.abs() - 0.5) {
+        // Só para mudar de símbolo é preciso que a diferença se note.
+        if melhor.is_none_or(|(m, antes)| custo < m - 0.5 - if antes.codigo == h.codigo { 0.0 } else { 0.03 * m.abs() }) {
             melhor = Some((custo, h));
         }
     }

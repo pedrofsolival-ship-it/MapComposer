@@ -465,7 +465,7 @@ impl Vista<'_> {
 }
 
 /// Deslocações que o polimento experimenta, em píxeis.
-const TOQUES: [f64; 6] = [0.5, -0.5, 0.25, -0.25, 0.12, -0.12];
+const TOQUES: [f64; 8] = [0.5, -0.5, 0.25, -0.25, 0.12, -0.12, 0.06, -0.06];
 /// Descida do erro que justifica um toque: cerca de um quarto de um píxel de alto contraste.
 const GANHO_DO_TOQUE: f64 = 1500.0;
 

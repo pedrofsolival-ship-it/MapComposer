@@ -21,6 +21,8 @@ pub struct Trama {
     /// Distância entre os pontos ou as riscas, em píxeis.
     pub passo: f64,
     pub zona: Mascara,
+    /// Os quatro cantos, se a zona tiver essa forma.
+    pub cantos: Option<[Ponto; 4]>,
 }
 
 struct Malha {
@@ -45,6 +47,8 @@ const MALHAS: [Malha; 5] = [
 const FOLGA: f64 = 0.16;
 /// Pontos seguidos a partir dos quais há uma trama; e quando outra, com a mesma malha, já se conhece.
 const PONTOS: [usize; 2] = [9, 4];
+/// O mesmo para pontos cinzentos: nenhum outro símbolo tem um círculo dessa cor sem contorno.
+const PONTOS_CINZENTOS: usize = 6;
 
 struct Riscas {
     codigo: &'static str,
@@ -66,7 +70,7 @@ pub fn extrair(o: &mut Observada) -> Vec<Trama> {
         return saida;
     }
     if let Some(zona) = quadriculado(o) {
-        saida.push(Trama { codigo: "709".into(), fundo: None, passo: 0.6 * mm, zona });
+        saida.push(Trama { codigo: "709".into(), fundo: None, passo: 0.6 * mm, cantos: None, zona });
     }
     saida.extend(passagens(o));
     for m in &MALHAS {
@@ -75,12 +79,12 @@ pub fn extrair(o: &mut Observada) -> Vec<Trama> {
     let verde = o.rgb.de(|c| c[1] - c[0].max(c[2]) > 12.0 && c[1] > 120.0);
     for (t, zona, riscas) in riscas(&verde, &RISCAS_VERDES, mm) {
         o.apagar(&riscas);
-        saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, zona });
+        saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, cantos: None, zona });
     }
     let azul = o.rgb.de(|c| c[2] - c[0] > 60.0 && c[2] >= c[1] - 5.0).transposta();
     for (t, zona, riscas) in riscas(&azul, &RISCAS_AZUIS, mm) {
         o.apagar(&riscas.transposta());
-        saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, zona: zona.transposta() });
+        saida.push(Trama { codigo: t.codigo.into(), fundo: None, passo: t.passo * mm, cantos: None, zona: zona.transposta() });
     }
     saida
 }
@@ -196,12 +200,58 @@ fn passagens(o: &mut Observada) -> Vec<Trama> {
                 apagar.por(x, y, true);
             }
         }
-        saida.push(Trama { codigo: codigo_da_passagem(graus), fundo: None, passo: 0.3 * mm, zona });
+        saida.push(Trama { codigo: codigo_da_passagem(graus), fundo: None, passo: 0.3 * mm, cantos: quadrilatero(&zona, j), zona });
     }
     if !saida.is_empty() {
         o.apagar(&apagar);
     }
     saida
+}
+
+/// O quadrilátero que envolve a zona, se ela o encher quase todo.
+fn quadrilatero(zona: &Mascara, j: Janela) -> Option<[Ponto; 4]> {
+    let area2 = |p: &[Ponto]| (0..p.len()).map(|k| {
+        let (a, b) = (p[k], p[(k + 1) % p.len()]);
+        a[0] * b[1] - a[1] * b[0]
+    }).sum::<f64>();
+    let vira = |a: Ponto, b: Ponto, c: Ponto| (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    // De cada linha de píxeis só os extremos podem estar no invólucro.
+    let mut pontos: Vec<Ponto> = (j.y0..j.y1).flat_map(|y| {
+        let mut linha = (j.x0..j.x1).filter(|&x| zona.em(x, y) == Some(true));
+        let de = linha.next();
+        let ate = linha.next_back().or(de);
+        [de, ate].into_iter().flatten().map(move |x| [x as f64, y as f64])
+    }).collect();
+    pontos.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let metade = |pontos: &mut dyn Iterator<Item = Ponto>| {
+        let mut m: Vec<Ponto> = Vec::new();
+        for p in pontos {
+            while m.len() > 1 && vira(m[m.len() - 2], m[m.len() - 1], p) <= 0.0 {
+                m.pop();
+            }
+            m.push(p);
+        }
+        m.pop();
+        m
+    };
+    let mut casco = metade(&mut pontos.iter().copied());
+    casco.extend(metade(&mut pontos.iter().rev().copied()));
+    // Tira-se de cada vez o lado que menos falta faz, prolongando os dois vizinhos até se encontrarem.
+    while casco.len() > 4 {
+        let n = casco.len();
+        let (k, p, _) = (0..n).filter_map(|k| {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|i| casco[(k + i) % n]);
+            let (u, v, w) = (menos(b, a), menos(c, d), menos(c, b));
+            let det = u[0] * v[1] - u[1] * v[0];
+            let t = (w[0] * v[1] - w[1] * v[0]) / det;
+            let p = soma(b, vezes(u, t));
+            (det < -1e-9 && t > 0.0).then(|| (k, p, vira(b, p, c)))
+        }).min_by(|a, b| a.2.total_cmp(&b.2))?;
+        casco[(k + 1) % n] = p;
+        casco.remove((k + 2) % n);
+    }
+    let cantos: [Ponto; 4] = casco.try_into().ok()?;
+    (zona.conta() as f64 > 0.6 * area2(&cantos) / 2.0).then_some(cantos)
 }
 
 /// Os pontos do tamanho certo, que podem ser de uma malha.
@@ -231,7 +281,7 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
     let p: Vec<Ponto> = manchas.iter().zip(&serve).filter(|(_, s)| **s).map(|(m, _)| m.centro).collect();
     let (s, c) = m.angulo.to_radians().sin_cos();
     let base = Base { a: [c * passo, s * passo], b: [-s * passo, c * passo] };
-    let mut grupos = agrupar(&p, &base, FOLGA * passo);
+    let mut grupos = reunir(agrupar(&p, &base, FOLGA * passo), &p, &base, passo);
     grupos.sort_by_key(|g| std::cmp::Reverse(g.len()));
     let mut fases: Vec<Ponto> = Vec::new();
     let mut zona = Mascara::nova(o.largura(), o.altura(), false);
@@ -240,13 +290,14 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
         let q: Vec<Ponto> = g.iter().map(|&k| p[k]).collect();
         let origem = base.origem(&q);
         let conhecida = fases.iter().any(|f| norma(base.desvio(menos(origem, *f))) < 1.5 * FOLGA * passo);
-        if q.len() < PONTOS[usize::from(conhecida)] {
+        let minimo = if m.tinta == Edificio { PONTOS_CINZENTOS } else { PONTOS[0] };
+        if q.len() < if conhecida { PONTOS[1] } else { minimo } {
             continue;
         }
         let nos: Vec<[i32; 2]> = q.iter().map(|&p| base.no(menos(p, origem))).collect();
         let vao = |k: usize| nos.iter().map(|n| n[k]).max().unwrap() - nos.iter().map(|n| n[k]).min().unwrap();
-        // Uma fila de pontos não é uma trama.
-        if vao(0).min(vao(1)) < if conhecida { 1 } else { 2 } {
+        // Uma fila de pontos não é uma trama. Duas já são, se forem de uma cor que só existe em áreas.
+        if vao(0).min(vao(1)) < if conhecida || m.tinta == Edificio { 1 } else { 2 } {
             continue;
         }
         if q.len() >= 25 {
@@ -262,7 +313,7 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
     let fundo = o.cores.preencher(&o.cores.de(|c| c.de_traco()));
     m.fundos.iter().filter_map(|&(cor, codigo, inclui)| {
         let zona = zona.com(&fundo, |z, c| z && c == cor);
-        (zona.conta() as f64 > 1.5 * passo * passo).then(|| Trama { codigo: codigo.into(), fundo: inclui.then_some(cor), passo, zona })
+        (zona.conta() as f64 > 1.5 * passo * passo).then(|| Trama { codigo: codigo.into(), fundo: inclui.then_some(cor), passo, cantos: None, zona })
     }).collect()
 }
 
@@ -276,7 +327,7 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
         x1: (x1 as i32 + 1).min(o.largura() as i32), y1: (y1 as i32 + 1).min(o.altura() as i32),
     };
     // Quanta tinta tem o círculo de cada nó, e quanta de cada mancha cai dentro dos círculos.
-    let mut nos_vistos: HashMap<[i32; 2], [usize; 2]> = HashMap::new();
+    let mut nos_vistos: HashMap<[i32; 2], [usize; 3]> = HashMap::new();
     let mut dentro: HashMap<u32, usize> = HashMap::new();
     let percorrer = |f: &mut dyn FnMut(i32, i32, [i32; 2], f64, u32)| for y in j.y0..j.y1 {
         for x in j.x0..j.x1 {
@@ -285,11 +336,12 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
             f(x, y, no, norma(menos(d, base.ponto(no))), etiquetas.v[y as usize * etiquetas.largura + x as usize]);
         }
     };
-    percorrer(&mut |_, _, no, longe, e| {
+    percorrer(&mut |x, y, no, longe, e| {
         if longe < 0.8 * raio + 0.3 {
             let n = nos_vistos.entry(no).or_default();
             n[0] += 1;
             n[1] += usize::from(e > 0);
+            n[2] += usize::from(o.cores.em(x, y).is_some_and(Cor::de_traco));
         }
         if e > 0 && longe < raio + 1.6 {
             *dentro.entry(e).or_default() += 1;
@@ -300,8 +352,14 @@ fn marcar(o: &Observada, cor: Cor, etiquetas: &Grelha<u32>, manchas: &[Mancha], 
     let certos: HashSet<[i32; 2]> = nos.iter().copied().collect();
     let mut com_tinta: HashMap<[i32; 2], usize> = HashMap::new();
     percorrer(&mut |_, _, no, longe, e| if longe < raio + 1.6 && nossa(e) { *com_tinta.entry(no).or_default() += 1 });
-    let presente = |no: [i32; 2]| certos.contains(&no) || nos_vistos.get(&no).is_some_and(|n| n[1] as f64 > 0.6 * n[0] as f64)
-        && com_tinta.get(&no).is_some_and(|&n| n as f64 > 0.4 * std::f64::consts::PI * raio * raio);
+    // Um traço pode tapar mais de metade de um ponto; o resto do círculo tem de ser esse traço.
+    let vizinho = |no: [i32; 2]| (0..25).any(|k| certos.contains(&[no[0] + k % 5 - 2, no[1] + k / 5 - 2]));
+    let presente = |no: [i32; 2]| certos.contains(&no) || nos_vistos.get(&no).is_some_and(|n| {
+        let [todos, tinta, traco] = n.map(|n| n as f64);
+        let pintado = com_tinta.get(&no).map_or(0.0, |&n| n as f64 / (std::f64::consts::PI * raio * raio));
+        tinta > 0.6 * todos && pintado > 0.4
+            || cor != Preto && tinta > 0.2 * todos && tinta + traco > 0.85 * todos && pintado > 0.15 && vizinho(no)
+    });
     // O branco de um ponto pode estar ligado ao de uma árvore.
     let arvores = (cor == Branco).then(|| o.cores.recortar(j).de(|c| c == Verde).dilatar(0.2 * o.mm));
     let cercado = |no: [i32; 2]| (0..9).filter(|k| *k != 4 && certos.contains(&[no[0] + k % 3 - 1, no[1] + k / 3 - 1])).count() >= 3;
@@ -393,6 +451,25 @@ fn agrupar(p: &[Ponto], base: &Base, folga: f64) -> Vec<Vec<usize>> {
     let mut saida: Vec<Vec<usize>> = grupos.into_values().collect();
     saida.sort();
     saida
+}
+
+/// Junta os grupos próximos que assentam na mesma malha: entre eles há pontos cortados por outros traços.
+fn reunir(grupos: Vec<Vec<usize>>, p: &[Ponto], base: &Base, passo: f64) -> Vec<Vec<usize>> {
+    let origem = |g: &[usize]| base.origem(&g.iter().map(|&k| p[k]).collect::<Vec<_>>());
+    let mut saida: Vec<(Vec<usize>, Ponto)> = Vec::new();
+    let (grandes, pequenos): (Vec<_>, Vec<_>) = grupos.into_iter().partition(|g| g.len() > 2);
+    for g in grandes {
+        let o = origem(&g);
+        let perto = |h: &[usize]| h.iter().any(|&i| g.iter().any(|&j| norma(menos(p[i], p[j])) < 4.0 * passo));
+        match saida.iter_mut().find(|(h, q)| norma(base.desvio(menos(o, *q))) < FOLGA * passo && perto(h)) {
+            Some((h, q)) => {
+                h.extend(g);
+                *q = origem(h);
+            }
+            None => saida.push((g, o)),
+        }
+    }
+    saida.into_iter().map(|s| s.0).chain(pequenos).collect()
 }
 
 /// Riscas verticais a distâncias regulares: tipo, zona e as próprias riscas.
@@ -514,4 +591,32 @@ pub fn encostar(t: &Trama, superficies: &Manchas) -> Mascara {
         }
     }
     saida
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Riscas horizontais cortadas por dois lados inclinados, como numa passagem.
+    fn faixa(ate: impl Fn(i32) -> i32) -> Mascara {
+        let mut m = Mascara::nova(120, 90, false);
+        for y in (10..70).filter(|y| y % 6 < 5) {
+            (70 - y / 2..ate(y)).for_each(|x| m.por(x, y, true));
+        }
+        m
+    }
+
+    #[test]
+    fn uma_passagem_fica_com_quatro_cantos() {
+        let cantos = quadrilatero(&faixa(|y| 110 - y / 2), Janela { x0: 0, y0: 0, x1: 120, y1: 90 }).unwrap();
+        for certo in [[65.0, 10.0], [104.0, 10.0], [75.0, 68.0], [36.0, 68.0]] {
+            assert!(cantos.iter().any(|&c| norma(menos(c, certo)) < 1.5), "{certo:?} em {cantos:?}");
+        }
+    }
+
+    #[test]
+    fn uma_passagem_em_l_guarda_a_forma() {
+        let m = faixa(|y| if y < 20 { 118 } else { 78 - y / 2 });
+        assert!(quadrilatero(&m, Janela { x0: 0, y0: 0, x1: 120, y1: 90 }).is_none());
+    }
 }

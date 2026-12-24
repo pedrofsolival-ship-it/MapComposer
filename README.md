@@ -48,9 +48,17 @@ python -m mapcomposer.converter mapa.png mapa.omap --simbolos "ISSprOM 2019_4000
 
 Para obter um ficheiro OCAD, abrir o `.omap` no OpenOrienteering Mapper e gravar como "OCAD version 12".
 
-## Acerto fino (Rust)
+## Conversor em Rust
 
-O conversor está a passar para Rust. A primeira parte já feita recebe o `.omap` acabado de reconhecer e aproxima-o da imagem:
+Faz a conversão completa, sem Python, a partir da imagem original:
+
+```
+cargo run --release -- converter --imagem mapa.png --ppp 500 --simbolos "ISSprOM 2019_4000.omap" --saida mapa.omap --tramas tramas.png --comparacao diferencas.png
+```
+
+Se `--saida` acabar em `.ocd`, o mapa fica logo no formato OCAD 12. Um `.omap` já feito passa-se com `exportar --mapa mapa.omap --saida mapa.ocd`.
+
+Primeiro reconhece os símbolos: cada hipótese é desenhada sobre o mapa e fica a que mais o aproxima da imagem. Depois faz o acerto fino, que também se pode usar sozinho num `.omap` já reconhecido:
 
 ```
 cargo run --release -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
@@ -66,6 +74,7 @@ Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vér
 | `c` | confere cada objeto: símbolo, pontas, vértices em falta, partes que faltam |
 | `s` | acerta as medidas dos símbolos (raios, larguras, intervalos) |
 | `p` | acaba o ajuste por frações de píxel |
+| `e` | endireita: tira os vértices que a imagem não pede e os bicos entre curvas seguidas |
 
 A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 
@@ -107,7 +116,7 @@ A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica 
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
 | Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% a 0,53% |
 | O mesmo, com a largura dos traços a mudar com a direção | 0,59% |
-| Imagem de ensaio | 0,64% |
+| Imagem de ensaio | 0,62% |
 
 Na imagem de ensaio veem-se as duas deformações:
 

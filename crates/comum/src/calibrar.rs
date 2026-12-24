@@ -76,6 +76,11 @@ fn ler_medida(e: &Element, (caminho, atributo): &Lugar) -> i32 {
     valor(caminho.iter().fold(e, |e, &i| e.children[i].as_element().expect("o caminho leva a um elemento")), atributo)
 }
 
+/// Uma medida que muda muito mais do que isto mostra objetos mal reconhecidos, e não outra norma.
+fn plausivel(antes: i32, depois: i32) -> bool {
+    (0.6 * antes as f64..=1.6 * antes as f64).contains(&(depois as f64))
+}
+
 impl Mapa {
     /// Calibra os símbolos usados no mapa, exceto os que a função indicar.
     pub fn calibrar(&mut self, ficheiro: &mut Ficheiro, fixo: impl Fn(&str) -> bool) -> Vec<Calibrada> {
@@ -129,7 +134,7 @@ impl Mapa {
             for (l, lugar) in lugares.iter().enumerate() {
                 let v = ler_medida(s, lugar);
                 let passos = [(20, 0.02), (45, 0.05), (90, 0.1)].map(|(p, f)| p.max((v as f64 * f) as i32));
-                let melhor = passos.iter().flat_map(|p| [v - p, v + p]).filter(|&n| n > 10).map(|n| {
+                let melhor = passos.iter().flat_map(|p| [v - p, v + p]).filter(|&n| n > 10 && plausivel(iniciais[l], n)).map(|n| {
                     let mut novo = s.clone();
                     por_medida(&mut novo, lugar, n);
                     (custo(&novo), novo)
@@ -143,7 +148,7 @@ impl Mapa {
             for (a, b) in (0..lugares.len()).flat_map(|a| (a + 1..lugares.len()).map(move |b| (a, b))).take(PARES) {
                 let (va, vb) = (ler_medida(s, &lugares[a]), ler_medida(s, &lugares[b]));
                 let melhor = [-60, -30, 30, 60].into_iter().flat_map(|p| [-p, -p / 2, p / 2, p].map(|q| (va + p, vb + q)))
-                    .filter(|&(x, y)| x > 10 && y > 10).map(|(x, y)| {
+                    .filter(|&(x, y)| x > 10 && y > 10 && plausivel(iniciais[a], x) && plausivel(iniciais[b], y)).map(|(x, y)| {
                         let mut novo = s.clone();
                         por_medida(&mut novo, &lugares[a], x);
                         por_medida(&mut novo, &lugares[b], y);

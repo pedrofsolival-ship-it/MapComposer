@@ -19,6 +19,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                --imagem, --ppp, --simbolos, --saida
   acertar      ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois
                --mapa, --imagem, --ppp
+  exportar     passa um mapa .omap para o formato OCAD 12
+               --mapa, --saida
 
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
@@ -33,8 +35,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          1 a 8: subdivisões do píxel
-                         (por omissão: rrdtrscrcrpe em converter, rrdtrrccr em acertar)
-  --saida FICHEIRO       mapa .omap a criar
+                         (por omissão: rrdtrscrcrpep em converter, rrdtrrccr em acertar)
+  --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
   --relatorio N          os N símbolos com mais erro";
@@ -92,6 +94,11 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     ajustar(o, ficheiro, imagem, conta, &objetos, "rrdtrrccr")
 }
 
+/// Curvas de nível, água e vegetação: o que na natureza não faz bicos. Os números são os mesmos nas duas normas.
+fn natural(codigo: &str) -> bool {
+    ["101", "102", "103", "30", "40", "41"].iter().any(|c| codigo.starts_with(c))
+}
+
 /// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
 fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
     let inicio = Instant::now();
@@ -124,8 +131,11 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
             'e' => {
-                let (tirados, mexidos) = mapa.endireitar(&fixo);
+                let (tirados, mut mexidos) = mapa.endireitar(&fixo);
                 println!("         {tirados} vértices retirados em {} objetos", mexidos.len());
+                let (bicos, alisados) = mapa.alisar(&fixo, &natural);
+                println!("         {bicos} bicos alisados em {} objetos", alisados.len());
+                mexidos.extend(alisados);
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
             't' => {
@@ -172,7 +182,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
     mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
-    let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &ficheiro)?;
+    let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &mut ficheiro)?;
     let objetos = achado.objetos;
     let saida = o.obrigatoria("saida")?;
     if let Some(saida) = o.opcional("tramas") {
@@ -182,10 +192,15 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     if ajuste {
         let conta = achado.tramas.v.iter().map(|t| !t).collect();
-        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpe")
+        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpep")
     } else {
         ficheiro.gravar(saida, &objetos, ppp)
     }
+}
+
+/// Passa um mapa OMAP para o formato OCAD.
+fn exportar(o: &Opcoes) -> Resultado<()> {
+    mapcomposer_comum::ocd::gravar(Ficheiro::abrir(o.obrigatoria("mapa")?)?.raiz(), o.obrigatoria("saida")?)
 }
 
 fn main() -> ExitCode {
@@ -194,6 +209,7 @@ fn main() -> ExitCode {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
         Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, false)),
         Some("converter") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, true)),
+        Some("exportar") => Opcoes::ler(argumentos).and_then(|o| exportar(&o)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())
