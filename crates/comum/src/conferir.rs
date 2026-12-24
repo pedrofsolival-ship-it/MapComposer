@@ -203,7 +203,7 @@ impl Vista<'_> {
         self.erro_das_cores(j, &cores)
     }
 
-    fn erro_das_cores(&self, j: Janela, cores: &[Rgb]) -> Vec<f32> {
+    pub(crate) fn erro_das_cores(&self, j: Janela, cores: &[Rgb]) -> Vec<f32> {
         cores.iter().enumerate().map(|(i, &c)| {
             let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
             if self.mapa.conta(x, y) { erro_do_pixel(c, self.mapa.alvo(x, y)) } else { 0.0 }

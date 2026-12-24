@@ -18,6 +18,9 @@ use crate::simbolos::{simbolo_isolado, simbolos_do_mapa, Simbolo};
 /// Objetos de cada símbolo que servem de amostra.
 const AMOSTRA: usize = 90;
 
+/// Pares de medidas de um símbolo que se experimentam em conjunto.
+const PARES: usize = 10;
+
 /// Uma medida de um símbolo: o caminho até ao elemento dela, pelos índices dos filhos, e o atributo.
 type Lugar = (Vec<usize>, &'static str);
 
@@ -133,6 +136,22 @@ impl Mapa {
                 }).min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((c, novo)) = melhor.filter(|(c, _)| atual - c > minimo) {
                     ganhos[l] += atual - c;
+                    (*s, atual, mudou) = (novo, c, true);
+                }
+            }
+            // Medidas que se compensam (raio de dentro e espessura do anel, por exemplo) só melhoram juntas.
+            for (a, b) in (0..lugares.len()).flat_map(|a| (a + 1..lugares.len()).map(move |b| (a, b))).take(PARES) {
+                let (va, vb) = (ler_medida(s, &lugares[a]), ler_medida(s, &lugares[b]));
+                let melhor = [-60, -30, 30, 60].into_iter().flat_map(|p| [-p, -p / 2, p / 2, p].map(|q| (va + p, vb + q)))
+                    .filter(|&(x, y)| x > 10 && y > 10).map(|(x, y)| {
+                        let mut novo = s.clone();
+                        por_medida(&mut novo, &lugares[a], x);
+                        por_medida(&mut novo, &lugares[b], y);
+                        (custo(&novo), novo)
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((c, novo)) = melhor.filter(|(c, _)| atual - c > minimo) {
+                    ganhos[a] += atual - c;
+                    ganhos[b] += atual - c;
                     (*s, atual, mudou) = (novo, c, true);
                 }
             }

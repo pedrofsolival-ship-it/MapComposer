@@ -48,7 +48,8 @@ fn ler(o: omap::Objeto) -> Objeto {
 /// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
-/// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência e p é polimento.
+/// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
+/// interrompidas e p é polimento.
 pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
@@ -75,8 +76,14 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
             'a' => {
                 let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
                 let antes = contar(&m);
+                let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
+                eprintln!("  bifurcações: {} objetos", mexidos.len());
+                m.refinar(1, Some(mexidos), &fixo);
                 m.aliviar(&norma().lisos, &tracos_certos);
                 eprintln!("  vértices: {antes} -> {}", contar(&m));
+            }
+            'j' => {
+                eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
             }
             'p' => {
                 m.polir(1, None, &fixo);

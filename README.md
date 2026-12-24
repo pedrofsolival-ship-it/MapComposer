@@ -74,7 +74,7 @@ A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--
 O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:
 
 ```
-cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrscapcap
+cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrjscapjcap
 ```
 
 Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapper), os píxeis por polegada, a escala, o nome dos ficheiros de saída e os passos do acerto à imagem:
@@ -86,6 +86,7 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | s | Mede na imagem os tamanhos dos símbolos |
 | c | Confere: tira, corrige e acrescenta objetos |
 | a | Alivia: tira os vértices que a imagem não justifica |
+| j | Liga as curvas de nível interrompidas por outros símbolos |
 | p | Afina as posições por frações de píxel |
 
 O passo `a` deixa direitos os troços tapados por outros símbolos.
@@ -104,10 +105,10 @@ A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica 
 | Imagem | Diferença sem tramas |
 | --- | --- |
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
-| Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,60% |
-| Imagem de ensaio | 0,67% |
+| Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% |
+| Imagem de ensaio | 0,65% |
 
-As larguras dos traços da imagem de ensaio são múltiplas de meio píxel, o que sugere que quem a desenhou arredondou também os pontos; isso não está confirmado.
+A imagem de ensaio foi desenhada com os pontos arredondados a meio píxel: os centros dos pontos da malha do símbolo 402 afastam-se do lugar certo 0,15 píxeis, tanto como num mapa conhecido desenhado com esse arredondamento (0,14) e muito mais do que num desenhado com as coordenadas exatas (0,03). O arredondamento explica a maior parte da diferença, mas não toda: 0,43% é o que a própria imagem impõe, e o resto ainda pode melhorar. Os ensaios com o mapa conhecido são anteriores ao passo `j`.
 
 ## Medir a qualidade
 

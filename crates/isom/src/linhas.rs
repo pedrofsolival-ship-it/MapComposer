@@ -86,6 +86,69 @@ pub struct Ligar<'a> {
     pub largura: f64,
 }
 
+/// Num cruzamento de traços grossos o esqueleto entorta-se. Duas linhas que se continuam a direito
+/// através dele passam a uma só, e saem os bocados que ficam por baixo.
+///
+/// `tinta` é tudo o que é desta cor; só contam linhas com pelo menos `largura`, até à distância `alcance`.
+pub fn atravessar(mut v: Vec<Linha>, tinta: &Mascara, largura: f64, alcance: f64) -> Vec<Linha> {
+    const TORTO: f64 = 6.0;
+    let mut pontes: Vec<(P, P, f64)> = vec![];
+    loop {
+        // Cada ponta, já sem a parte torta: (linha, é o início, sítio, direção para fora).
+        let mut pontas = vec![];
+        for (i, l) in v.iter().enumerate().filter(|x| !x.1.fechada && x.1.largura >= largura && x.1.comprimento() > 4.0 * TORTO) {
+            for ini in [true, false] {
+                let c = l.comprimento();
+                let resto = if ini { troco_de(&l.l, TORTO, c) } else { troco_de(&l.l, 0.0, c - TORTO) };
+                let p = if ini { resto[0] } else { resto[resto.len() - 1] };
+                pontas.push((i, ini, p, vezes(saida(&resto, ini, 0.0, 18.0), -1.0)));
+            }
+        }
+        let mut melhor: Option<(f64, usize, usize)> = None;
+        for (x, a) in pontas.iter().enumerate() {
+            for (y, b) in pontas.iter().enumerate().skip(x + 1) {
+                let g = dist(a.2, b.2);
+                let w = v[a.0].largura.min(v[b.0].largura);
+                if a.0 == b.0 || g > alcance || g < 2.5 * TORTO || (v[a.0].largura - v[b.0].largura).abs() > 1.0 {
+                    continue;
+                }
+                let d = unit(sub(b.2, a.2));
+                let torto = angulo(a.3, d) + angulo(b.3, vezes(d, -1.0));
+                let n = [-d[1], d[0]];
+                let cheio = (0..=g as usize).all(|k| {
+                    [-0.3, 0.0, 0.3].iter().all(|&t| {
+                        let p = som(som(a.2, vezes(d, k as f64)), vezes(n, t * w));
+                        tinta.ou(p[0].round() as i64, p[1].round() as i64, false)
+                    })
+                });
+                if torto < 14.0 && cheio && melhor.is_none_or(|m| torto < m.0) {
+                    melhor = Some((torto, x, y));
+                }
+            }
+        }
+        let Some((_, x, y)) = melhor else { break };
+        let ((i, ini_i, a, _), (j, ini_j, b, _)) = (pontas[x], pontas[y]);
+        let cortada = |k: usize, ini: bool| {
+            let (l, c) = (&v[k], v[k].comprimento());
+            let l2 = if ini { troco_de(&l.l, TORTO, c) } else { troco_de(&l.l, 0.0, c - TORTO) };
+            Linha::inteira(l2, l.largura, false)
+        };
+        let (p, q) = (cortada(i, ini_i), cortada(j, ini_j));
+        let p = if ini_i { p.invertida() } else { p };
+        let q = if ini_j { q } else { q.invertida() };
+        let mut l = p.l;
+        l.extend(reamostrar(&[a, b], 1.0).into_iter().skip(1));
+        l.extend(q.l.into_iter().skip(1));
+        pontes.push((a, b, (p.largura + q.largura) / 2.0));
+        v[i] = Linha::inteira(l, (p.largura + q.largura) / 2.0, false);
+        v.remove(j);
+    }
+    v.retain(|l| {
+        l.comprimento() > alcance / 2.0 || !pontes.iter().any(|&(a, b, w)| l.l.iter().all(|&p| ao_segmento(p, a, b) < 0.6 * w))
+    });
+    v
+}
+
 /// Liga as pontas que se continuam: por baixo de outra tinta, ou de traço em traço.
 pub fn ligar(mut v: Vec<Linha>, r: &Ligar) -> Vec<Linha> {
     // Candidatos: (nota, linha a, é o início, linha b, é o início, falha).
@@ -555,5 +618,27 @@ mod testes {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].tracos.len(), 1);
         assert!((v[0].comprimento() - 59.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn um_cruzamento_torto_fica_direito() {
+        let mut m = Mascara::nova(120, 120, false);
+        for i in 0..120usize {
+            for j in 56..64 {
+                m.por(i, j, true);
+                m.por(j, i, true);
+            }
+        }
+        let l = |a: P, b: P| Linha::inteira(reamostrar(&[a, b], 1.0), 8.0, false);
+        let v = vec![
+            l([0.0, 59.5], [50.0, 59.5]),
+            l([69.0, 59.5], [119.0, 59.5]),
+            l([50.0, 59.5], [62.0, 62.0]),
+            l([59.5, 0.0], [59.5, 50.0]),
+            l([59.5, 70.0], [59.5, 119.0]),
+        ];
+        let v = atravessar(v, &m, 6.0, 55.0);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().all(|l| l.comprimento() > 115.0));
     }
 }

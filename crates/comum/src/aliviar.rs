@@ -19,12 +19,16 @@ use crate::vetor::uma_curva;
 const PRECO: f64 = 0.4;
 /// O mesmo, quando o vértice faz parte de um torcido.
 const PRECO_TORCIDO: f64 = 1.0;
+/// O mesmo, numa bifurcação que fica desembaraçada; o acerto que se segue recupera a maior parte.
+const PRECO_BIFURCACAO: f64 = 5.0;
 /// Distância entre as duas quinas contrárias de um torcido, em milímetros.
 const TORCIDO: f64 = 0.7;
 /// Maior afastamento da linha reconhecida, em milímetros.
 const AFASTAMENTO: f64 = 0.7;
 /// O mesmo nas áreas com trama: onde a cor é igual à do lado, a imagem não mostra a orla.
 const AFASTAMENTO_TRAMA: f64 = 0.35;
+/// Comprimento do troço torcido que se pode tirar a uma ponta, em milímetros.
+const GANCHO: f64 = 2.5;
 const VOLTAS: usize = 4;
 /// Vértices que se tentam retirar de uma vez num torcido: um a um, o meio-termo pode ser pior.
 const SEGUIDOS: usize = 6;
@@ -169,8 +173,13 @@ impl Mapa {
         let mut atual = peca.clone();
         let mut mudou = false;
         for a in 0..peca.aneis.len() {
-            let original = achatar(&peca.aneis[a]);
             let mut t = Traco::de(&peca.aneis[a], area);
+            if !area {
+                while let Some((novo, p)) = self.sem_gancho(vista, qual, &atual, a, &t) {
+                    (t, atual, mudou) = (novo, p, true);
+                }
+            }
+            let original = achatar(&atual.aneis[a]);
             for _ in 0..VOLTAS {
                 let antes = t.n();
                 if area {
@@ -207,6 +216,136 @@ impl Mapa {
             }
         }
         mudou.then_some(atual)
+    }
+
+    /// Uma linha que acaba num torcido, por baixo de outra, perde o troço torcido se a imagem não o mostrar.
+    fn sem_gancho(&self, vista: &Vista, qual: usize, atual: &Peca, a: usize, t: &Traco) -> Option<(Traco, Peca)> {
+        let n = t.n();
+        if n < 3 || volta_ao_inicio(&atual.aneis[a]) {
+            return None;
+        }
+        let comparador = Comparador::novo(vista, Some(qual), None);
+        let base = comparador.custo(atual).0;
+        let maximo = GANCHO * self.mm;
+        for inicio in [true, false] {
+            // O último vértice torcido, a contar da ponta, dentro do alcance.
+            let mut s = 0.0;
+            let mut corte = None;
+            for k in 1..n - 1 {
+                let (i, lado) = if inicio { (k, k - 1) } else { (n - 1 - k, n - 1 - k) };
+                s += Caixa::de(t.pontos(lado)).tamanho().sqrt().max(norma(menos(t.pontos(lado)[3], t.pontos(lado)[0])));
+                if s > maximo {
+                    break;
+                }
+                if t.torcido(i, TORCIDO * self.mm) {
+                    corte = Some(i);
+                }
+            }
+            let Some(i) = corte else { continue };
+            let mut novo = t.clone();
+            if inicio {
+                novo.lados.drain(..i);
+            } else {
+                novo.lados.truncate(i + 1);
+                novo.lados[i].curva = None;
+            }
+            let mut aneis = atual.aneis.clone();
+            aneis[a] = novo.anel();
+            let peca = atual.com_aneis(&self.desenhador, aneis);
+            if comparador.custo(&peca).0 - base <= PRECO_TORCIDO {
+                return Some((novo, peca));
+            }
+        }
+        None
+    }
+
+    /// Numa bifurcação, a linha reconhecida pode torcer-se para tapar o princípio do ramo do lado.
+    /// A linha fica direita e o ramo é prolongado até ela. Devolve os objetos em que mexeu.
+    pub fn desembaracar(&mut self, codigos: &[&str]) -> HashSet<usize> {
+        let quais: Vec<usize> = (0..self.pecas.len())
+            .filter(|&i| self.pecas[i].as_ref().is_some_and(|p| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo) && !volta_ao_inicio(&p.aneis[0])))
+            .collect();
+        let mut mexidos = HashSet::new();
+        for &i in &quais {
+            for _ in 0..VOLTAS {
+                let Some(novas) = self.sem_embaraco(i, &quais) else { break };
+                for (j, p) in novas {
+                    self.trocar(j, Some(p));
+                    mexidos.insert(j);
+                }
+            }
+        }
+        mexidos
+    }
+
+    fn sem_embaraco(&self, qual: usize, outras: &[usize]) -> Option<Vec<(usize, Peca)>> {
+        let peca = self.pecas[qual].as_deref()?;
+        let t = Traco::de(&peca.aneis[0], false);
+        let n = t.n();
+        let alcance = GANCHO / 2.0 * self.mm;
+        let mut melhor: Option<(f64, Vec<(usize, Peca)>)> = None;
+        for i in (1..n.saturating_sub(1)).filter(|&i| t.torcido(i, TORCIDO * self.mm)) {
+            // Tira k vértices do meio, ou tudo até uma das pontas.
+            for (de, ate) in (i.saturating_sub(SEGUIDOS)..=i).flat_map(|de| (i + 1..=(i + SEGUIDOS).min(n)).map(move |ate| (de, ate))) {
+                if ate - de > SEGUIDOS + 1 || ate - de + 2 > n {
+                    continue;
+                }
+                let tirados = &t.lados[de..ate];
+                let mut versoes = Vec::new();
+                if de == 0 || ate == n {
+                    let mut novo = t.clone();
+                    novo.lados.drain(de..ate);
+                    novo.lados.last_mut()?.curva = None;
+                    versoes.push(novo);
+                } else {
+                    let (a, b) = (t.lados[de - 1].inicio, t.lados[ate].inicio);
+                    versoes.push(t.sem(de, ate - de, None));
+                    let u = if de > 1 { t.direcoes(de - 2)[1] } else { t.direcoes(de - 1)[0] };
+                    let v = if ate + 1 < n { t.direcoes(ate)[0] } else { t.direcoes(ate - 1)[1] };
+                    let g = norma(menos(b, a)) / 3.0;
+                    versoes.push(t.sem(de, ate - de, Some([soma(a, vezes(u, g)), menos(b, vezes(v, g))])));
+                }
+                for novo in versoes.into_iter().filter(|t| t.n() >= 2) {
+                    let nova = peca.com_aneis(&self.desenhador, vec![novo.anel()]);
+                    let linha = achatar(&nova.aneis[0]);
+                    let mut novas = vec![(qual, nova)];
+                    for &j in outras.iter().filter(|&&j| j != qual) {
+                        let Some(o) = self.pecas[j].as_deref() else { continue };
+                        let anel = &o.aneis[0];
+                        let perto = |p: Ponto| tirados.iter().any(|l| norma(menos(l.inicio, p)) < alcance);
+                        let inicio = perto(anel[0].p());
+                        if !inicio && !perto(anel[anel.len() - 1].p()) {
+                            continue;
+                        }
+                        let mut r = Traco::de(anel, false);
+                        let m = r.n();
+                        // O ramo continua a direito até à linha.
+                        let (p, d) = if inicio { (r.lados[0].inicio, vezes(r.direcoes(0)[0], -1.0)) } else { (r.lados[m - 1].inicio, r.direcoes(m - 2)[1]) };
+                        let ate = linha.iter().map(|&q| menos(q, p)).filter(|&v| escalar(v, d) > 0.0)
+                            .min_by(|a, b| (norma(*a) - 0.9 * escalar(*a, d)).total_cmp(&(norma(*b) - 0.9 * escalar(*b, d))));
+                        let Some(v) = ate.filter(|&v| norma(v) > 0.5 && norma(v) < 2.0 * alcance && angulo(d, v).abs() < 40.0) else { continue };
+                        let fim = Lado { inicio: soma(p, v), marca: 0, curva: None };
+                        r.lados.insert(if inicio { 0 } else { m }, fim);
+                        novas.push((j, o.com_aneis(&self.desenhador, vec![r.anel()])));
+                    }
+                    let caixa = novas.iter().fold(peca.caixa, |c, (_, p)| c.unir(p.caixa)).alargar(2.0);
+                    let zona = Caixa::de(tirados.iter().map(|l| l.inicio)).alargar(3.0 * alcance);
+                    let zona = Caixa([zona.0[0].max(caixa.0[0]), zona.0[1].max(caixa.0[1]), zona.0[2].min(caixa.0[2]), zona.0[3].min(caixa.0[3])]);
+                    let Some(j) = self.janela(zona) else { continue };
+                    let mut vista = self.vista();
+                    let erro = |v: &Vista| v.erro_das_cores(j, &self.colorir(&v.desenhar(j, None))).iter().map(|&e| e as f64).sum::<f64>();
+                    let antes = erro(&vista);
+                    vista.mudadas = novas.iter().map(|(j, p)| (*j, Some(Arc::new(p.clone())))).collect();
+                    let sobe = erro(&vista) - antes;
+                    // Entre versões parecidas, a que tem menos vértices.
+                    let nota = sobe - PRECO_TORCIDO * (ate - de) as f64;
+                    if sobe <= PRECO_BIFURCACAO && melhor.as_ref().is_none_or(|m| nota < m.0) {
+                        melhor = Some((nota, novas));
+                    }
+                }
+            }
+        }
+        melhor.map(|m| m.1)
     }
 
     #[allow(clippy::too_many_arguments)]

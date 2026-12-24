@@ -10,6 +10,7 @@ pub mod desenho;
 pub mod endireitar;
 pub mod escolha;
 pub mod geometria;
+pub mod juntar;
 pub mod manchas;
 pub mod mapa;
 pub mod medida;

@@ -884,6 +884,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             }
         }
         let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u, 0.74 * u);
+        let v = atravessar(v, &tudo, 0.29 * u, 3.0 * u);
         let v = ligar(v, &Ligar { tapa: &tudo, tapado: 18.0, coberto: 0.95, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
         // Um dente cujo esqueleto saiu torto ficou nas linhas.
         let grossas: Vec<Vec<P>> = v.iter().filter(|l| l.largura > 0.2 * u && l.largura < 0.32 * u).map(|l| l.l.clone()).collect();
