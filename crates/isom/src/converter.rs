@@ -1,0 +1,777 @@
+//! Da imagem aos objetos do mapa.
+
+use crate::areas::{self, cobertura, fundo, vetorizar};
+use crate::curvas::*;
+use crate::desenho::Desenho;
+use crate::imagem::{interpolar, Grelha, Imagem, Mascara};
+use crate::grafo::*;
+use crate::linhas::*;
+use crate::morfologia::*;
+use crate::omap::{Forma, Lugar, Modelo, Objeto};
+use crate::tintas::{Tinta, Tinta::*, Tintas};
+use crate::tramas::{self, Ha};
+use std::f64::consts::FRAC_PI_4;
+
+pub const CONTORNO: Ajuste = Ajuste { tolerancia: 0.25, quina: 38.0, braco: 7.0 };
+
+/// Pinta um disco numa máscara.
+pub fn disco(m: &mut Mascara, c: P, r: f64) {
+    let k = r.ceil() as i64;
+    let (x0, y0) = (c[0].round() as i64, c[1].round() as i64);
+    for y in y0 - k..=y0 + k {
+        for x in x0 - k..=x0 + k {
+            if x >= 0 && y >= 0 && x < m.w as i64 && y < m.h as i64 && dist([x as f64, y as f64], c) <= r {
+                m.por(x as usize, y as usize, true);
+            }
+        }
+    }
+}
+
+/// Parte de uma coroa circular coberta pela máscara.
+pub fn coroa(m: &Mascara, c: P, r0: f64, r1: f64) -> f64 {
+    let k = r1.ceil() as i64;
+    let (x0, y0) = (c[0].round() as i64, c[1].round() as i64);
+    let (mut a, mut n) = (0, 0);
+    for y in y0 - k..=y0 + k {
+        for x in x0 - k..=x0 + k {
+            let d = dist([x as f64, y as f64], c);
+            if d >= r0 && d <= r1 {
+                n += 1;
+                a += m.ou(x, y, false) as i32;
+            }
+        }
+    }
+    a as f64 / n.max(1) as f64
+}
+
+pub struct Conversor<'a> {
+    pub t: Tintas,
+    pub u: f64,
+    pub modelo: &'a mut Modelo,
+    pub objetos: Vec<Objeto>,
+    /// Píxeis das tramas de linhas, que o programa de desenho ajusta à grelha de píxeis.
+    pub tramas: Mascara,
+    /// Píxeis das malhas de pontos.
+    pub pontos: Mascara,
+}
+
+/// Píxeis que fazem parte de uma coluna cheia com pelo menos esta altura.
+fn corridas_verticais(m: &Mascara, minimo: usize) -> Mascara {
+    let mut s = Grelha::nova(m.w, m.h, false);
+    for x in 0..m.w {
+        let mut y = 0;
+        while y < m.h {
+            let mut b = y;
+            while b < m.h && m.em(x, b) {
+                b += 1;
+            }
+            if b - y >= minimo {
+                (y..b).for_each(|y| s.por(x, y, true));
+            }
+            y = b + 1;
+        }
+    }
+    s
+}
+
+/// Marca os cantos como pontos de traço: os sinais de uma vedação contam-se de canto a canto.
+fn marcar_cantos(a: &mut Anel) {
+    for i in 1..a.len().saturating_sub(1) {
+        let curva = |j: usize| j < a.len() && a[j].m & CURVA != 0;
+        // Pontos de controlo de uma curva não são cantos.
+        if i >= 1 && curva(i - 1) || i >= 2 && curva(i - 2) {
+            continue;
+        }
+        if angulo(sub(a[i].p, a[i - 1].p), sub(a[i + 1].p, a[i].p)) > 25.0 {
+            a[i].m |= TRACO;
+        }
+    }
+}
+
+/// Divide uma fila de pontos para que o símbolo, que os espaça por igual, acerte em todos.
+fn partir_fila(f: &[P], passo: f64) -> Vec<Vec<P>> {
+    let mut s = vec![];
+    let mut i = 0;
+    while i + 1 < f.len() {
+        let bate = |j: usize| {
+            let v = &f[i..=j];
+            let (c, n) = (comprimento(v), j - i);
+            let mut d = 0.0;
+            (c / passo).round() as usize == n
+                && v.windows(2).enumerate().all(|(k, w)| {
+                    d += dist(w[0], w[1]);
+                    (d - c * (k + 1) as f64 / n as f64).abs() < 1.0
+                })
+        };
+        let j = (i + 1..f.len()).rev().find(|&j| bate(j)).unwrap_or(i + 1);
+        s.push(f[i..=j].to_vec());
+        i = j;
+    }
+    s
+}
+
+impl<'a> Conversor<'a> {
+    pub fn novo(i: &Imagem, u: f64, modelo: &'a mut Modelo) -> Self {
+        Conversor { t: Tintas::separar(i), u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false) }
+    }
+
+    fn vazia(&self) -> Mascara {
+        Grelha::nova(self.t.classe.w, self.t.classe.h, false)
+    }
+
+    pub fn converter(&mut self) {
+        let u = self.u;
+        let por_cima = self.t.mascara(&[Azul, Castanho, Roxo, Preto]);
+        let mut tapado = por_cima.clone();
+
+        // Árvores: anel verde com o centro branco e uma orla branca.
+        let verde = self.t.mascara(&[Verde]);
+        let arvores = self.arvores(&verde);
+        let mut discos = self.vazia();
+        for &(c, grande) in &arvores {
+            let (r, orla) = if grande { (0.45, 0.55) } else { (0.3, 0.3) };
+            disco(&mut discos, c, r * u + 0.8);
+            disco(&mut tapado, c, orla * u + 0.8);
+            self.objetos.push(Objeto::ponto(if grande { "417" } else { "418" }, c, 0.0));
+        }
+        let verde = verde.menos(&discos);
+
+        // Riscas verdes.
+        if let Some((largas, densas)) = tramas::verticais(&verde, &por_cima.ou_tambem(&discos), 0.84 * u, 0.13 * u, self.modelo.um, &CONTORNO) {
+            self.tramas = largas.mascara.ou_tambem(&densas.mascara);
+            tapado = tapado.ou_tambem(&dilatar(&largas.mascara.ou_tambem(&densas.mascara), 1.0));
+            self.modelo.acertar_trama("407", &[Lugar { linha: largas.fase, passo: largas.passo, ..Lugar::default() }]);
+            self.modelo.acertar_trama("409", &[Lugar { linha: densas.fase, passo: densas.passo, ..Lugar::default() }]);
+            self.objetos.extend(areas::objetos("407", largas.areas));
+            self.objetos.extend(areas::objetos("409", densas.areas));
+        }
+
+        // Pântanos.
+        let mut pantano = self.vazia();
+        let mut azul = self.t.mascara(&[Azul]);
+        let tinta_azul = self.t.cobertura(&[Azul]);
+        let sobre_azul = self.t.mascara(&[Preto, Roxo]).ou_tambem(&discos);
+        let filas = self.tirar_pontos(&mut azul, &tinta_azul, 0.125 * u, 0.45 * u, &sobre_azul);
+        self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("309", a)));
+        // Uma linha comprida ou inclinada não é um traço de pântano, mesmo que passe por uma fila.
+        let mut tracos = azul.clone();
+        for k in manchas(&azul.menos(&corridas_verticais(&azul, 12)), true).0 {
+            let (_, a, b, g, _) = elipse_da(&k, azul.w);
+            let comprida = k.largura() as f64 > 1.15 * u && (k.altura() > 4 || b > 2.4);
+            if comprida || k.largura() > 12 && a > 4.0 * b && g.abs().min((g.abs() - std::f64::consts::PI).abs()) > 0.12 {
+                k.pixeis.iter().for_each(|&p| tracos.v[p as usize] = false);
+            }
+        }
+        if let Some(p) = tramas::pantano(&tracos, &sobre_azul, 0.3 * u, 0.9 * u, 1.15 * u, 0.1 * u, self.modelo.um, &CONTORNO) {
+            self.modelo.acertar_trama("310", &[0, 1].map(|i| Lugar { linha: p.fila + i as f64 * p.passo, passo: 2.0 * p.passo, ao_longo: p.ao_longo[i], distancia: p.distancia }));
+            self.objetos.extend(areas::objetos("310", p.areas));
+            self.tramas = self.tramas.ou_tambem(&p.mascara);
+            pantano = p.mascara.clone();
+        }
+
+        // Zona de acesso proibido, a roxo.
+        let roxo = self.t.mascara(&[Roxo]);
+        if roxo.contar() > 200 {
+            let passo = 1.2 * u;
+            let um = self.modelo.um;
+            let lugar = |g: f64| {
+                let (passo, linha, _) = tramas::fase_das_riscas(&roxo, g, passo, um);
+                Lugar { linha, passo, ..Lugar::default() }
+            };
+            let lugares = [lugar(-FRAC_PI_4), lugar(FRAC_PI_4)];
+            self.modelo.acertar_trama("709", &lugares);
+            self.tramas = self.tramas.ou_tambem(&roxo);
+            let cheio = fecho(&roxo, passo * 0.75).mapa(|x| x as u8 as f32);
+            self.objetos.extend(areas::objetos("709", vetorizar(&cheio, 400.0, &Ajuste { tolerancia: 1.0, ..CONTORNO })));
+        }
+
+        self.areas_lisas(&tapado);
+        self.castanho();
+        self.azul(&pantano, &azul);
+        self.preto();
+    }
+
+    /// Eixos de uma tinta, já centrados, com as pontas soltas levadas até ao fim do traço.
+    pub fn eixos(&self, m: &Mascara, tinta: &Grelha<f32>, largura_maxima: f64) -> (Vec<Linha>, Vec<Farpa>) {
+        let mut g = Grafo::novo(m);
+        g.sem_farpas();
+        let farpas = g.tirar_riscos(0.25 * self.u, 0.66 * self.u);
+        g.resolver(42.0);
+        let v = g
+            .trocos
+            .iter()
+            .flat_map(|t| partir_por_largura(t, &g.raio))
+            .filter(|t| {
+                // Entre dois nós muito próximos só fica o próprio cruzamento.
+                let c = comprimento(&t.l);
+                let presas = t.nos.iter().flatten().filter(|&&n| n != usize::MAX).count();
+                t.fechado && c > 8.0 || c > [2.0, 5.0, 9.0][presas]
+            })
+            .map(|t| {
+                let (l, w) = afinar(&t, tinta, largura_maxima, [t.nos[0].is_none(), t.nos[1].is_none()]);
+                Linha::inteira(l, w, t.fechado)
+            })
+            .collect();
+        (v, farpas)
+    }
+
+    fn castanho(&mut self) {
+        let u = self.u;
+        let tinta = self.t.cobertura(&[Castanho]);
+        let mut m = tinta.mapa(|c| c > 0.5);
+        let por_cima = self.t.mascara(&[Preto, Azul, Roxo]);
+        // Pontos do pontilhado.
+        let (r, passo) = (0.125 * u, 0.45 * u);
+        let filas = self.tirar_pontos(&mut m, &tinta, r, passo, &por_cima);
+        self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("108", a)));
+        self.pontuais(&mut m, &tinta, Castanho, &["111", "112"]);
+        self.colinas(&mut m, &tinta);
+        let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u);
+        let tapa = dilatar(&por_cima.ou_tambem(&m), 1.5);
+        let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.72, falha: (2.5, 8.0), traco: 2.6 * u, largura: 1.3 });
+        for l in v {
+            let n = l.tracos.len();
+            let w = l.largura / u;
+            let codigo = if n > 1 && w < 0.14 { "103" } else if w < 0.115 { "103" } else if w < 0.195 { "101" } else { "102" };
+            if codigo == "103" {
+                self.tracejada(codigo, &l, 2.0 * u, 0.2 * u, 1.2);
+            } else {
+                // Uma curva de nível não tem quinas.
+                self.objetos.push(Objeto::linha(codigo, ajustar(&l.l, l.fechada, &Ajuste { quina: 180.0, ..EIXO })));
+                if l.fechada {
+                    self.fechar_ultima();
+                }
+            }
+        }
+        for f in farpas {
+            let codigo = if f.largura / u < 0.12 { "103.1" } else { "101.1" };
+            self.objetos.push(Objeto::ponto(codigo, f.base, f.direcao[0].atan2(-f.direcao[1])));
+        }
+    }
+
+    fn azul(&mut self, pantano: &Mascara, resto: &Mascara) {
+        let u = self.u;
+        let mut tinta = self.t.cobertura(&[Azul]);
+        let (w, h) = (tinta.w, tinta.h);
+        // Linhas de norte: finas, a direito, na vertical.
+        let cheio = tinta.mapa(|c| c > 0.5);
+        let alto = corridas_verticais(&cheio, 16);
+        let por_cima = self.t.mascara(&[Preto, Roxo, Verde]);
+        let mut norte: Vec<(P, P)> = vec![];
+        for k in manchas(&alto, true).0 {
+            if k.largura() > 4 || k.altura() < 20 {
+                continue;
+            }
+            let lados = [k.x0 as i64 - 3, k.x1 as i64 + 3];
+            let sos = (k.y0..=k.y1).filter(|&y| lados.iter().all(|&x| !cheio.ou(x, y as i64, false))).count();
+            if sos * 2 < k.altura() {
+                continue;
+            }
+            // Centro pela cobertura, sem contar as linhas em que outra coisa toca.
+            let mut c = vec![];
+            for y in k.y0..=k.y1 {
+                let v = |x: i64| tinta.ou(x, y as i64, 0.0) as f64;
+                let (a, b) = (k.x0 as i64 - 2, k.x1 as i64 + 2);
+                if v(a - 1) + v(b + 1) == 0.0 {
+                    let m: f64 = (a..=b).map(v).sum();
+                    c.push((a..=b).map(|x| v(x) * x as f64).sum::<f64>() / m.max(1e-9));
+                }
+            }
+            let x = mediana(&c);
+            let xi = (k.x0 + k.x1) / 2;
+            let pa = |y: i64| tinta.ou(xi as i64, y, 0.0) as f64;
+            let (a, b) = (k.y0 as f64 - 0.5 - pa(k.y0 as i64 - 1), k.y1 as f64 + 0.5 + pa(k.y1 as i64 + 1));
+            norte.push(([x, a], [x, b]));
+        }
+        norte.sort_by(|a, b| (a.0[0].round(), a.0[1]).partial_cmp(&(b.0[0].round(), b.0[1])).unwrap());
+        let mut juntas: Vec<(P, P)> = vec![];
+        for n in norte {
+            if let Some(a) = juntas.last_mut() {
+                let vao = (a.1[1] as i64 + 1..n.0[1] as i64).all(|y| por_cima.ou(n.0[0] as i64, y, false) || cheio.ou(n.0[0] as i64, y, false));
+                if (a.0[0] - n.0[0]).abs() < 1.2 && vao && n.0[1] - a.1[1] < 60.0 {
+                    a.1[1] = n.1[1];
+                    continue;
+                }
+            }
+            juntas.push(n);
+        }
+        for (a, b) in &juntas {
+            self.objetos.push(Objeto::linha("601.3", vec![no(*a), no(*b)]));
+            for y in a[1].max(0.0) as usize..=(b[1].ceil() as usize).min(h - 1) {
+                for x in a[0].round() as i64 - 2..=a[0].round() as i64 + 2 {
+                    // Onde uma linha larga cruza a de norte, fica a larga.
+                    let livre = [-4, 4].iter().any(|d| !cheio.ou(a[0].round() as i64 + d, y as i64, false));
+                    if livre && x >= 0 && x < w as i64 {
+                        tinta.por(x as usize, y, 0.0);
+                    }
+                }
+            }
+        }
+        for i in 0..w * h {
+            if pantano.v[i] || !resto.v[i] && cheio.v[i] {
+                tinta.v[i] = 0.0;
+            }
+        }
+        let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 8, true);
+        self.pontuais(&mut m, &tinta, Azul, &["303", "311", "312", "313"]);
+        // Pontas de traços do pântano, partidos por outras linhas.
+        let perto = dilatar(pantano, 12.0);
+        for k in manchas(&m, true).0 {
+            if k.altura() <= 4 && k.largura() < 26 && k.pixeis.iter().any(|&p| perto.v[p as usize]) {
+                k.pixeis.iter().for_each(|&p| m.v[p as usize] = false);
+            }
+        }
+        // Charcos e tanques: manchas mais largas do que qualquer linha.
+        let largo = abertura(&m, 0.2 * u);
+        let mut lagos = tinta.clone();
+        let perto = dilatar(&largo, 2.0);
+        for i in 0..w * h {
+            if perto.v[i] {
+                m.v[i] = false;
+            } else {
+                lagos.v[i] = 0.0;
+            }
+        }
+        self.objetos.extend(areas::objetos("301.1", vetorizar(&lagos, 30.0, &CONTORNO)));
+        let (v, _) = self.eixos(&m, &tinta, 0.3 * u);
+        let tapa = dilatar(&self.t.mascara(&[Preto, Castanho, Roxo]).ou_tambem(&cheio), 1.5);
+        // Onde se vê o branco, a água não passa: é o que distingue uma ponte de um aqueduto.
+        let tapa = tapa.menos(&self.t.mascara(&[Branco]));
+        let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.85, falha: (3.0, 9.0), traco: 1.8 * u, largura: 1.5 });
+        for l in v {
+            let w = l.largura / u;
+            if l.tracos.len() > 1 || w < 0.24 && l.comprimento() < 1.9 * u {
+                self.tracejada("306", &l, 1.25 * u, 0.25 * u, 1.2);
+            } else {
+                self.continua(if w > 0.24 { "304" } else { "305" }, &l);
+            }
+        }
+    }
+
+    /// Símbolos pontuais: manchas soltas iguais ao desenho do símbolo.
+    fn pontuais(&mut self, m: &mut Mascara, tinta: &Grelha<f32>, cor: Tinta, codigos: &[&str]) {
+        const LADO: usize = 96;
+        let mut paleta = [[255; 3]; 13];
+        paleta[cor as usize] = [0; 3];
+        let d = Desenho::novo(self.modelo, &paleta);
+        let desenhar = |c: &str, p: P| d.imagem(&[Objeto::ponto(c, p, 0.0)], LADO, LADO).mapa(|c| 1.0 - c[0] as f64 / 255.0);
+        let centro = |g: &Grelha<f64>| {
+            let (mut s, mut x, mut y) = (0.0, 0.0, 0.0);
+            for (i, &c) in g.v.iter().enumerate() {
+                s += c;
+                x += c * (i % LADO) as f64;
+                y += c * (i / LADO) as f64;
+            }
+            (s, [x / s, y / s])
+        };
+        let meio = [LADO as f64 / 2.0; 2];
+        let modelos: Vec<(&str, f64, P)> = codigos
+            .iter()
+            .map(|&c| {
+                let (s, p) = centro(&desenhar(c, meio));
+                (c, s, sub(p, meio))
+            })
+            .filter(|x| x.1 > 0.0)
+            .collect();
+        let mut novos = vec![];
+        for k in manchas(m, true).0 {
+            let (n, h) = (k.largura(), k.altura());
+            if n > 60 || h > 60 {
+                continue;
+            }
+            // Recorte da mancha, com ela mais ou menos ao meio.
+            let (x0, y0) = (k.x0 as i64 - (LADO - n) as i64 / 2, k.y0 as i64 - (LADO - h) as i64 / 2);
+            let mut g = Grelha::nova(LADO, LADO, 0f64);
+            for &p in &k.pixeis {
+                for (a, b) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (x, y) = ((p as usize % m.w) as i64 + a, (p as usize / m.w) as i64 + b);
+                    g.por((x - x0) as usize, (y - y0) as usize, tinta.ou(x, y, 0.0) as f64);
+                }
+            }
+            let (s, c) = centro(&g);
+            let melhor = modelos
+                .iter()
+                .filter(|x| (s / x.1 - 1.0).abs() < 0.2)
+                .map(|x| {
+                    let p = sub(c, x.2);
+                    let e: f64 = desenhar(x.0, p).v.iter().zip(&g.v).map(|(a, b)| (a - b).abs()).sum::<f64>() / s;
+                    (e, x.0, p)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((e, codigo, p)) = melhor {
+                if e < 0.3 {
+                    novos.push(Objeto::ponto(codigo, [p[0] + x0 as f64, p[1] + y0 as f64], 0.0));
+                    k.pixeis.iter().for_each(|&p| m.v[p as usize] = false);
+                }
+            }
+        }
+        self.objetos.extend(novos);
+    }
+
+    /// Colinas pequenas: discos e elipses castanhos cheios.
+    fn colinas(&mut self, m: &mut Mascara, tinta: &Grelha<f32>) {
+        let u = self.u;
+        for k in manchas(&abertura(m, 0.15 * u), true).0 {
+            let (c, a, b, g, _) = elipse_da(&k, tinta.w);
+            let perto = |x: f64, y: f64| (x / y - 1.0).abs() < 0.2;
+            let redonda = perto(a, 0.25 * u) && perto(b, 0.25 * u);
+            let alongada = perto(a, 0.4 * u) && perto(b, 0.2 * u);
+            if !(redonda || alongada) {
+                continue;
+            }
+            let fora = coroa(m, c, a + 1.5, a + 3.0);
+            if redonda {
+                if fora > 0.3 {
+                    continue;
+                }
+                self.objetos.push(Objeto::ponto("109", c, 0.0));
+            } else {
+                self.objetos.push(Objeto::ponto("110", c, g + std::f64::consts::FRAC_PI_2));
+            }
+            let (s, co) = g.sin_cos();
+            for y in (c[1] - a - 2.0) as usize..=(c[1] + a + 2.0) as usize {
+                for x in (c[0] - a - 2.0) as usize..=(c[0] + a + 2.0) as usize {
+                    let q = sub([x as f64, y as f64], c);
+                    let (p, r) = (q[0] * co + q[1] * s, -q[0] * s + q[1] * co);
+                    if (p / (a + 1.2)).powi(2) + (r / (b + 1.2)).powi(2) <= 1.0 && x < m.w && y < m.h {
+                        m.por(x, y, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn continua(&mut self, codigo: &str, l: &Linha) {
+        self.objetos.push(Objeto::linha(codigo, ajustar(&l.l, l.fechada, &EIXO)));
+        if l.fechada {
+            self.fechar_ultima();
+        }
+    }
+
+    fn preto(&mut self) {
+        let u = self.u;
+        let tinta = self.t.cobertura(&[Preto]);
+        let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 6, true);
+        let nada = self.vazia();
+        let tudo = m.clone();
+        let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
+        self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));
+        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "203.1", "203.2"]);
+        // Edifícios pequenos: retângulos soltos, mais largos do que um caminho.
+        for k in manchas(&m, true).0 {
+            let (_, a, b, _, cheio) = elipse(&k, &tinta);
+            // Um retângulo tem semieixos de momentos iguais a 1,155 vezes os meios lados.
+            let (a, b) = (a / 1.1547, b / 1.1547);
+            if b > 0.19 * u && a < 4.0 * b && cheio > 0.88 && cheio < 0.99 {
+                let mut c = Grelha::nova(tinta.w, tinta.h, 0f32);
+                for y in k.y0.saturating_sub(1)..=(k.y1 + 1).min(m.h - 1) {
+                    for x in k.x0.saturating_sub(1)..=(k.x1 + 1).min(m.w - 1) {
+                        c.por(x, y, tinta.em(x, y));
+                        m.por(x, y, false);
+                    }
+                }
+                self.objetos.extend(areas::objetos("521", vetorizar(&c, 30.0, &Ajuste { tolerancia: 0.5, quina: 38.0, braco: 5.0 })));
+            }
+        }
+        // Edifícios: manchas largas que não são o alargamento de uma linha.
+        let (ks, g) = manchas(&abertura(&m, 0.215 * u), true);
+        for (i, k) in ks.iter().enumerate() {
+            let (mut n, mut pretos) = (0, 0);
+            let (a, b) = (k.x0 as i64 - 4, k.y0 as i64 - 4);
+            let perto = |x: i64, y: i64, r: i64| (-r..=r).any(|b| (-r..=r).any(|a| a * a + b * b <= r * r && g.ou(x + a, y + b, 0) == i as u32 + 1));
+            for y in b..=k.y1 as i64 + 4 {
+                for x in a..=k.x1 as i64 + 4 {
+                    if !perto(x, y, 2) && perto(x, y, 3) {
+                        n += 1;
+                        pretos += m.ou(x, y, false) as i32;
+                    }
+                }
+            }
+            if pretos as f64 > 0.2 * n as f64 || k.area() < 110 {
+                continue;
+            }
+            let mut c = Grelha::nova(tinta.w, tinta.h, 0f32);
+            for y in k.y0.saturating_sub(2)..=(k.y1 + 2).min(m.h - 1) {
+                for x in k.x0.saturating_sub(2)..=(k.x1 + 2).min(m.w - 1) {
+                    if perto(x as i64, y as i64, 2) {
+                        c.por(x, y, tinta.em(x, y));
+                        m.por(x, y, false);
+                    }
+                }
+            }
+            self.objetos.extend(areas::objetos("521", vetorizar(&c, 30.0, &Ajuste { tolerancia: 0.5, ..CONTORNO })));
+        }
+        // Pontos grossos dos muros intransponíveis.
+        let pontos: Vec<P> = ks
+            .iter()
+            .map(|k| elipse_da(k, tinta.w))
+            .filter(|e| (e.1 / (0.3 * u) - 1.0).abs() < 0.35 && (e.2 / (0.3 * u) - 1.0).abs() < 0.3)
+            .map(|e| e.0)
+            .collect();
+        // Sem os pontos, o traço do muro segue com a largura que tem.
+        let mut tinta = tinta;
+        for &c in &pontos {
+            let r = 0.3 * u + 2.0;
+            let n = 72;
+            let em = |i: usize| (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            let preto: Vec<bool> = (0..n).map(|i| interpolar(&tinta, c[0] + r * em(i).1, c[1] + r * em(i).0) > 0.5).collect();
+            let mut lados = vec![];
+            for i in (0..n).filter(|&i| preto[i] && !preto[(i + n - 1) % n]) {
+                let k = (0..n).take_while(|k| preto[(i + k) % n]).count();
+                let (s, o) = ((i as f64 + (k as f64 - 1.0) / 2.0) / n as f64 * std::f64::consts::TAU).sin_cos();
+                lados.push([c[0] + r * o, c[1] + r * s]);
+            }
+            for y in (c[1] - r) as usize..=((c[1] + r) as usize + 1).min(m.h - 1) {
+                for x in (c[0] - r) as usize..=((c[0] + r) as usize + 1).min(m.w - 1) {
+                    let p = [x as f64, y as f64];
+                    if dist(p, c) <= r - 0.5 {
+                        let d = lados.iter().map(|&q| ao_segmento(p, c, q)).fold(f64::MAX, f64::min);
+                        let v = (0.125 * u + 0.5 - d).clamp(0.0, 1.0) as f32;
+                        tinta.por(x, y, v);
+                        m.por(x, y, v > 0.5);
+                    }
+                }
+            }
+        }
+        let (v, mut farpas) = self.eixos(&m, &tinta, 0.32 * u);
+        let v = ligar(v, &Ligar { tapa: &nada, tapado: 0.0, coberto: 0.72, falha: (2.5, 8.5), traco: 3.8 * u, largura: 1.4 });
+        for mut l in v {
+            let w = l.largura / u;
+            let n = l.tracos.len();
+            let meu = |p: P, d: f64| a_linha(p, &l.l) < d;
+            let dentes: Vec<Farpa> = farpas.iter().copied().filter(|f| meu(f.base, 4.0)).collect();
+            if w > 0.2 && w < 0.32 && pontos.iter().filter(|&&p| meu(p, 4.0)).count() >= 4 {
+                let meus: Vec<P> = pontos.iter().copied().filter(|&p| meu(p, 4.0)).collect();
+                self.com_marcas("515", poligonal(&l.l, 2.5), l.fechada, &meus);
+                continue;
+            }
+            if w > 0.2 && w < 0.32 && dentes.len() >= 3 {
+                // Os dentes ficam à direita do sentido da linha.
+                let lado: f64 = dentes
+                    .iter()
+                    .map(|f| {
+                        let i = (0..l.l.len() - 1).min_by(|&i, &j| dist(l.l[i], f.base).total_cmp(&dist(l.l[j], f.base))).unwrap();
+                        cruz(sub(l.l[(i + 3).min(l.l.len() - 1)], l.l[i.saturating_sub(3)]), f.direcao).signum()
+                    })
+                    .sum();
+                if lado < 0.0 {
+                    l.l.reverse();
+                }
+                farpas.retain(|f| !dentes.iter().any(|d| d.base == f.base));
+                let meus: Vec<P> = dentes.iter().map(|d| d.base).collect();
+                self.com_marcas("518", poligonal(&l.l, 2.5), l.fechada, &meus);
+                continue;
+            }
+            if n == 1 && l.comprimento() > if w > 0.3 { 4.5 * u } else if w > 0.21 { 3.0 * u } else { 1.7 * u } || w < 0.16 && n < 3 {
+                self.continua(if w > 0.3 { "503" } else if w > 0.215 { "516" } else if w > 0.16 { "520.1" } else { "501.2" }, &l);
+                continue;
+            }
+            // O caminho cujos traços melhor batem certo com os da imagem.
+            let (c, t, f, _) = [("504", 0.335, 3.0, 0.25), ("505", 0.25, 2.0, 0.25), ("506", 0.18, 1.0, 0.25), ("507", 0.18, 1.0, 0.8), ("508", 0.14, 2.0, 0.25)]
+                .into_iter()
+                .map(|(c, largura, t, f)| (c, t, f, custo_tracejado(&l.tracos, t * u, f * u, 1.2) + 40.0 * f64::abs(w - largura)))
+                .min_by(|a, b| a.3.total_cmp(&b.3))
+                .unwrap();
+            self.tracejada(c, &l, t * u, f * u, 1.2);
+        }
+    }
+
+    /// Linha com marcas repartidas pelo símbolo: começa onde elas melhor calham nas da imagem.
+    fn com_marcas(&mut self, codigo: &str, l: Anel, fechada: bool, marcas: &[P]) {
+        let n = l.len();
+        let volta = fechada || n > 3 && dist(l[0].p, l[n - 1].p) < 3.0;
+        let mut formas = vec![l.clone()];
+        if volta {
+            let mut base = l;
+            if dist(base[0].p, base[n - 1].p) < 3.0 {
+                base.pop();
+            }
+            formas = (0..base.len())
+                .map(|k| {
+                    let mut a = base.clone();
+                    a.rotate_left(k);
+                    a.push(a[0].clone());
+                    a
+                })
+                .collect();
+        }
+        let d = Desenho::novo(self.modelo, &self.t.paleta);
+        let melhor = formas
+            .into_iter()
+            .flat_map(|a| {
+                let mut b = a.clone();
+                marcar_cantos(&mut b);
+                [b, a]
+            })
+            .map(|a| {
+                let sitios = d.marcas(codigo, &a);
+                let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(20.0, f64::min);
+                let nota: f64 = marcas.iter().map(|&p| longe(p, &sitios)).sum::<f64>() + sitios.iter().map(|&p| longe(p, marcas)).sum::<f64>();
+                (nota / (marcas.len() + sitios.len()).max(1) as f64, a)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, a)) = melhor {
+            self.objetos.push(Objeto::linha(codigo, a));
+        }
+    }
+
+    /// Uma linha fechada repete no fim o primeiro vértice.
+    fn fechar_ultima(&mut self) {
+        if let Some(Objeto { forma: Forma::Linha(a), .. }) = self.objetos.last_mut() {
+            let p = a[0].p;
+            a.push(no(p));
+        }
+    }
+
+    fn tracejada(&mut self, codigo: &str, l: &Linha, traco: f64, falha: f64, tolerancia: f64) {
+        let mut p = l.l.clone();
+        if l.fechada {
+            p.push(p[0]);
+            p.extend(l.l.iter().skip(1).copied());
+        }
+        for (a, b) in dividir(&l.tracos, traco, falha, tolerancia) {
+            let q = reamostrar(&troco_de(&p, a, b), 1.0);
+            self.objetos.push(Objeto::linha(codigo, ajustar(&q, false, &EIXO)));
+        }
+    }
+
+    /// Retira da máscara as filas de pontos redondos iguais e devolve-as como linhas.
+    fn tirar_pontos(&self, m: &mut Mascara, tinta: &Grelha<f32>, r: f64, passo: f64, tapa: &Mascara) -> Vec<Anel> {
+        let ks: Vec<(P, Mancha)> = manchas(m, true)
+            .0
+            .into_iter()
+            .filter(|k| k.largura().max(k.altura()) as f64 <= 2.0 * r + 3.0)
+            .filter_map(|k| {
+                let (c, a, b, _, _) = elipse(&k, tinta);
+                (a < 1.3 * r + 0.4 && b > 0.72 * r - 0.2 && a < 1.45 * b).then_some((c, k))
+            })
+            .collect();
+        let pontos: Vec<P> = ks.iter().map(|k| k.0).collect();
+        let mut s = vec![];
+        for fila in pontilhados(&pontos, passo, tapa) {
+            if fila.len() < 2 {
+                continue;
+            }
+            for p in &fila {
+                if let Some(k) = ks.iter().find(|k| k.0 == *p) {
+                    k.1.pixeis.iter().for_each(|&i| m.v[i as usize] = false);
+                }
+            }
+            s.extend(partir_fila(&fila, passo).iter().map(|f| ajustar(&reamostrar(&por_pontos(f), 1.0), false, &EIXO)));
+        }
+        s
+    }
+
+    /// Centros dos anéis verdes de centro branco: grandes (417) e pequenos (418).
+    fn arvores(&self, verde: &Mascara) -> Vec<(P, bool)> {
+        let branco = self.t.cobertura(&[Branco]);
+        let mut s = vec![];
+        for k in manchas(&branco.mapa(|c| c > 0.4), false).0 {
+            let c = k.centro(verde.w);
+            for (r, fora, grande) in [(0.27 * self.u, 0.45 * self.u, true), (0.082 * self.u, 0.3 * self.u, false)] {
+                let area = std::f64::consts::PI * r * r;
+                let n = k.area() as f64;
+                if (n - area).abs() < 0.45 * area + 3.0
+                    && k.largura().abs_diff(k.altura()) <= 2
+                    && coroa(verde, c, r + 1.0, fora - 1.0) > 0.85
+                    && coroa(verde, c, fora + 0.8, fora + 2.0) < 0.75
+                {
+                    s.push((c, grande));
+                    break;
+                }
+            }
+        }
+        s
+    }
+
+    fn areas_lisas(&mut self, tapado: &Mascara) {
+        let u = self.u;
+        let base = |t: &Tintas, x: &[Tinta]| t.mascara(x);
+        let mut tapado = tapado.clone();
+        // Pontos brancos ou verdes sobre os dois amarelos.
+        let mut malhas = vec![];
+        for (fundo, cor, ponto, passo, raio) in [
+            (Amarelo, "402", Branco, 0.7, 0.2),
+            (Amarelo, "402.1", Verde60, 0.7, 0.2),
+            (Amarelo50, "404", Branco, 0.8, 0.25),
+            (Amarelo50, "404.1", Verde60, 0.8, 0.25),
+        ] {
+            let p = tramas::pontos(&base(&self.t, &[ponto]), &base(&self.t, &[fundo]), &tapado, passo * u, raio * u, self.modelo.um);
+            if let Some(p) = p {
+                self.modelo.acertar_trama(cor, &[Lugar { linha: p.fase.0, passo: p.passo, ao_longo: (-p.fase.1).rem_euclid(p.passo), distancia: p.passo }]);
+                malhas.push((fundo, cor, p));
+            }
+        }
+        for (_, _, p) in &malhas {
+            for &(c, e) in &p.nos {
+                if e == Ha::Sim {
+                    disco(&mut tapado, c, p.raio + 1.0);
+                    disco(&mut self.pontos, c, p.raio);
+                }
+            }
+        }
+        let f = fundo(&self.t, &tapado);
+        for (tinta, codigo) in [
+            (Amarelo50, "403"),
+            (Amarelo, "401"),
+            (Verde30, "406"),
+            (Verde60, "408"),
+            (Verde, "410"),
+            (Interdita, "520"),
+            (Azul70, "301.3"),
+            (Castanho50, "501.1"),
+        ] {
+            let c = cobertura(&self.t, &f, &tapado, tinta);
+            let com_pontos: Vec<_> = malhas.iter().filter(|m| m.0 == tinta).collect();
+            if com_pontos.is_empty() {
+                self.objetos.extend(areas::objetos(codigo, vetorizar(&c, 6.0, &CONTORNO)));
+                continue;
+            }
+            // Cada píxel fica com a trama do nó conhecido mais próximo, dentro da mesma mancha.
+            let mut sementes = Grelha::nova(c.w, c.h, 0u8);
+            for (i, (_, _, p)) in com_pontos.iter().enumerate() {
+                for &(q, e) in &p.nos {
+                    if e == Ha::Sim {
+                        sementes.por(q[0] as usize, q[1] as usize, i as u8 + 2);
+                    }
+                }
+            }
+            // Um nó vazio numa malha pode estar ocupado por um ponto de outra cor.
+            let perto = dilatar(&sementes.mapa(|v| v > 1), 5.0);
+            for &(q, e) in com_pontos.iter().flat_map(|m| &m.2.nos) {
+                let (x, y) = (q[0] as usize, q[1] as usize);
+                if e == Ha::Nao && !perto.em(x, y) {
+                    sementes.por(x, y, 1);
+                }
+            }
+            let sim = distancias(&sementes.mapa(|v| v > 1));
+            let nao = distancias(&sementes.mapa(|v| v == 1));
+            let mut rotulo = Grelha::nova(c.w, c.h, 0u8);
+            for k in manchas(&c.mapa(|v| v > 0.0), true).0 {
+                let mut n = [0usize; 2];
+                for &p in &k.pixeis {
+                    match sementes.v[p as usize] {
+                        0 => {}
+                        1 => n[1] += 1,
+                        _ => n[0] += 1,
+                    }
+                }
+                for &p in &k.pixeis {
+                    let p = p as usize;
+                    let trama = n[0] > 0 && (n[1] == 0 || sim.0.v[p] < nao.0.v[p]) && sim.0.v[p] < (1.3 * u * 0.8 * 1.3 * u * 0.8) as f32 * 2.0;
+                    if trama {
+                        rotulo.v[p] = sementes.v[sim.1.v[p] as usize] - 1;
+                    }
+                }
+            }
+            for i in 0..=com_pontos.len() {
+                let meu = rotulo.mapa(|r| r as usize == i);
+                let perto = distancias(&meu.com(&c, |m, c| m && c > 0.0)).0;
+                let limite = if i == 0 { 4.5 } else { 0.1 };
+                let c = c.com(&perto, |c, d| if d <= limite { c } else { 0.0 });
+                let codigo = if i == 0 { codigo } else { com_pontos[i - 1].1 };
+                self.objetos.extend(areas::objetos(codigo, vetorizar(&c, 6.0, &CONTORNO)));
+            }
+        }
+    }
+}
