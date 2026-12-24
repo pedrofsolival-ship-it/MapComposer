@@ -50,6 +50,11 @@ fn fora_do_sitio(vistas: &[f64], previstas: &[f64]) -> usize {
     vistas.iter().filter(|v| previstas.iter().all(|p| (p - *v).abs() > DESVIO)).count()
 }
 
+/// Quanto as falhas que se veem se afastam, ao todo, das do símbolo. Uma que ele não tenha conta como meio milímetro.
+fn desacerto(vistas: &[f64], previstas: &[f64]) -> f64 {
+    vistas.iter().map(|v| previstas.iter().map(|p| (p - v).abs()).fold(0.5, f64::min)).sum()
+}
+
 /// Séries de falhas a distâncias iguais; cada uma, com a primeira, a última e a distância entre elas.
 fn series(vistas: &[f64], periodo: f64) -> Vec<(f64, f64, f64)> {
     let mut saida = Vec::new();
@@ -64,7 +69,10 @@ fn series(vistas: &[f64], periodo: f64) -> Vec<(f64, f64, f64)> {
             if d > 4.4 {
                 break;
             }
-            if d.round() < 1.0 || (d - d.round()).abs() > 0.17 {
+            // De duas falhas muito próximas, conta a que está no ritmo; a outra é uma falha da imagem.
+            let fora = |d: f64| (d - d.round()).abs();
+            let outra = resto.get(k + 1).map(|w| (w - antes) / melhor.2).filter(|o| o.round() == d.round());
+            if d.round() < 1.0 || fora(d) > 0.17 || outra.is_some_and(|o| fora(o) < fora(d)) {
                 continue;
             }
             lugares.push((i + d.round(), v));
@@ -93,8 +101,9 @@ fn series(vistas: &[f64], periodo: f64) -> Vec<(f64, f64, f64)> {
 
 /// Os troços em que a linha se divide para as falhas ficarem onde se veem, se o símbolo não o fizer sozinho.
 fn trocos(total: f64, vistas: &[f64], t: Tracejado) -> Option<Vec<[f64; 2]>> {
-    let mal = fora_do_sitio(vistas, &falhas_do_simbolo(total, t));
-    if vistas.len() < 3 || mal * 8 <= vistas.len() {
+    let previstas = falhas_do_simbolo(total, t);
+    let mal = desacerto(vistas, &previstas);
+    if vistas.len() < 2 || fora_do_sitio(vistas, &previstas) * 8 <= vistas.len() {
         return None;
     }
     let series = series(vistas, t.traco + t.falha);
@@ -103,8 +112,20 @@ fn trocos(total: f64, vistas: &[f64], t: Tracejado) -> Option<Vec<[f64; 2]>> {
         let fora = if t.meias_pontas { periodo / 2.0 } else { periodo - t.falha / 2.0 };
         [a - fora, b + fora]
     }).collect();
-    let n = saida.len().checked_sub(1)?;
-    // O que sobra nas pontas é pouco: fica com o troço ao lado, a não ser que lhe mude o ritmo.
+    let (primeira, ultima) = (series.first()?, series.last()?);
+    // O que sobra nas pontas é pouco: fica com o troço ao lado, e só o primeiro ou o último período o absorve.
+    let cabe = |sobra: f64| (0.08..0.3).contains(&sobra.abs()) || sobra < 0.0;
+    if t.meias_pontas && cabe(total - saida[saida.len() - 1][1]) {
+        let meio = ultima.1 - ultima.2 / 2.0;
+        saida.last_mut()?[1] = meio;
+        saida.push([meio, total]);
+    }
+    if t.meias_pontas && cabe(saida[0][0]) {
+        let meio = primeira.0 + primeira.2 / 2.0;
+        saida[0][0] = meio;
+        saida.insert(0, [0.0, meio]);
+    }
+    let n = saida.len() - 1;
     if saida[0][0] < 0.3 {
         saida[0][0] = 0.0;
     }
@@ -135,7 +156,7 @@ fn trocos(total: f64, vistas: &[f64], t: Tracejado) -> Option<Vec<[f64; 2]>> {
         completos.push([fim, total]);
     }
     let feitas: Vec<f64> = completos.iter().flat_map(|s| falhas_do_simbolo(s[1] - s[0], t).into_iter().map(move |f| s[0] + f)).collect();
-    (fora_do_sitio(vistas, &feitas) * 2 < mal).then_some(completos)
+    (desacerto(vistas, &feitas) < 0.5 * mal).then_some(completos)
 }
 
 /// Acerta o ritmo dos caminhos tracejados com o da imagem, dividindo as linhas onde for preciso.
@@ -148,7 +169,8 @@ pub fn acertar(objetos: &mut Vec<Objeto>, conjunto: &Conjunto, claridade: impl F
         let t = s.tracejado?;
         let t = Tracejado { traco: t.traco / 1000.0, falha: t.falha / 1000.0, ..t };
         let linha = Linha::nova(o.aneis[0].clone());
-        let partes = trocos(linha.total() / mm, &falhas_a_vista(&linha, &claridade, mm), t)?;
+        let vistas = falhas_a_vista(&linha, &claridade, mm);
+        let partes = trocos(linha.total() / mm, &vistas, t)?;
         Some(partes.iter().filter(|p| p[1] - p[0] > 0.1).map(|p| Objeto { aneis: vec![linha.fatia(p[0] * mm, p[1] * mm)], ..o.clone() }).collect())
     }).collect();
     let antigos = std::mem::take(objetos);
@@ -174,9 +196,36 @@ mod testes {
     }
 
     #[test]
+    fn falhas_a_mais_nao_estragam_a_serie() {
+        // Linhas do OriJovem em que outros traços abrem falhas que não são do símbolo (10,65; 5,80 e 5,94).
+        for (total, vistas, certas) in [
+            (14.03, vec![2.10, 4.31, 6.50, 8.73, 10.65, 10.94, 13.12], 6),
+            (23.52, vec![1.85, 4.07, 5.80, 5.94, 6.27, 8.51, 10.67, 12.81, 15.01, 17.17, 19.37, 21.58], 10),
+        ] {
+            assert_eq!(series(&vistas, 2.25).len(), 1);
+            let partes = trocos(total, &vistas, BORDO).expect("as falhas estão fora do sítio");
+            let feitas: Vec<f64> = partes.iter().flat_map(|p| falhas_do_simbolo(p[1] - p[0], BORDO).into_iter().map(move |f| p[0] + f)).collect();
+            assert_eq!(feitas.len(), certas);
+            assert_eq!(vistas.len() - fora_do_sitio(&vistas, &feitas), certas, "{feitas:.2?}");
+        }
+    }
+
+    #[test]
     fn uma_falha_por_ver_nao_divide_a_linha() {
         let vistas: Vec<f64> = (0..12).filter(|i| *i != 5).map(|i| 1.125 + 2.25 * f64::from(i)).collect();
         assert!(trocos(27.0, &vistas, BORDO).is_none());
         assert_eq!(series(&vistas, 2.25).len(), 1);
+    }
+
+    #[test]
+    fn um_traco_mais_curto_na_ponta_nao_desloca_os_outros() {
+        // Linhas do OriJovem: a primeira falha fica 0,2 mm antes do que o símbolo a poria.
+        for (total, vistas) in [(43.79, (0..19).map(|i| 0.95 + 2.266 * f64::from(i)).collect::<Vec<_>>()), (6.52, vec![2.14, 4.38])] {
+            let partes = trocos(total, &vistas, BORDO).expect("as falhas estão fora do sítio");
+            let feitas: Vec<f64> = partes.iter().flat_map(|p| falhas_do_simbolo(p[1] - p[0], BORDO).into_iter().map(move |f| p[0] + f)).collect();
+            assert_eq!(fora_do_sitio(&vistas, &feitas), 0, "{partes:.2?} {feitas:.2?}");
+            assert_eq!(feitas.len(), vistas.len());
+            assert!((partes[partes.len() - 1][1] - total).abs() < 1e-9 && partes[0][0] == 0.0);
+        }
     }
 }
