@@ -7,7 +7,9 @@ use mapcomposer_comum::omap::{Objeto, Tipo};
 use mapcomposer_comum::vetor::{vetorizar, Ajuste};
 use rayon::prelude::*;
 
+use super::blocos::{self, Pontilhado};
 use super::cores::Cor;
+use super::escadas;
 use super::tracos::{continuar, mediana, tracar, Traco};
 use super::Observada;
 use crate::simbolos::{BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS};
@@ -65,6 +67,7 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa) {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0 } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
+    escadas::acrescentar(&preto.mascara, mapa, mm);
     p.grossos(&preto, mapa);
     p.finos(&preto, mapa);
     p.castanhos(superficies, mapa);
@@ -106,7 +109,11 @@ impl Procura<'_> {
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
     fn grossos(&self, preto: &Pintura, mapa: &mut Mapa) {
         let mm = self.mm;
-        let nucleo = preto.mascara.abrir(0.14 * mm);
+        // Uma mancha pouco comprida é um símbolo cheio, que se procura depois.
+        let nucleo = preto.mascara.abrir(0.14 * mm).so_manchas(true, |m| {
+            let j = m.janela;
+            f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
+        });
         // A abertura arredonda os bicos dos traços: devolve-se o preto encostado a eles.
         let grosso = nucleo.dilatar(0.1 * mm).e(&preto.mascara);
         let raio = grosso.distancia();
@@ -143,7 +150,11 @@ impl Procura<'_> {
     fn finos(&self, preto: &Pintura, mapa: &mut Mapa) {
         let mm = self.mm;
         for volta in 0..3 {
-            let explicado = self.explicado(mapa);
+            let mut explicado = self.explicado(mapa);
+            if volta == 1 {
+                self.cheios(preto, &explicado, mapa);
+                explicado = self.explicado(mapa);
+            }
             let resto = preto.mascara.menos(&explicado).so_manchas(true, |m| m.area as f64 >= 0.015 * mm * mm);
             let mut tracos = tracar(&resto, &preto.cobertura, mm);
             tracos.iter_mut().for_each(|t| self.ate_ao_traco(t, &explicado, preto));
@@ -171,6 +182,21 @@ impl Procura<'_> {
             }
             self.escolher(mapa, lista);
         }
+    }
+
+    /// Pilares, triângulos, pedras e linhas de pontos.
+    fn cheios(&self, preto: &Pintura, explicado: &Mascara, mapa: &mut Mapa) {
+        let mm = self.mm;
+        let livre = preto.mascara.menos(explicado);
+        let soltos = blocos::blocos(&livre, &preto.cobertura, mm, 2.0);
+        let linhas = blocos::pontilhados(&soltos, &Pontilhado { codigo: "512.2", passo: [0.34, 0.62], lado: [0.12, 0.36] }, &preto.cobertura, mm);
+        let grupos: Vec<Vec<Peca>> = linhas.into_iter().filter_map(|o| mapa.peca_de(o).ok().map(|p| vec![p])).collect();
+        mapa.escolher(&grupos, |_| 6.0);
+        // Os que tocam em traços finos separam-se deles pela espessura.
+        let presos = blocos::blocos(&livre.abrir(0.12 * mm), &preto.cobertura, mm, 2.0);
+        blocos::acrescentar(&presos, mapa, mm);
+        let explicado = self.explicado(mapa);
+        blocos::acrescentar(&blocos::blocos(&preto.mascara.menos(&explicado), &preto.cobertura, mm, 1.4), mapa, mm);
     }
 
     /// Leva as pontas até ao traço já desenhado que está logo a seguir.
@@ -284,10 +310,17 @@ impl Procura<'_> {
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
         let (compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
         let liso = Procura { ajuste: Ajuste { angulo: 65.0, tolerancia: 0.04 * mm, ..self.ajuste }, ..*self };
-        let codigos = |t: &Traco| match t.largura() {
-            w if w < 0.18 => vec!["103", "101"],
-            w if w < 0.26 => vec!["101", "103", "104", TALUDE_SEM_RISCOS, "102"],
-            _ => vec!["102", "101", "104"],
+        let codigos = |t: &Traco| {
+            // Uma linha tracejada tem falhas à vista, e uma contínua, nenhuma.
+            let vistos: Vec<f32> = t.pontos.iter().filter(|p| !tapado.perto(**p)).map(|&p| castanho.cobertura.valor(p)).collect();
+            let falhas = vistos.windows(2).filter(|w| w[0] >= 0.35 && w[1] < 0.35).count() as f64;
+            if falhas > 0.5 && falhas * 4.5 * mm > t.comprimento() {
+                return vec!["103"];
+            }
+            match t.largura() {
+                w if w < 0.26 => vec!["101", TALUDE_SEM_RISCOS, "102"],
+                _ => vec!["102", "101", TALUDE_SEM_RISCOS],
+            }
         };
         let mut lista: Vec<_> = compridos.iter().map(|t| (codigos(t), t.clone())).collect();
         // Um traço curto encostado a uma curva mostra o lado que desce.

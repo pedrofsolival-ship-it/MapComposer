@@ -5,8 +5,10 @@
 //! aproximar da imagem. As posições só têm de ficar perto: o acerto fino trata do resto.
 
 pub mod areas;
+mod blocos;
 pub mod cores;
 pub mod encaixe;
+mod escadas;
 mod linhas;
 mod tracos;
 

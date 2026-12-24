@@ -6,6 +6,7 @@ pub mod calibrar;
 pub mod conferir;
 pub mod cores;
 pub mod desenho;
+pub mod endireitar;
 pub mod escolha;
 pub mod geometria;
 pub mod manchas;

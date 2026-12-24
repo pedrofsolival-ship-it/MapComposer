@@ -132,10 +132,10 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
     let alcance = (0.5 * mm / PASSO) as i32;
     let em = |i: i64| if fechado { pontos[i.rem_euclid(n as i64) as usize] } else { pontos[i.clamp(0, n as i64 - 1) as usize] };
     let (mut desvios, mut larguras, mut normais) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
-    for i in 0..n {
+    for (i, &p) in pontos.iter().enumerate() {
         let u = unitario(menos(em(i as i64 + w as i64), em(i as i64 - w as i64)));
         let v = [-u[1], u[0]];
-        let valor = |k: i32| cobertura.valor(soma(pontos[i], vezes(v, k as f64 * PASSO))) as f64;
+        let valor = |k: i32| cobertura.valor(soma(p, vezes(v, k as f64 * PASSO))) as f64;
         let (mut total, mut momento) = (valor(0), 0.0);
         for lado in [1, -1] {
             let mut anterior = valor(0);

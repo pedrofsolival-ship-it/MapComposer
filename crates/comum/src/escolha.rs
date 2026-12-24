@@ -11,6 +11,17 @@ use crate::manchas::Mascara;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::{Objeto, Resultado};
 
+/// Uma hipótese descrita por números, que se afinam até o desenho se parecer o mais possível com a imagem.
+pub struct Molde<'a> {
+    pub valores: Vec<f64>,
+    /// Maior mudança de cada número; vai para metade em cada volta.
+    pub passos: Vec<f64>,
+    pub fazer: Fazer<'a>,
+}
+
+/// Como se passa dos números ao objeto.
+pub type Fazer<'a> = Box<dyn Fn(&[f64]) -> Option<Objeto> + Send + Sync + 'a>;
+
 /// Lado das zonas em que o trabalho se divide.
 const ZONA: f64 = 400.0;
 
@@ -18,6 +29,37 @@ impl Mapa {
     pub fn peca_de(&self, o: Objeto) -> Resultado<Peca> {
         let simbolo = self.conjunto.por_codigo.get(&o.codigo).ok_or_else(|| format!("Símbolo desconhecido: {}", o.codigo))?;
         Ok(Peca::nova(&self.desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis, o.angulo))
+    }
+
+    /// A melhor versão de cada molde sobre o mapa tal como está, com a descida do erro que consegue.
+    pub fn afinar(&self, moldes: &[Molde], voltas: usize) -> Vec<Option<(f64, Peca)>> {
+        moldes.par_iter().map(|m| {
+            let vista = self.vista();
+            let c = Comparador::novo(&vista, None, None);
+            let avaliar = |v: &[f64]| (m.fazer)(v).and_then(|o| self.peca_de(o).ok()).map(|p| (-c.custo(&p).0, p));
+            let mut valores = m.valores.clone();
+            let mut melhor = avaliar(&valores)?;
+            for volta in 0..voltas {
+                let escala = 0.5f64.powi(volta as i32);
+                for _ in 0..8 {
+                    let antes = melhor.0;
+                    for k in (0..valores.len()).filter(|&k| m.passos[k] > 0.0) {
+                        for sinal in [1.0, -1.0] {
+                            let mut novos = valores.clone();
+                            novos[k] += sinal * escala * m.passos[k];
+                            if let Some(novo) = avaliar(&novos).filter(|n| n.0 > melhor.0 + 0.02) {
+                                (melhor, valores) = (novo, novos);
+                                break;
+                            }
+                        }
+                    }
+                    if melhor.0 <= antes {
+                        break;
+                    }
+                }
+            }
+            Some(melhor)
+        }).collect()
     }
 
     /// Junta ao mapa a melhor hipótese de cada grupo, se tirar ao erro pelo menos o que se exige dela.
