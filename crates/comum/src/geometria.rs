@@ -100,6 +100,28 @@ pub fn achatar(anel: &[Vertice]) -> Vec<Ponto> {
     saida
 }
 
+/// Uma curva pequena com as pegas para trás ou mais compridas do que ela: dá um nó em vez de uma curva.
+pub fn embaracada([a, b, c, d]: [Ponto; 4], mm: f64) -> bool {
+    let corda = menos(d, a);
+    let (u, comprida) = (unitario(corda), norma(corda));
+    let [sai, meio, chega] = [menos(b, a), menos(c, b), menos(d, c)];
+    let total = norma(sai) + norma(meio) + norma(chega);
+    total < 0.9 * mm && (total > 1.5 * comprida + 0.5 || escalar(sai, u) < -0.5 || escalar(chega, u) < -0.5)
+}
+
+/// Quantas curvas embaraçadas tem um anel e, se for uma linha, quantas vezes volta para trás num lado curto.
+pub fn embaracos(anel: &[Vertice], linha: bool, mm: f64) -> usize {
+    let lista = lados(anel, !linha);
+    let fim = |v: usize| (v + if anel[v].curvo() { 3 } else { 1 }) % anel.len();
+    let curvas = lista.iter().filter(|&&v| anel[v].curvo() && embaracada(curva_em(anel, v), mm)).count();
+    let voltas = lista.windows(2).filter(|w| {
+        let [a, b, c] = [w[0], w[1], fim(w[1])].map(|v| anel[v].p());
+        let (u, v) = (menos(b, a), menos(c, b));
+        linha && norma(u).min(norma(v)) < 0.3 * mm && escalar(u, v) < -0.5 * norma(u) * norma(v)
+    }).count();
+    curvas + voltas
+}
+
 /// Verdadeiro se a linha acabar onde começa.
 pub fn volta_ao_inicio(anel: &[Vertice]) -> bool {
     anel.len() > 3 && norma(menos(anel[0].p(), anel[anel.len() - 1].p())) < 1e-3

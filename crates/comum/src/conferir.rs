@@ -736,6 +736,10 @@ impl Conferente<'_> {
                 }
             }
             let custo = comparador.custo(&nova).0;
+            let nos = |p: &Peca| embaracos(&p.aneis[falha.anel], p.tipo == Tipo::Linha, mapa.mm);
+            if nos(&nova) > nos(peca) {
+                continue;
+            }
             if inicial - custo > self.ruido.minimo && melhor.as_ref().is_none_or(|m| custo < m.0) {
                 melhor = Some((custo, nova));
             }

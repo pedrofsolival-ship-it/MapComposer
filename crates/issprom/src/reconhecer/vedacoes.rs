@@ -8,6 +8,7 @@
 use mapcomposer_comum::desenho::posicoes;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::omap::{Objeto, Tipo};
+use mapcomposer_comum::vetor::cruzamento;
 use rayon::prelude::*;
 
 use crate::simbolos::MURO_LISO;
@@ -148,6 +149,50 @@ impl Linha {
         if b.is_some() {
             anel.push(Vertice::em(self.em(total).0, 0));
         }
+        Linha::nova(anel)
+    }
+
+    /// A mesma linha com as quinas vivas que se perderam numa curva muito apertada, onde a imagem as tem.
+    fn com_quinas(self, escuro: &impl Fn(Ponto) -> bool, mm: f64) -> Self {
+        let total = self.total();
+        // Onde se cruzam os dois braços à volta de cada sítio, e a que distância da linha.
+        let quina = |s: f64| {
+            let braco = |a: f64, b: f64| {
+                let (p, q) = (self.em(a).0, self.em(b).0);
+                let u = unitario(menos(q, p));
+                let torto = (1..6).any(|i| {
+                    let x = menos(self.em(a + (b - a) * f64::from(i) / 6.0).0, p);
+                    (x[0] * u[1] - x[1] * u[0]).abs() > 0.04 * mm
+                });
+                (!torto).then_some((p, u))
+            };
+            let (antes, depois) = (braco(s - 0.6 * mm, s - 0.22 * mm)?, braco(s + 0.22 * mm, s + 0.6 * mm)?);
+            let x = cruzamento(antes, depois).filter(|_| escalar(antes.1, depois.1) < 0.7)?;
+            let longe = norma(menos(x, self.em(s).0));
+            // Numa quina arredondada não há tinta no bico de fora.
+            let fora = unitario(menos(antes.1, depois.1));
+            (longe < 0.15 * mm && escuro(soma(x, vezes(fora, 0.19 * mm)))).then_some((longe, s, x))
+        };
+        let candidatas = (0..).map(|k| (0.6 + 0.02 * f64::from(k)) * mm).take_while(|s| *s < total - 0.6 * mm)
+            .filter_map(quina);
+        let mut achadas: Vec<(f64, f64, Ponto)> = Vec::new();
+        for c in candidatas {
+            match achadas.last_mut() {
+                Some(a) if c.1 - a.1 < 0.6 * mm => if c.0 < a.0 { *a = c },
+                _ => achadas.push(c),
+            }
+        }
+        achadas.retain(|a| a.0 > 0.04 * mm); // as outras já lá estão
+        if achadas.is_empty() {
+            return self;
+        }
+        let (mut anel, mut inicio) = (Anel::new(), 0.0);
+        for (_, s, x) in achadas {
+            anel.extend(self.fatia(inicio, s - 0.25 * mm));
+            anel.push(Vertice::em(x, 0));
+            inicio = s + 0.25 * mm;
+        }
+        anel.extend(self.fatia(inicio, total));
         Linha::nova(anel)
     }
 
@@ -305,7 +350,7 @@ pub fn acertar_escarpas(objetos: &mut [Objeto], escuro: impl Fn(Ponto) -> bool +
     objetos.par_iter_mut().filter(|o| o.tipo == Tipo::Linha && matches!(o.codigo.as_str(), "201" | "202.1")).for_each(|o| {
         let anel = &mut o.aneis[0];
         anel.iter_mut().for_each(|v| v.marca &= !TRACO);
-        let linha = Linha::nova(anel.clone()).sem_ganchos(mm);
+        let linha = Linha::nova(anel.clone()).sem_ganchos(mm).com_quinas(&escuro, mm);
         *anel = linha.anel.clone();
         if let Some(cortes) = cortes_da_escarpa(&o.codigo, &linha, &escuro, mm) {
             *anel = linha.dividida(&cortes);
@@ -651,6 +696,16 @@ mod testes {
             let de = limites[i];
             riscos_do_simbolo("201", limites[i + 1] - de, [i == 0, i == ultimo]).into_iter().map(move |s| de + s)
         }).collect()
+    }
+
+    /// O eixo de uma escarpa com 8 píxeis de espessura corta a quina; a imagem diz se ela é viva ou redonda.
+    #[test]
+    fn uma_quina_cortada_volta_a_ser_viva_so_onde_a_imagem_a_tem() {
+        let cortada = || Linha::nova([[60.0, 0.0], [4.0, 0.0], [1.3, 1.3], [0.0, 4.0], [0.0, 60.0]].map(|p| Vertice::em(p, 0)).to_vec());
+        let viva = cortada().com_quinas(&|p: Ponto| p[0] > -4.0 && p[1] > -4.0, 19.5);
+        assert!(viva.anel.iter().any(|v| norma(v.p()) < 0.5), "{:?}", viva.anel);
+        let redonda = cortada().com_quinas(&|p: Ponto| norma(menos(p, [6.0, 6.0])) < 10.0, 19.5);
+        assert_eq!(redonda.anel, cortada().anel);
     }
 
     #[test]

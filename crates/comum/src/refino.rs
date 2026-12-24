@@ -382,6 +382,13 @@ impl Vista<'_> {
         novo.map(|n| self.aplicar(peca, n)).is_some()
     }
 
+    /// Se mexer nas pegas dá um nó que não existia: o erro desce, mas ninguém desenha assim.
+    fn embaraca(&self, peca: &Peca, antes: &[Anel], depois: &[Anel], pegas: &[Pega]) -> bool {
+        let quais: HashSet<usize> = pegas.iter().map(|p| p.anel).collect();
+        let nos = |a: &[Anel]| quais.iter().map(|&k| embaracos(&a[k], peca.tipo == Tipo::Linha, self.mapa.mm)).sum::<usize>();
+        peca.tipo != Tipo::Ponto && nos(depois) > nos(antes)
+    }
+
     /// Os anéis com o grupo ajustado, se melhorarem, e o objeto já pronto quando se desenhou inteiro.
     fn acertar_grupo(
         &self, peca: &Peca, fora: Option<usize>, grupo: &[Pega], inicio: &[Anel], alcance: f64,
@@ -439,7 +446,7 @@ impl Vista<'_> {
             for fracao in [1.0, 0.5, 0.2] {
                 let passo: Vec<f64> = delta.iter().map(|d| d * fracao).collect();
                 let aneis = mover(&atuais, grupo, &passo);
-                if desvio(&aneis, inicio) > alcance {
+                if desvio(&aneis, inicio) > alcance || self.embaraca(peca, &atuais, &aneis, grupo) {
                     continue;
                 }
                 let candidata = local.peca(peca, &aneis, mapa);
@@ -495,7 +502,7 @@ impl Vista<'_> {
             for direcao in lado.direcoes(&atuais) {
                 for d in TOQUES {
                     let aneis = mover(&atuais, &lado.pegas, &direcao.iter().map(|v| v * d).collect::<Vec<_>>());
-                    if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm {
+                    if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm || self.embaraca(peca, &atuais, &aneis, &lado.pegas) {
                         continue;
                     }
                     let candidata = local.peca(peca, &aneis, mapa);
