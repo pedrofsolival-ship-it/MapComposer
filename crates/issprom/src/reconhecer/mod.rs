@@ -180,8 +180,13 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     }
     achados.extend(o.procurar_aros());
     achados.extend(o.procurar_cruzes());
-    achados.extend(o.procurar_agua());
-    let escondido = o.escondido(&achados);
+    // O azul dentro de um aro é a água de uma fonte redonda, e não o símbolo com pontas.
+    let (fontes, estrelas): (Vec<Achado>, Vec<Achado>) = o.procurar_agua().into_iter()
+        .partition(|a| achados.iter().any(|b| matches!(b.codigo, "526" | "530") && (a.x - b.x).hypot(a.y - b.y) < 0.4 * o.mm));
+    achados.extend(estrelas);
+    let mut a_vista = Mascara::nova(o.largura(), o.altura(), false);
+    fontes.iter().for_each(|a| a_vista.disco([a.x, a.y], 0.4 * o.mm));
+    let escondido = o.escondido(&achados).menos(&a_vista);
     let mut superficies = areas::mapa_de_areas(&o.cores, &escondido, o.mm);
     escadas::pintar(&o.cores, &mut superficies, o.mm);
     let soltas = areas::juntar_tramas(&mut superficies, tramas, o.mm);
