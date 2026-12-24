@@ -1,5 +1,6 @@
 //! Que símbolo tem cada traço.
 
+use mapcomposer_comum::desenho::falhas_em;
 use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
@@ -85,9 +86,10 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, fi
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
-    let escadas = p.explicado(mapa);
+    // As escadas e os contornos dos edifícios.
+    let contornos = p.explicado(mapa);
     p.campos_de_blocos(&preto, mapa);
-    p.grossos(&preto, &escadas, mapa);
+    p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
@@ -527,11 +529,11 @@ impl Procura<'_> {
     }
 
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
-    fn grossos(&self, preto: &Pintura, escadas: &Mascara, mapa: &mut Mapa) {
+    fn grossos(&self, preto: &Pintura, contornos: &Mascara, mapa: &mut Mapa) {
         let mm = self.mm;
         // Uma mancha pouco comprida é um símbolo cheio, que se procura depois.
-        // As escadas são só de traços finos: o que houver de grosso junto delas é um muro encostado.
-        let nucleo = preto.mascara.menos(&self.explicado(mapa).menos(escadas)).abrir(0.14 * mm).so_manchas(true, |m| {
+        // As escadas e os contornos são só de traços finos: o que houver de grosso junto deles é um muro encostado.
+        let nucleo = preto.mascara.menos(&self.explicado(mapa).menos(contornos)).abrir(0.14 * mm).so_manchas(true, |m| {
             let j = m.janela;
             f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
         });
@@ -547,7 +549,7 @@ impl Procura<'_> {
             if comprido < 0.7 * mm || comprido < 1.3 * mm && maior > 0.25 * mm {
                 continue;
             }
-            for (classe, parte) in t.por_largura(&[0.31, 0.56], mm) {
+            for (classe, parte) in t.por_largura(&[0.31, 0.56], 1.6, mm) {
                 let comprido = parte.comprimento();
                 if classe > 1 && comprido > 0.6 * mm {
                     lista.push((vec![MURALHA, "515"], parte));
@@ -575,6 +577,43 @@ impl Procura<'_> {
         e
     }
 
+    /// Os traços finos que passam por entre os riscos de uma escarpa. Os riscos cortam-nos aos bocados.
+    /// `resto`: o preto fora do alcance deles, que se segue à parte. Devolve também onde estão os riscos.
+    fn por_entre_riscos(&self, preto: &Pintura, resto: &Mascara, mapa: &Mapa) -> (Vec<Traco>, Mascara) {
+        let mm = self.mm;
+        let mut faixa = Mascara::nova(self.o.largura(), self.o.altura(), false);
+        let mut riscos = faixa.clone();
+        for p in mapa.pecas.iter().flatten() {
+            let (true, Simbolo::Linha(s)) = (matches!(&*p.codigo, "201" | "202.1"), &*p.simbolo) else { continue };
+            let Some((_, alcance)) = COM_RISCOS.iter().find(|c| *c.0 == *p.codigo) else { continue };
+            // Do fim do traço da escarpa até um pouco depois da ponta dos riscos.
+            let (perto, longe) = (0.24 * mm, (alcance + 0.1) * mm);
+            for w in achatar(&p.aneis[0]).windows(2) {
+                let d = menos(w[1], w[0]);
+                let u = unitario(d);
+                let lado = vezes([-u[1], u[0]], s.lado());
+                let desvio = vezes(lado, (perto + longe) / 2.0);
+                faixa.risco(&[soma(w[0], desvio), soma(w[1], desvio)], (longe - perto) / 2.0);
+                // Há um risco onde o preto vai de uma ponta à outra.
+                let sitios = (perto as usize + 1)..=((alcance - 0.12) * mm) as usize;
+                let passos = (2.0 * norma(d)).ceil() as usize;
+                for k in 0..=passos {
+                    let p = soma(w[0], vezes(d, k as f64 / passos.max(1) as f64));
+                    let pretos = sitios.clone().filter(|&r| preto.mascara.perto(soma(p, vezes(lado, r as f64)))).count();
+                    if pretos as f64 > 0.8 * sitios.clone().count() as f64 {
+                        riscos.risco(&[p, soma(p, vezes(lado, longe))], 1.0);
+                    }
+                }
+            }
+        }
+        if !faixa.v.contains(&true) {
+            return (Vec::new(), riscos);
+        }
+        let bocados = tracar(&preto.mascara.e(&faixa).menos(&riscos).menos(resto), &preto.cobertura, mm);
+        let compridos = continuar(bocados, &riscos, mm, 0.1, 0.45).into_iter().filter(|t| t.comprimento() > 1.8 * mm).collect();
+        (compridos, riscos)
+    }
+
     fn finos(&self, preto: &Pintura, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         let mm = self.mm;
         for volta in 0..3 {
@@ -585,13 +624,21 @@ impl Procura<'_> {
             }
             let resto = preto.mascara.menos(&explicado).so_manchas(true, |m| m.area as f64 >= 0.015 * mm * mm);
             let mut tracos = tracar(&resto, &preto.cobertura, mm);
+            if volta == 0 {
+                let mais = self.por_entre_riscos(preto, &resto, mapa);
+                if !mais.0.is_empty() {
+                    tracos.extend(mais.0);
+                    tracos = continuar(tracos, &mais.1, mm, 0.1, 0.45);
+                }
+            }
             tracos.iter_mut().for_each(|t| self.ate_ao_traco(t, &explicado, preto));
             let mut lista: Vec<(Vec<&'static str>, Traco)> = Vec::new();
             if volta == 0 {
                 let (series, resto) = self.tracejados(tracos);
                 tracos = resto;
-                for (t, membros) in series {
+                for (mut t, membros) in series {
                     let codigos = if t.largura() < 0.175 { vec![BORDO_DE_CAMINHO, "506"] } else { vec!["506", BORDO_DE_CAMINHO] };
+                    self.com_tantos_riscos(&mut t, membros.len(), codigos[0], mapa);
                     // Se não for um caminho tracejado, os traços voltam a ser cada um por si.
                     if !self.escolher(mapa, vec![(codigos, t)]).is_empty() {
                         tracos.extend(membros);
@@ -600,7 +647,7 @@ impl Procura<'_> {
             }
             let minimo = [2.0, 0.8, 0.25][volta] * mm;
             for t in tracos {
-                for (classe, parte) in t.por_largura(&[0.178, 0.31], mm) {
+                for (classe, parte) in t.por_largura(&[0.178, 0.31], 0.9, mm) {
                     if parte.comprimento() < minimo {
                         continue;
                     }
@@ -749,6 +796,22 @@ impl Procura<'_> {
         }
         let resto = tracos.into_iter().zip(usados).filter(|(_, u)| !u).map(|(t, _)| t).collect();
         (series, resto)
+    }
+
+    /// O número de riscos de uma linha tracejada sai do comprimento dela: se por um píxel ou dois o símbolo ficar
+    /// com mais ou menos riscos do que os que se veem, acerta-se nas pontas.
+    fn com_tantos_riscos(&self, t: &mut Traco, riscos: usize, codigo: &str, mapa: &Mapa) {
+        let Some(Simbolo::Linha(s)) = mapa.conjunto.por_codigo.get(codigo).map(|s| &**s) else { return };
+        let Some(d) = s.tracejado else { return };
+        let (traco, falha) = (d.traco / 1000.0 * self.mm, d.falha / 1000.0 * self.mm);
+        let comprimento = caminho_liso(&t.pontos).last().copied().unwrap_or(0.0);
+        let falta = (0..=(0.35 * self.mm) as i32).flat_map(|k| [f64::from(k), -f64::from(k)])
+            .find(|k| falhas_em(comprimento + k, traco, falha, d.meias_pontas) + 1.0 == riscos as f64);
+        if let Some(falta) = falta.filter(|f| *f != 0.0) {
+            let braco = (0.4 * self.mm) as usize;
+            t.esticar(true, (falta / 2.0).ceil() + falta.signum(), braco);
+            t.esticar(false, (falta / 2.0).floor(), braco);
+        }
     }
 
     /// Onde a tinta de cima não deixa ver as que lá passam por baixo.

@@ -523,7 +523,7 @@ impl<'a> Caminho<'a> {
     fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool) -> Vec<Vec<Ponto>> {
         // Com meios traços nas pontas, cabe mais uma falha no mesmo comprimento.
         let inicio = if meias_pontas { traco / 2.0 } else { 0.0 };
-        let falhas = ((self.total() + falha) / (traco + falha) - if meias_pontas { falha / (traco + falha) } else { 1.0 }).round().max(0.0);
+        let falhas = falhas_em(self.total(), traco, falha, meias_pontas);
         let escala = self.total() / if meias_pontas { falhas.max(1.0) * (traco + falha) } else { (falhas + 1.0) * traco + falhas * falha };
         (0..=falhas as usize).map(|j| {
             let a = (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
@@ -532,6 +532,11 @@ impl<'a> Caminho<'a> {
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()
     }
+}
+
+/// Quantas falhas tem uma linha tracejada com este comprimento, pela regra do OCAD.
+pub fn falhas_em(comprimento: f64, traco: f64, falha: f64, meias_pontas: bool) -> f64 {
+    ((comprimento + falha) / (traco + falha) - if meias_pontas { falha / (traco + falha) } else { 1.0 }).round().max(0.0)
 }
 
 /// A linha deslocada d para o lado.

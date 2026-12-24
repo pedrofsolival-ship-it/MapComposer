@@ -61,12 +61,35 @@ impl Traco {
         unitario(menos(self.pontos[b], self.pontos[a]))
     }
 
+    /// Estica ou encolhe a ponta, a direito.
+    pub fn esticar(&mut self, fim: bool, quanto: f64, braco: usize) {
+        if !fim {
+            self.inverter();
+        }
+        let u = self.direcao(true, braco);
+        if quanto < 0.0 {
+            let fica = self.pontos.len().saturating_sub((-quanto).round() as usize).max(2);
+            self.pontos.truncate(fica);
+            self.larguras.truncate(fica);
+        } else {
+            let (p, w) = (self.pontos[self.pontos.len() - 1], self.larguras[self.larguras.len() - 1]);
+            for k in 1..=quanto.round() as usize {
+                self.pontos.push(soma(p, vezes(u, k as f64)));
+                self.larguras.push(w);
+            }
+        }
+        if !fim {
+            self.inverter();
+        }
+    }
+
     pub fn parte(&self, a: usize, b: usize) -> Self {
         Traco::novo(self.pontos[a..b].to_vec(), self.larguras[a..b].to_vec(), false)
     }
 
-    /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte.
-    pub fn por_largura(&self, limites: &[f64], mm: f64) -> Vec<(usize, Traco)> {
+    /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte. Uma mudança que não
+    /// chegue a `passageira` mm, com a mesma largura antes e depois, é outro traço que se encostou a este.
+    pub fn por_largura(&self, limites: &[f64], passageira: f64, mm: f64) -> Vec<(usize, Traco)> {
         let n = self.pontos.len();
         let meia = ((0.25 * mm) as usize).max(1);
         let mut classe: Vec<usize> = (0..n).map(|i| {
@@ -75,7 +98,12 @@ impl Traco {
         }).collect();
         loop {
             let t = trocos(&classe);
-            let Some(&(a, b)) = t.iter().filter(|(a, b)| b - a < n && ((b - a) as f64) < 0.9 * mm).min_by_key(|(a, b)| b - a) else { break };
+            let curta = |k: usize| {
+                let c = |k: usize| (t[k].1 - t[k].0) as f64;
+                let entre_iguais = k > 0 && k + 1 < t.len() && classe[t[k - 1].0] == classe[t[k + 1].0] && c(k - 1).min(c(k + 1)) > c(k);
+                t.len() > 1 && c(k) < if entre_iguais { passageira.max(0.9) } else { 0.9 } * mm
+            };
+            let Some((a, b)) = (0..t.len()).filter(|&k| curta(k)).map(|k| t[k]).min_by_key(|(a, b)| b - a) else { break };
             // Os pontos em cima de uma linha média não a interrompem: fica com a classe da parte maior ao lado.
             let k = t.iter().position(|&x| x == (a, b)).unwrap();
             let antes = k.checked_sub(1).map(|k| t[k]);
