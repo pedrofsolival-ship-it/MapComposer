@@ -256,7 +256,8 @@ pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos:
     })).collect();
     let serve = |tinta: &Grelha<f32>, toda: &Grelha<f32>, p: Ponto, formas: &[(&'static str, [Ponto; 3])], giros: &[f64]| {
         let (codigo, centro, giro, cantos) = triangulo(tinta, p, mm, formas, giros)?;
-        solto(toda, &cantos, mm, if codigo == TRIANGULO { 3 } else { 7 }).then_some(Triangulo { codigo, centro, giro, cantos })
+        // Num canto entre um muro e um risco também cabe um triângulo, mas fica por encher.
+        (enchimento(toda, &cantos) > 0.88 && solto(toda, &cantos, mm, if codigo == TRIANGULO { 3 } else { 7 })).then_some(Triangulo { codigo, centro, giro, cantos })
     };
     let mut achados: Vec<Triangulo> = centros.par_iter().filter_map(|&(x, y)| {
         let m = (1.7 * mm) as i32;
@@ -295,7 +296,7 @@ pub fn filas_de_triangulos(preto: &Mascara, cobertura: &Grelha<f32>, conhecidos:
                 membros.push(*t);
             }
         }
-        if membros.len() < 3 {
+        if membros.len() < 4 {
             return Vec::new();
         }
         // Os que faltam na fila têm a mesma forma e estão virados para o mesmo lado.
@@ -360,6 +361,21 @@ fn solto(tinta: &Grelha<f32>, cantos: &[Ponto; 3], mm: f64, limite: usize) -> bo
         [-0.1, 0.0, 0.1].iter().any(|e| preto(p, s * d, *e)) && !preto(p, s * d, 0.25) && !preto(p, s * d, -0.25)
     }));
     encostado <= limite && !muro
+}
+
+/// Que parte do triângulo tem tinta, de 0 a 1.
+fn enchimento(tinta: &Grelha<f32>, cantos: &[Ponto; 3]) -> f64 {
+    let Caixa([x0, y0, x1, y1]) = Caixa::de(cantos.iter().copied());
+    let (mut sitios, mut cheios) = (0.0, 0.0);
+    for y in y0 as i32..=y1 as i32 + 1 {
+        for x in x0 as i32..=x1 as i32 + 1 {
+            if dentro([x as f64, y as f64], cantos, 0.0) {
+                sitios += 1.0;
+                cheios += f64::from(tinta.em(x, y).unwrap_or(0.0));
+            }
+        }
+    }
+    cheios / f64::max(sitios, 1.0)
 }
 
 /// Dezasseis direções.

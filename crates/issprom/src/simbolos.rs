@@ -112,6 +112,7 @@ pub fn completar(f: &mut Ficheiro) -> Resultado<()> {
             l.attributes.insert("dashed".into(), "true".into());
             por(l, "dash_length", 2000);
             por(l, "break_length", 250);
+            por(l, "half_outer_dashes", true);
         });
     })
 }
@@ -127,6 +128,14 @@ pub fn preparar(f: &mut Ficheiro) -> Resultado<()> {
         match s.attributes.get("code").map(String::as_str) {
             Some("521.3") => em_todos(s, "area_symbol", |a| por(a, "inner_color", cinzento)), // o modelo tem 60 %
             // Raio interior e espessura dos anéis e largura das sebes, medidos em exportações do OCAD.
+            // O OCAD começa e acaba a linha com meio intervalo e desenha sempre pelo menos um ponto ou risco.
+            Some(codigo @ ("513.1" | "513.2" | "516" | "518")) => {
+                let fim = if codigo == "513.2" { 950 } else { 1875 };
+                com_filhos_mut(s, "line_symbol", &mut |l| if l.attributes.get("segment_length").is_some_and(|p| *p == (2 * fim).to_string()) {
+                    por(l, "end_length", fim);
+                    por(l, "show_at_least_one_symbol", true);
+                });
+            }
             // O OCAD roda qualquer símbolo pontual; o Mapper, só os que o dizem.
             Some("311") => em_todos(s, "point_symbol", |p| por(p, "rotatable", true)),
             Some("530") => em_todos(s, "point_symbol", |p| {

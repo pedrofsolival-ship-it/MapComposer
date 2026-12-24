@@ -13,6 +13,8 @@ pub struct Traco {
     /// Largura do traço em cada ponto, em mm.
     pub larguras: Vec<f64>,
     pub fechado: bool,
+    /// Onde recomeça a contagem dos símbolos ao longo da linha.
+    pub divisoes: Vec<Ponto>,
 }
 
 type Pixel = [i32; 2];
@@ -53,7 +55,7 @@ impl Traco {
     }
 
     pub fn parte(&self, a: usize, b: usize) -> Self {
-        Traco { pontos: self.pontos[a..b].to_vec(), larguras: self.larguras[a..b].to_vec(), fechado: false }
+        Traco { pontos: self.pontos[a..b].to_vec(), larguras: self.larguras[a..b].to_vec(), fechado: false, divisoes: Vec::new() }
     }
 
     /// Divide o traço onde a largura muda de forma duradoura. Devolve a classe de cada parte.
@@ -144,13 +146,14 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
     let w = ((0.17 * mm) as usize).max(3);
     let alcance = (0.5 * mm / PASSO) as i32;
     let em = |i: i64| if fechado { pontos[i.rem_euclid(n as i64) as usize] } else { pontos[i.clamp(0, n as i64 - 1) as usize] };
-    let (mut desvios, mut larguras, mut normais) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut desvios, mut larguras, mut normais, mut lados) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     for (i, &p) in pontos.iter().enumerate() {
         let u = unitario(menos(em(i as i64 + w as i64), em(i as i64 - w as i64)));
         let v = [-u[1], u[0]];
         let valor = |k: i32| cobertura.valor(soma(p, vezes(v, k as f64 * PASSO))) as f64;
         let (mut total, mut momento) = (valor(0), 0.0);
-        for lado in [1, -1] {
+        let mut tinta = [valor(0) / 2.0; 2];
+        for (lado, tinta) in [1, -1].into_iter().zip(&mut tinta) {
             let mut anterior = valor(0);
             for k in 1..=alcance {
                 let c = valor(lado * k);
@@ -158,6 +161,7 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
                     break; // acabou, ou começa outro traço
                 }
                 total += c;
+                *tinta += c;
                 momento += c * (lado * k) as f64 * PASSO;
                 anterior = c;
             }
@@ -165,13 +169,24 @@ fn centrar(pontos: Vec<Ponto>, fechado: bool, cobertura: &Grelha<f32>, mm: f64) 
         desvios.push((momento / total.max(1e-6)).clamp(-0.12 * mm, 0.12 * mm));
         larguras.push(total * PASSO / mm);
         normais.push(v);
+        lados.push(tinta.map(|t| t * PASSO));
+    }
+    // Onde há um risco ou um ponto encostado, só a beira do outro lado diz por onde passa a linha.
+    let vizinhanca = (0.8 * mm) as usize;
+    for i in 0..n {
+        let largura = mediana(&larguras[i.saturating_sub(vizinhanca)..(i + vizinhanca + 1).min(n)]);
+        if larguras[i] > 1.25 * largura + 0.5 / mm {
+            let meia = largura * mm / 2.0;
+            let [a, b] = lados[i];
+            desvios[i] = (if a < b { a - meia } else { meia - b }).clamp(-0.12 * mm, 0.12 * mm);
+        }
     }
     // Alisa os desvios: num cruzamento, o traço que atravessa puxa a linha para o lado dele.
     let alisados: Vec<Ponto> = (0..n).map(|i| {
         let vizinhos = &desvios[i.saturating_sub(w / 2)..(i + w / 2 + 1).min(n)];
         soma(pontos[i], vezes(normais[i], mediana(vizinhos)))
     }).collect();
-    Traco { pontos: alisados, larguras, fechado }
+    Traco { pontos: alisados, larguras, fechado, divisoes: Vec::new() }
 }
 
 fn graus(caminhos: &[Caminho]) -> HashMap<Pixel, usize> {
@@ -219,12 +234,20 @@ fn juntar(caminhos: Vec<Caminho>, raio: &impl Fn(Pixel) -> f64, alcance: usize) 
         }
     }
     let caminhos = ficam;
-    let direcao = |(i, inicio): (usize, bool)| {
+    let em = |(i, inicio): (usize, bool), n: usize| {
         let c = &caminhos[i];
-        let n = alcance.min(c.len() - 1);
-        let (p, q) = if inicio { (c[0], c[n]) } else { (c[c.len() - 1], c[c.len() - 1 - n]) };
-        unitario([(q[0] - p[0]) as f64, (q[1] - p[1]) as f64])
+        c[if inicio { n } else { c.len() - 1 - n }].map(f64::from)
     };
+    let direcao = |x: (usize, bool)| unitario(menos(em(x, alcance.min(caminhos[x.0].len() - 1)), em(x, 0)));
+    // Já fora do cruzamento, onde uma mancha não desvia o traço: um ponto e a direção.
+    let longe = |x: (usize, bool)| {
+        let n = caminhos[x.0].len() - 1;
+        (n > 2 * alcance).then(|| {
+            let p = em(x, alcance);
+            (p, unitario(menos(em(x, 2 * alcance), p)))
+        })
+    };
+    let entre = |u: Ponto, v: Ponto| 180.0 - escalar(u, v).clamp(-1.0, 1.0).acos().to_degrees();
     let mut pontas: HashMap<Pixel, Vec<(usize, bool)>> = HashMap::new();
     for (i, c) in caminhos.iter().enumerate() {
         for inicio in [true, false] {
@@ -236,9 +259,15 @@ fn juntar(caminhos: Vec<Caminho>, raio: &impl Fn(Pixel) -> f64, alcance: usize) 
         let mut candidatos = Vec::new();
         for (m, &x) in lista.iter().enumerate() {
             for &y in &lista[m + 1..] {
-                let desvio = 180.0 - escalar(direcao(x), direcao(y)).clamp(-1.0, 1.0).acos().to_degrees();
+                let mut desvio = entre(direcao(x), direcao(y));
                 // Só dois caminhos no nó: é um canto do mesmo traço.
                 if x.0 != y.0 && (lista.len() == 2 || desvio <= VIRAGEM) {
+                    // Entre dois traços paralelos ligados por uma mancha, conta também o salto de um para o outro.
+                    if let (Some((p, u)), Some((q, v))) = (longe(x), longe(y)) {
+                        let d = menos(q, p);
+                        let salto = [u, v].map(|u| (u[0] * d[1] - u[1] * d[0]).abs()).into_iter().fold(0.0, f64::max);
+                        desvio = entre(u, v) + 40.0 * salto / alcance as f64;
+                    }
                     candidatos.push((desvio, x, y));
                 }
             }
@@ -345,7 +374,7 @@ pub fn continuar(tracos: Vec<Traco>, tapado: &Mascara, mm: f64, a_vista: f64, po
             let Some((k, no_fim)) = ligada(i, !comeca_no_fim) else { break };
             if k == primeiro {
                 let j = junto.as_mut().unwrap();
-                let primeiro_ponto = Traco { pontos: vec![j.pontos[0]], larguras: vec![j.larguras[0]], fechado: false };
+                let primeiro_ponto = Traco { pontos: vec![j.pontos[0]], larguras: vec![j.larguras[0]], fechado: false, divisoes: Vec::new() };
                 ligar(j, primeiro_ponto);
                 j.fechado = true;
             }
