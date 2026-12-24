@@ -88,7 +88,26 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | a | Alivia: tira os vértices que a imagem não justifica |
 | p | Afina as posições por frações de píxel |
 
-O passo `a` deixa direitos os troços tapados por outros símbolos. O ficheiro `.ocd` obtém-se abrindo o `.omap` no Mapper e guardando nesse formato, que não regista a posição das tramas: as riscas e os pontos das áreas ficam desfasados em relação à imagem.
+O passo `a` deixa direitos os troços tapados por outros símbolos.
+
+O programa grava dois mapas:
+
+- `saida.omap`: as coordenadas contam-se do canto da imagem.
+- `saida-ocad.omap`: o mesmo mapa, preparado para passar a `.ocd`. O formato OCAD não regista a posição das tramas, que se contam da origem das coordenadas; por isso o programa procura, a partir das riscas e dos pontos da imagem, onde estava essa origem e põe lá o zero. O ficheiro só é criado se houver tramas suficientes para a encontrar.
+
+O `.ocd` obtém-se abrindo `saida-ocad.omap` no Mapper e guardando nesse formato.
+
+### Até onde pode ir a medida
+
+A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica por causa dela, desenhou-se um mapa conhecido da mesma maneira e converteu-se de novo:
+
+| Imagem | Diferença sem tramas |
+| --- | --- |
+| Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
+| Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,60% |
+| Imagem de ensaio | 0,67% |
+
+As larguras dos traços da imagem de ensaio são múltiplas de meio píxel, o que sugere que quem a desenhou arredondou também os pontos; isso não está confirmado.
 
 ## Medir a qualidade
 
