@@ -1,6 +1,7 @@
 //! Conjunto de símbolos e gravação do mapa no formato OMAP (OpenOrienteering Mapper).
 
-use crate::curvas::{Anel, CURVA, P};
+use crate::curvas::{sub, Anel, No, CURVA, P};
+use crate::origem::{origem, Fase};
 use crate::tintas::{Paleta, Tinta};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -47,10 +48,13 @@ impl Objeto {
 }
 
 /// Modelo de símbolos, já ampliado para a escala do mapa.
+#[derive(Clone)]
 pub struct Modelo {
     pub raiz: Element,
     /// Micrómetros no papel por píxel.
     pub um: f64,
+    /// Tramas acertadas pela imagem: símbolo, ângulo e lugar.
+    tramas: Vec<(String, f64, Lugar)>,
 }
 
 fn percorrer(e: &mut Element, f: &mut impl FnMut(&mut Element)) {
@@ -145,14 +149,14 @@ impl Modelo {
         let s = achar_mut(&mut raiz, "symbols").ok_or("O ficheiro não tem símbolos.")?;
         errata(s);
         percorrer(s, &mut |e| ampliar(e, k));
-        Ok(Modelo { raiz, um: 25400.0 / ppp })
+        Ok(Modelo { raiz, um: 25400.0 / ppp, tramas: vec![] })
     }
 
     /// O mesmo modelo com as larguras dos traços num número inteiro de meios píxeis.
     ///
     /// Quem desenhou a imagem arredondou-as assim; só serve para comparar com ela.
     pub fn como_na_imagem(&self) -> Modelo {
-        let mut m = Modelo { raiz: self.raiz.clone(), um: self.um };
+        let mut m = self.clone();
         let grao = self.um / 2.0;
         let simbolos = achar_mut(&mut m.raiz, "symbols").map(|s| &mut s.children);
         for s in simbolos.into_iter().flatten().filter_map(|c| c.as_mut_element()) {
@@ -189,6 +193,7 @@ impl Modelo {
     /// Põe as linhas ou os pontos de uma trama onde a imagem os tem.
     pub fn acertar_trama(&mut self, codigo: &str, lugares: &[Lugar]) {
         let um = self.um;
+        let mut tramas = vec![];
         if let Some(s) = self.simbolo(codigo) {
             let mut i = 0;
             percorrer(s, &mut |e| {
@@ -197,6 +202,7 @@ impl Modelo {
                         // O Mapper reduz o ângulo a meia volta e, nas tramas inclinadas, conta ao contrário
                         // a distância ao longo da linha.
                         let angulo = num(e, "angle", 0.0).rem_euclid(std::f64::consts::TAU);
+                        tramas.push((codigo.to_string(), angulo, *l));
                         let mut l = *l;
                         if angulo >= std::f64::consts::PI {
                             l.linha = (-l.linha).rem_euclid(l.passo);
@@ -219,6 +225,59 @@ impl Modelo {
                 }
             });
         }
+        self.tramas.retain(|t| t.0 != codigo);
+        self.tramas.extend(tramas);
+    }
+
+    /// O mapa preparado para passar ao formato OCAD, que conta as tramas a partir da origem das
+    /// coordenadas. Não há resposta se as tramas não chegarem para saber onde ela está.
+    pub fn para_ocad(&self, objetos: &[Objeto], centro: P) -> Result<Option<Element>, String> {
+        let normal = |g: f64| [g.sin(), g.cos()];
+        let mut fases = vec![];
+        for (codigo, g, l) in &self.tramas {
+            // As duas filas do pântano estão desencontradas: contam como uma família com meio passo.
+            let passo = if codigo == "310" { l.passo / 2.0 } else { l.passo };
+            fases.push(Fase { n: normal(*g), fase: l.linha.rem_euclid(passo), passo });
+            if l.distancia > 0.0 && codigo != "310" {
+                fases.push(Fase { n: [g.cos(), -g.sin()], fase: l.ao_longo, passo: l.distancia });
+            }
+        }
+        let Some(o) = origem(&fases, centro) else { return Ok(None) };
+        // Um número inteiro de centésimos de milímetro.
+        let decimo = |v: f64| (v * self.um / 10.0).round() * 10.0 / self.um;
+        let o = o.map(decimo);
+        let mut m = self.clone();
+        let codigos: BTreeSet<String> = self.tramas.iter().map(|t| t.0.clone()).collect();
+        for c in codigos {
+            let l: Vec<Lugar> = self.tramas.iter().filter(|t| t.0 == c).map(|t| t.2).collect();
+            let novos: Vec<Lugar> = if c == "310" && l.len() == 2 {
+                // O passo fica arredondado: os traços acertam-se a meio do mapa. O Mapper troca os
+                // dois desvios ao passar para OCAD, e por isso vão trocados.
+                let distancia = decimo(l[0].distancia);
+                let longe = (l[0].linha - o[1] + l[0].passo / 4.0).rem_euclid(l[0].passo) > l[0].passo / 2.0;
+                let ao_longo = l[longe as usize].ao_longo;
+                let k = ((centro[0] - ao_longo) / l[0].distancia).round();
+                let x = (ao_longo + k * l[0].distancia - o[0]).rem_euclid(distancia);
+                let meio = l[0].passo / 2.0;
+                vec![Lugar { linha: x, ao_longo: 0.0, distancia, ..l[0] }, Lugar { linha: x + meio, ao_longo: distancia / 2.0, distancia, ..l[1] }]
+            } else {
+                l.iter().map(|l| Lugar { linha: 0.0, ao_longo: 0.0, ..*l }).collect()
+            };
+            m.acertar_trama(&c, &novos);
+        }
+        let mover = |a: &Anel| -> Anel { a.iter().map(|v| No { p: sub(v.p, o), m: v.m }).collect() };
+        let movidos: Vec<Objeto> = objetos
+            .iter()
+            .map(|x| Objeto {
+                codigo: x.codigo.clone(),
+                forma: match &x.forma {
+                    Forma::Ponto(p, g) => Forma::Ponto(sub(*p, o), *g),
+                    Forma::Linha(a) => Forma::Linha(mover(a)),
+                    Forma::Area(a) => Forma::Area(a.iter().map(mover).collect()),
+                },
+            })
+            .collect();
+        m.preencher(&movidos).map(Some)
     }
 
     /// Cores do conjunto: prioridade e RGB, com as da imagem onde há correspondência.
@@ -330,6 +389,13 @@ fn errata(simbolos: &mut Element) {
             "503" | "504" => percorrer(s, &mut |e| {
                 if e.name == "line_symbol" {
                     por(e, "line_width", 340);
+                }
+            }),
+            // Medido: traços de 1,6 mm com falhas de 0,38, em vez de 2,0 com 0,35.
+            "106" => percorrer(s, &mut |e| {
+                if e.name == "line_symbol" {
+                    por(e, "dash_length", 1600);
+                    por(e, "break_length", 380);
                 }
             }),
             "415" => percorrer(s, &mut |e| {

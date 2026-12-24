@@ -316,6 +316,7 @@ impl<'a> Conversor<'a> {
         let filas = self.tirar_pontos(&mut m, &tinta, r, passo, &por_cima);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("108", a)));
         self.pontuais(&mut m, &tinta, Castanho, &["111", "112"]);
+        self.muros_de_terra(&mut m, &tinta, &por_cima);
         self.colinas(&mut m, &tinta);
         let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u, 0.66 * u);
         let tapa = dilatar(&por_cima.ou_tambem(&m), 1.5);
@@ -527,6 +528,128 @@ impl<'a> Conversor<'a> {
             }
         }
         self.objetos.extend(novos);
+    }
+
+    /// Muros de terra arruinados (106): traços soltos, cada um com um ponto ao meio.
+    fn muros_de_terra(&mut self, m: &mut Mascara, tinta: &Grelha<f32>, tapa: &Mascara) {
+        let u = self.u;
+        let (meio, falha) = (0.8 * u, 0.38 * u);
+        // Do ponto para fora, ao longo de um braço, até a tinta acabar.
+        let braco = |c: P, mut d: P| -> (Vec<P>, bool) {
+            let mut l = vec![];
+            for k in 7..(1.7 * meio) as usize {
+                let p = som(l.last().copied().unwrap_or(som(c, vezes(d, k as f64 - 1.0))), d);
+                let n = [-d[1], d[0]];
+                let (mut soma, mut desvio) = (0.0, 0.0);
+                for j in -6..=6 {
+                    let t = j as f64 * 0.5;
+                    let q = som(p, vezes(n, t));
+                    let v = interpolar(tinta, q[0], q[1]);
+                    soma += v;
+                    desvio += v * t;
+                }
+                if interpolar(tinta, p[0], p[1]) < 0.5 {
+                    return (l, tapa.ou(p[0].round() as i64, p[1].round() as i64, false));
+                }
+                let q = som(p, vezes(n, desvio / soma.max(1e-9)));
+                d = unit(sub(q, c));
+                l.push(q);
+            }
+            (l, false)
+        };
+        let mut tracos: Vec<Vec<P>> = vec![];
+        for k in manchas(&abertura(m, 0.15 * u), true).0 {
+            let (c, a, b, _, _) = elipse_da(&k, tinta.w);
+            if a > 0.3 * u || b < 0.17 * u {
+                continue;
+            }
+            // Dois braços opostos, da largura do traço.
+            let n = 72;
+            let em = |i: usize| {
+                let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+                [c, s]
+            };
+            let r = 0.225 * u + 3.0;
+            let cheio: Vec<bool> = (0..n).map(|i| interpolar(tinta, c[0] + r * em(i)[0], c[1] + r * em(i)[1]) > 0.5).collect();
+            let lados: Vec<P> = (0..n)
+                .filter(|&i| cheio[i] && !cheio[(i + n - 1) % n])
+                .filter_map(|i| {
+                    let k = (0..n).take_while(|k| cheio[(i + k) % n]).count();
+                    (k < 13).then(|| em((i + k / 2) % n))
+                })
+                .collect();
+            if lados.len() != 2 || dot(lados[0], lados[1]) > -0.85 {
+                continue;
+            }
+            let (mut e, tapado_e) = braco(c, lados[0]);
+            let (mut f, tapado_f) = braco(c, lados[1]);
+            let alcance = |l: &[P]| l.last().map_or(0.0, |&p| dist(p, c));
+            // O ponto fica ao meio: um braço tapado tem o tamanho do outro.
+            let (x, y) = (alcance(&e), alcance(&f));
+            let inteiro = match (tapado_e, tapado_f) {
+                (true, true) => meio,
+                (true, false) => y,
+                (false, true) => x,
+                _ => 0.0,
+            };
+            for (l, tapado, d, tem) in [(&mut e, tapado_e, lados[0], x), (&mut f, tapado_f, lados[1], y)] {
+                if tapado && inteiro > tem {
+                    let d = l.last().map_or(d, |&p| unit(sub(p, c)));
+                    l.push(som(c, vezes(d, inteiro)));
+                }
+            }
+            let (x, y) = (alcance(&e), alcance(&f));
+            if (x - y).abs() > 11.0 || x.min(y) < 0.7 * meio || x.max(y) > 1.6 * meio {
+                continue;
+            }
+            e.reverse();
+            e.push(c);
+            e.extend(f);
+            tracos.push(e);
+        }
+        for t in &tracos {
+            let c = t[t.len() / 2];
+            for p in t {
+                let r: i64 = if dist(*p, c) < 1.0 { 7 } else { 3 };
+                for y in p[1].round() as i64 - r..=p[1].round() as i64 + r {
+                    for x in p[0].round() as i64 - r..=p[0].round() as i64 + r {
+                        if x >= 0 && y >= 0 && x < m.w as i64 && y < m.h as i64 && dist([x as f64, y as f64], *p) <= r as f64 {
+                            m.por(x as usize, y as usize, false);
+                        }
+                    }
+                }
+            }
+        }
+        // Os traços seguidos são da mesma linha.
+        while let Some((i, j, vi, vj)) = (0..tracos.len())
+            .flat_map(|i| (0..tracos.len()).flat_map(move |j| [(false, false), (false, true), (true, false), (true, true)].map(move |v| (i, j, v.0, v.1))))
+            .find(|&(i, j, vi, vj)| {
+                if i == j {
+                    return false;
+                }
+                let (a, b) = (&tracos[i], &tracos[j]);
+                // O fim de um e o início do outro, com cada um no sentido pedido.
+                let fim = |l: &[P], v: bool| if v { (l[0], l[8]) } else { (l[l.len() - 1], l[l.len() - 9]) };
+                let ((p, p1), (q, q1)) = (fim(a, vi), fim(b, !vj));
+                let d = dist(p, q);
+                d < 2.2 * falha && d > 0.3 * falha && dot(unit(sub(p, p1)), unit(sub(q, p))) > 0.9 && dot(unit(sub(q1, q)), unit(sub(q, p))) > 0.9
+            })
+        {
+            let mut a = tracos[i].clone();
+            let mut b = tracos[j].clone();
+            if vi {
+                a.reverse();
+            }
+            if vj {
+                b.reverse();
+            }
+            a.extend(b);
+            tracos.remove(i.max(j));
+            tracos[i.min(j)] = a;
+        }
+        for t in tracos {
+            self.objetos.push(Objeto::linha("106", ajustar(&reamostrar(&t, 1.0), false, &EIXO)));
+        }
     }
 
     /// Colinas pequenas: discos e elipses castanhos cheios.

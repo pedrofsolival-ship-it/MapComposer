@@ -356,7 +356,12 @@ impl Desenhador {
             desenhar(&parte.pontos, parte.fechado, saida);
         }
         if let Some(meio) = &s.meio {
-            for d in self.lugares(meio, caminho.total(), &parte.divisoes) {
+            let lugares = match s.tracejado {
+                // Numa linha tracejada, há um a meio de cada traço.
+                Some((traco, falha)) => caminho.divisao(traco * self.k, falha * self.k).map(|(a, b)| (a + b) / 2.0).collect(),
+                None => self.lugares(meio, caminho.total(), &parte.divisoes),
+            };
+            for d in lugares {
                 let (p, u) = caminho.em(d);
                 self.ponto(&meio.ponto, p, u[1].atan2(u[0]), saida);
             }
@@ -517,12 +522,18 @@ impl<'a> Caminho<'a> {
         (soma(self.pontos[i], vezes(u, d - self.s[i])), u)
     }
 
-    fn tracejar(&self, traco: f64, falha: f64) -> Vec<Vec<Ponto>> {
+    /// Onde começa e acaba cada traço de uma linha tracejada.
+    fn divisao(&self, traco: f64, falha: f64) -> impl Iterator<Item = (f64, f64)> {
         let n = ((self.total() + falha) / (traco + falha)).round().max(1.0);
         let escala = self.total() / (n * traco + (n - 1.0) * falha);
-        (0..n as usize).map(|j| {
+        (0..n as usize).map(move |j| {
             let a = j as f64 * (traco + falha) * escala;
-            let b = a + traco * escala;
+            (a, a + traco * escala)
+        })
+    }
+
+    fn tracejar(&self, traco: f64, falha: f64) -> Vec<Vec<Ponto>> {
+        self.divisao(traco, falha).map(|(a, b)| {
             let meio = self.pontos.iter().zip(&self.s).filter(|(_, &s)| a < s && s < b).map(|(p, _)| *p);
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()

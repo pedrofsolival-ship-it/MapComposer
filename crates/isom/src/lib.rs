@@ -13,6 +13,7 @@ pub mod imagem;
 pub mod linhas;
 pub mod morfologia;
 pub mod omap;
+pub mod origem;
 pub mod tintas;
 pub mod tramas;
 

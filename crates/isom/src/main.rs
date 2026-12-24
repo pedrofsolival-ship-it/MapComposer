@@ -50,6 +50,10 @@ fn correr() -> Result<(), String> {
         gravar(&modelo.preencher(&objetos)?, Path::new(&ficheiro))?;
         (d, falhas) = medir(&igual, &objetos);
     }
+    match modelo.para_ocad(&objetos, [i.w as f64 / 2.0, i.h as f64 / 2.0])? {
+        Some(m) => gravar(&m, Path::new(&format!("{saida}-ocad.omap")))?,
+        None => eprintln!("As tramas não chegam para saber a origem das coordenadas: no OCAD ficam deslocadas."),
+    }
     imagem::gravar(&d, Path::new(&format!("{saida}.png")))?;
     imagem::gravar(&tramas.mapa(|t| [t as u8 * 255; 3]), Path::new(&format!("{saida}-tramas.png")))?;
     // Vermelho: falta no mapa; azul: está a mais.
