@@ -7,3 +7,4 @@ __pycache__/
 saida/
 /target/
 !/crates/rafaires/icone-64.png
+!/crates/rafaires/simbolos/*.omap

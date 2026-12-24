@@ -1,7 +1,7 @@
 //! Abre a imagem recebida e o mapa convertido, e deixa-os prontos a mostrar.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mapcomposer_comum::cores::Cores;
 use mapcomposer_comum::desenho::{Desenhador, Forma};
@@ -20,6 +20,7 @@ pub const BASE: f64 = 600.0;
 
 pub struct ImagemAberta {
     pub nome: String,
+    pub caminho: PathBuf,
     /// A imagem e as cópias dela, cada uma com metade do tamanho da anterior.
     pub niveis: Vec<Imagem>,
     /// Pontos por polegada, se o ficheiro os disser.
@@ -69,6 +70,12 @@ pub fn e_mapa(caminho: &Path) -> bool {
 }
 
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
+    let (inteira, ppp) = ler_imagem(caminho)?;
+    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp })
+}
+
+/// A imagem e a resolução dela, se o ficheiro a disser.
+pub fn ler_imagem(caminho: &Path) -> Resultado<(Imagem, Option<f64>)> {
     let erro = |e: &dyn std::fmt::Display| format!("Não foi possível abrir a imagem {}.\n{e}", nome(caminho));
     let dados = std::fs::read(caminho).map_err(|e| erro(&e))?;
     let ppp = resolucao(&dados);
@@ -88,7 +95,7 @@ pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
     } else {
         lida.into_rgb8().as_raw().par_chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
     };
-    Ok(ImagemAberta { nome: nome(caminho), niveis: niveis(Imagem { largura, altura, rgb }), ppp })
+    Ok((Imagem { largura, altura, rgb }, ppp))
 }
 
 /// A imagem e as metades sucessivas dela.

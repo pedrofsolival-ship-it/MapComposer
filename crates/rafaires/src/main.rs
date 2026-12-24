@@ -3,6 +3,7 @@
 
 mod abrir;
 mod alinhar;
+mod conversao;
 mod desenhar;
 mod janela;
 mod nomes;
@@ -26,9 +27,17 @@ impl eframe::App for Programa {
             self.titulo = novo;
         }
         if let Some(tipo) = self.janela.escolher.take() {
+            if tipo == Tipo::Gravar {
+                let dialogo = rfd::FileDialog::new().set_title("Gravar o mapa").set_file_name(self.janela.nome_a_gravar())
+                    .add_filter("OCAD 12 (.ocd)", &["ocd"]).add_filter("OpenOrienteering Mapper (.omap)", &["omap"]);
+                if let Some(caminho) = dialogo.set_parent(frame).save_file() {
+                    self.janela.gravar(&caminho);
+                }
+                return;
+            }
             let dialogo = match tipo {
                 Tipo::Imagem => rfd::FileDialog::new().set_title("Abrir imagem").add_filter("Imagens (PNG, JPEG)", &["png", "jpg", "jpeg"]),
-                Tipo::Mapa => rfd::FileDialog::new().set_title("Abrir mapa").add_filter("Mapas do Mapper (.omap)", &["omap", "xmap"]),
+                _ => rfd::FileDialog::new().set_title("Abrir mapa").add_filter("Mapas do Mapper (.omap)", &["omap", "xmap"]),
             };
             if let Some(caminho) = dialogo.set_parent(frame).pick_file() {
                 self.janela.abrir(ui.ctx(), caminho);
@@ -37,7 +46,18 @@ impl eframe::App for Programa {
     }
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
+    let mut argumentos = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
+    if argumentos.next().as_deref() == Some("--converter") {
+        return conversao::processo(argumentos.collect());
+    }
+    if janela_do_programa().is_err() {
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn janela_do_programa() -> eframe::Result {
     let (opcoes, ficheiros): (Vec<_>, Vec<_>) = std::env::args_os().skip(1).partition(|a| a.to_string_lossy().starts_with("--"));
     // Em Windows, o Direct3D funciona mesmo sem controlador da placa gráfica; --opengl serve de alternativa.
     let opengl = !cfg!(windows) || opcoes.iter().any(|o| o == "--opengl");

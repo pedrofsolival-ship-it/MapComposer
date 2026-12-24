@@ -178,7 +178,7 @@ mod testes {
             ampliacao: 1.0, largura: 700, altura: 600, papel: Caixa([0.0, 0.0, 700.0, 600.0]) };
         let rgb = desenhar(&pedido).mapa.unwrap().pixels().iter().map(|c| [c.r(), c.g(), c.b()]).collect();
         let grande = Imagem { largura: 700, altura: 600, rgb };
-        ImagemAberta { nome: String::new(), niveis: niveis(grande), ppp }
+        ImagemAberta { nome: String::new(), caminho: Default::default(), niveis: niveis(grande), ppp }
     }
 
     #[test]
@@ -213,6 +213,6 @@ mod testes {
     fn nao_inventa_um_encaixe() {
         let mapa = mapa_de_ensaio();
         let branca = Imagem { largura: 700, altura: 600, rgb: vec![[255; 3]; 700 * 600] };
-        assert_eq!(encaixar(&ImagemAberta { nome: String::new(), niveis: vec![branca], ppp: Some(300.0) }, &mapa), None);
+        assert_eq!(encaixar(&ImagemAberta { nome: String::new(), caminho: Default::default(), niveis: vec![branca], ppp: Some(300.0) }, &mapa), None);
     }
 }

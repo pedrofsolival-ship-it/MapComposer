@@ -1,16 +1,32 @@
-# Rafaires, versão 0.1 (fase 1: janela e vista)
+# Rafaires, versão 0.2 (fase 2: converter)
 
-Mostra a imagem de um mapa e o mapa convertido, lado a lado ou um sobre o outro, para os comparar.
+Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado.
 
-## Utilizar
+## Converter
 
 1. Guarde o `Rafaires.exe` numa pasta e abra-o. Não precisa de instalação nem de Internet.
 2. Se o Windows avisar que o programa é desconhecido, é porque ainda não tem assinatura digital: "Mais informações" e "Executar mesmo assim".
-3. Abra a imagem (PNG ou JPEG) e o mapa (`.omap`), pelos botões ou arrastando os dois ficheiros para a janela.
-4. O programa procura sozinho onde o mapa assenta na imagem. Se não acertar, indique a resolução e o desvio no painel Encaixe.
+3. Abra a imagem (PNG ou JPEG), pelo botão ou arrastando o ficheiro para a janela.
+4. Carregue em "Selecionar zona" e desenhe um retângulo sobre a imagem. Uma zona pequena dá um resultado depressa.
+5. Carregue em "Converter esta zona" e confirme o tipo de mapa (sprint ou floresta), a escala e a resolução.
+6. Compare o resultado. Se estiver bem, use "Alargar" para uma zona maior, ou "Converter imagem inteira".
+7. Carregue em "Gravar mapa" e escolha `.ocd` (OCAD 12) ou `.omap` (OpenOrienteering Mapper).
+
+Enquanto converte, a barra mostra a etapa, a percentagem, o tempo decorrido e uma estimativa do que falta. "Cancelar" para a conversão.
+
+**A resolução tem de estar certa.** Se a imagem não a indicar, o programa avisa. Com um valor errado, os símbolos são mal lidos.
+
+| Ensaio | Tipo e escala | Resolução |
+| --- | --- | --- |
+| `machico.png` | Sprint, 1:4000 | 495,3 ppp (píxeis por polegada) |
+| `mira-norte.png` | Floresta, 1:7500 | 300 ppp |
+
+## Comandos
 
 | Ação | Como |
 | --- | --- |
+| Selecionar zona, converter | Z, C |
+| Gravar | Ctrl+S |
 | Ampliar e reduzir | Roda do rato, ou + e - |
 | Deslocar | Arrastar com o botão esquerdo |
 | Ver o mapa inteiro | F |
@@ -20,10 +36,18 @@ Mostra a imagem de um mapa e o mapa convertido, lado a lado ou um sobre o outro,
 
 Se a janela não aparecer ou ficar em branco, experimente abrir com a opção `--opengl`.
 
+## A saber
+
+- Os textos e os logótipos fora do mapa também são lidos como símbolos. Escolher uma zona evita-o.
+- Numa zona de floresta, as riscas e os pontos das áreas podem ficar um pouco deslocados no `.ocd`. O programa avisa quando acontece.
+- As cores no ecrã são aproximadas às da impressão.
+
 ## Ainda não faz
 
-Converter, rever, corrigir e gravar (fases seguintes), abrir `.ocd` (use o `.omap` do mesmo mapa) e mostrar os textos do mapa. As cores no ecrã são aproximadas às da impressão.
+Rever e corrigir (fases seguintes), converter vários mapas seguidos, abrir `.ocd` (use o `.omap` do mesmo mapa) e mostrar os textos do mapa.
 
 ## Compilar
 
 `cargo build --release -p rafaires`. Para Windows a partir de Linux: `--target x86_64-pc-windows-gnu`, com o `mingw-w64` instalado.
+
+Os conjuntos de símbolos vêm do OpenOrienteering Mapper, com a licença GPL 3 ou posterior (pasta `simbolos`).

@@ -10,6 +10,7 @@ pub const RISCO: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 pub const BORDA: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
 pub const TEXTO: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
 pub const FRACO: Color32 = Color32::from_rgb(0xb8, 0xb8, 0xb8);
+pub const ATENCAO: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x5a);
 pub const DESTAQUE: Color32 = Color32::from_rgb(0x4e, 0xa1, 0xe8);
 pub const ATIVO: Color32 = Color32::from_rgb(0x24, 0x47, 0x6a);
 pub const MESA: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
@@ -78,6 +79,9 @@ pub enum Icone {
     Aumentar,
     Diminuir,
     Inteiro,
+    Zona,
+    Converter,
+    Gravar,
 }
 
 impl Icone {
@@ -89,6 +93,9 @@ impl Icone {
             Icone::Sobrepor => ("sobrepor", "M2 2h10v10H2zM6 6h10v10H6z"),
             Icone::Aumentar => ("aumentar", "M7.500 3a4.500 4.500 0 1 0 0 9a4.500 4.500 0 1 0 0-9M11 11l4 4M5.500 7.500h4M7.500 5.500v4"),
             Icone::Diminuir => ("diminuir", "M7.500 3a4.500 4.500 0 1 0 0 9a4.500 4.500 0 1 0 0-9M11 11l4 4M5.500 7.500h4"),
+            Icone::Zona => ("zona", "M3 5V3h2M8 3h2M13 3h2v2M15 8v2M15 13v2h-2M10 15H8M5 15H3v-2M3 10V8"),
+            Icone::Converter => ("converter", "M3 6h10l-3-3M15 12H5l3 3"),
+            Icone::Gravar => ("gravar", "M3 3h9l3 3v9H3zM6 3v4h5V3M6 15v-5h6v5"),
             Icone::Inteiro => ("inteiro", "M3 7V3h4M11 3h4v4M15 11v4h-4M7 15H3v-4"),
         };
         let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18' fill='none' stroke='#dcdcdc' \
