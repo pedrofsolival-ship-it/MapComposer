@@ -98,6 +98,11 @@ impl Simbolo {
         matches!(self, Simbolo::Linha(l) if l.meio.is_some())
     }
 
+    /// Linha contínua, sem nada que dependa do comprimento dela.
+    pub fn linha_simples(&self) -> bool {
+        matches!(self, Simbolo::Linha(l) if l.meio.is_none() && l.tracejado.is_none())
+    }
+
     /// Cor que ocupa mais o símbolo, para o associar a uma cor da imagem.
     pub fn cor_principal(&self) -> Cor {
         match self {

@@ -6,6 +6,7 @@
 
 use rayon::prelude::*;
 
+use crate::desenho::FINO;
 use crate::mapa::{Imagem, Mapa, Rgb};
 
 /// Quanto cada píxel se afasta dos vizinhos: dos quatro dos lados e dos quatro dos cantos.
@@ -169,9 +170,10 @@ impl Mapa {
             provas.push((fino, inteiros, nitidez, 100.0 * exatos));
         }
         provas.sort_by(|a, b| b.3.total_cmp(&a.3));
-        // Entre maneiras quase iguais, a que dá menos trabalho a desenhar.
+        // Sem uma vantagem clara, fica a maneira habitual.
         let menor = provas[0].3 - 3.0;
-        let (fino, inteiros, nitidez, _) = *provas.iter().filter(|p| p.3 >= menor).min_by_key(|p| p.0).unwrap();
+        let habitual = provas.iter().find(|p| (p.0, p.1) == (FINO, false) && p.3 >= menor);
+        let (fino, inteiros, nitidez, _) = *habitual.unwrap_or(&provas[0]);
         self.amostrar(fino, inteiros);
         self.definir_nitidez(nitidez);
         provas
