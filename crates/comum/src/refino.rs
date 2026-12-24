@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Janela, Tela};
+use crate::desenho::{sobrepor, Janela, Tela};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
@@ -137,7 +137,7 @@ impl<'a> Zona<'a> {
         for (y, linha) in tela.v.chunks_exact_mut(l).enumerate() {
             let inicio = (y + dy) * lt + dx;
             for (a, b) in linha.iter_mut().zip(&self.em_volta.v[inicio..inicio + l]) {
-                *a = (*a).min(*b);
+                *a = sobrepor(*a, *b);
             }
         }
         tela
@@ -160,7 +160,7 @@ impl<'a> Zona<'a> {
             for (i, (p, q)) in a.iter().zip(b).enumerate() {
                 if p != q {
                     let x = i % (l * fino) / fino;
-                    let (c, d) = (&self.mapa.cores[*p as usize], &self.mapa.cores[*q as usize]);
+                    let (c, d) = (self.mapa.cores.de(*p), self.mapa.cores.de(*q));
                     for e in 0..3 {
                         linha[x][e] += (d[e] - c[e]) * peso;
                     }

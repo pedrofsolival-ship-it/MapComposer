@@ -1,6 +1,6 @@
 //! Desenha os objetos com cada píxel dividido em partes iguais.
 //!
-//! Cada parte fica com a prioridade da cor que está por cima; as cores só entram no fim.
+//! Cada parte fica com a tinta que está por cima; as cores só entram no fim.
 
 use crate::geometria::*;
 use crate::omap::Tipo;
@@ -8,8 +8,17 @@ use crate::simbolos::{Cor, Meio, Ponta, Simbolo, SimboloLinha, SimboloPonto};
 
 /// Subdivisões de cada lado do píxel, por omissão.
 pub const FINO: usize = 4;
-/// Prioridade onde não há nada desenhado.
-pub const VAZIO: u8 = 255;
+/// O que se vê num sítio: em baixo, a prioridade da cor opaca de cima; em cima, um bit por cada
+/// tinta transparente que lá passa, porque algumas imagens somam as tintas em vez de as taparem.
+pub type Tinta = u16;
+/// Onde não há nada desenhado.
+pub const VAZIO: Tinta = 255;
+
+/// O que fica com as duas tintas no mesmo sítio, seja qual for a ordem.
+#[inline]
+pub fn sobrepor(a: Tinta, b: Tinta) -> Tinta {
+    (a & 255).min(b & 255) | ((a | b) & !255)
+}
 
 #[derive(Clone, Debug)]
 pub enum Figura {
@@ -22,13 +31,13 @@ pub enum Figura {
 
 #[derive(Clone, Debug)]
 pub struct Forma {
-    pub cor: u8,
+    pub cor: Tinta,
     pub figura: Figura,
     pub caixa: Caixa,
 }
 
 impl Forma {
-    fn nova(cor: u8, figura: Figura) -> Self {
+    fn nova(cor: Tinta, figura: Figura) -> Self {
         let caixa = match &figura {
             Figura::Quadrilatero(p) => Caixa::de(*p),
             Figura::Disco(c, r) | Figura::Coroa(c, r, _) => Caixa::de([*c]).alargar(*r),
@@ -80,13 +89,13 @@ impl Janela {
     }
 }
 
-/// Prioridades das cores numa janela, por subdivisões de píxel.
+/// Tintas numa janela, por subdivisões de píxel.
 #[derive(Clone)]
 pub struct Tela {
     pub janela: Janela,
     /// Subdivisões de cada lado do píxel.
     pub fino: usize,
-    pub v: Vec<u8>,
+    pub v: Vec<Tinta>,
 }
 
 impl Tela {
@@ -112,7 +121,7 @@ impl Tela {
         [(p[0] - self.janela.x0 as f64 + 0.5) * f - 0.5, (p[1] - self.janela.y0 as f64 + 0.5) * f - 0.5]
     }
 
-    fn risca(&mut self, linha: usize, de: f64, ate: f64, cor: u8) {
+    fn risca(&mut self, linha: usize, de: f64, ate: f64, cor: Tinta) {
         let largura = self.largura();
         let a = de.ceil().max(0.0) as usize;
         let b = ate.floor();
@@ -122,7 +131,7 @@ impl Tela {
         let b = (b as usize + 1).min(largura);
         if a < b {
             for v in &mut self.v[linha * largura + a..linha * largura + b] {
-                *v = (*v).min(cor);
+                *v = sobrepor(*v, cor);
             }
         }
     }
@@ -177,7 +186,7 @@ impl Tela {
         }
     }
 
-    fn poligono(&mut self, aneis: &[Vec<Ponto>], cor: u8, caixa: Caixa) {
+    fn poligono(&mut self, aneis: &[Vec<Ponto>], cor: Tinta, caixa: Caixa) {
         let (largura, altura) = (self.largura(), self.altura());
         let (a, b) = (self.fina([caixa.0[0], caixa.0[1]]), self.fina([caixa.0[2], caixa.0[3]]));
         let limite = |v: f64, maximo: usize| v.clamp(0.0, maximo as f64) as usize;
@@ -214,17 +223,17 @@ impl Tela {
             for (v, c) in linha.iter_mut().zip(&cruza[(y - y0) * passo..]) {
                 dentro ^= c;
                 if dentro != 0 {
-                    *v = (*v).min(cor);
+                    *v = sobrepor(*v, cor);
                 }
             }
         }
     }
 
-    /// Junta outra tela com a mesma janela: fica a cor de cima.
+    /// Junta outra tela com a mesma janela.
     pub fn juntar(&mut self, outra: &Tela) {
         debug_assert_eq!(self.janela, outra.janela);
         for (a, b) in self.v.iter_mut().zip(&outra.v) {
-            *a = (*a).min(*b);
+            *a = sobrepor(*a, *b);
         }
     }
 }
@@ -239,11 +248,25 @@ pub struct Desenhador {
     /// Alguns programas desenham com o dobro da resolução, com penas de largura inteira, e reduzem
     /// depois a imagem a metade.
     pub grao: f64,
+    /// Prioridades das tintas transparentes, a partir do primeiro bit; VAZIO nas que não se usam.
+    pub transparentes: [u8; 8],
 }
 
 impl Desenhador {
     pub fn novo(ppp: f64) -> Self {
-        Desenhador { k: ppp / 25400.0, grao: 0.0 }
+        Desenhador { k: ppp / 25400.0, grao: 0.0, transparentes: [VAZIO as u8; 8] }
+    }
+
+    pub fn tinta(&self, prioridade: u8) -> Tinta {
+        match self.transparentes.iter().position(|&t| t == prioridade) {
+            Some(i) if prioridade as Tinta != VAZIO => VAZIO | 256 << i,
+            _ => prioridade as Tinta,
+        }
+    }
+
+    /// A tinta sem as transparentes que a cor opaca tapa.
+    pub fn visivel(&self, t: Tinta) -> Tinta {
+        (0..8).filter(|&i| t & 256 << i != 0 && (self.transparentes[i] as Tinta) < t & 255).fold(t & 255, |v, i| v | 256 << i)
     }
 
     pub fn objeto(&self, s: &Simbolo, tipo: Tipo, aneis: &[Anel], angulo: f64) -> Vec<Forma> {
@@ -278,7 +301,7 @@ impl Desenhador {
                 if let Some(cor) = a.cor {
                     let aneis: Vec<_> = partes.iter().map(|p| p.pontos.clone()).collect();
                     if !aneis.is_empty() {
-                        saida.push(Forma::nova(cor, Figura::Poligono(aneis)));
+                        saida.push(Forma::nova(self.tinta(cor), Figura::Poligono(aneis)));
                     }
                 }
             }
@@ -289,10 +312,10 @@ impl Desenhador {
 
     fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
         if let Some(cor) = s.cor.filter(|_| s.raio > 0.0) {
-            saida.push(Forma::nova(cor, Figura::Disco(centro, s.raio * self.k)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Disco(centro, s.raio * self.k)));
         }
         if let Some(cor) = s.cor_da_borda.filter(|_| s.borda > 0.0) {
-            saida.push(Forma::nova(cor, Figura::Coroa(centro, (s.raio + s.borda) * self.k, s.raio * self.k)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Coroa(centro, (s.raio + s.borda) * self.k, s.raio * self.k)));
         }
         let (seno, cosseno) = angulo.sin_cos();
         for (simbolo, tracos) in &s.elementos {
@@ -382,7 +405,7 @@ impl Desenhador {
                 }
             }
             let l = [-u[i][1] * meia, u[i][0] * meia];
-            saida.push(Forma::nova(cor, Figura::Quadrilatero([soma(a, l), soma(b, l), menos(b, l), menos(a, l)])));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Quadrilatero([soma(a, l), soma(b, l), menos(b, l), menos(a, l)])));
         }
         for i in 0..segmentos {
             let j = if i + 1 < segmentos { i + 1 } else if fechado { 0 } else { break };
@@ -392,7 +415,7 @@ impl Desenhador {
                 continue;
             }
             if redonda {
-                saida.push(Forma::nova(cor, Figura::Disco(q, meia)));
+                saida.push(Forma::nova(self.tinta(cor), Figura::Disco(q, meia)));
                 continue;
             }
             if escalar(a, b) < -0.7 {
@@ -402,11 +425,11 @@ impl Desenhador {
             let (l1, l2) = ([-a[1] * lado, a[0] * lado], [-b[1] * lado, b[0] * lado]);
             let s = soma(l1, l2);
             let bico = vezes(s, 2.0 * meia * meia / escalar(s, s).max(1e-9));
-            saida.push(Forma::nova(cor, Figura::Quadrilatero([q, soma(q, l1), soma(q, bico), soma(q, l2)])));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Quadrilatero([q, soma(q, l1), soma(q, bico), soma(q, l2)])));
         }
         if ponta == Ponta::Redonda && !fechado {
-            saida.push(Forma::nova(cor, Figura::Disco(p[0], meia)));
-            saida.push(Forma::nova(cor, Figura::Disco(p[n - 1], meia)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Disco(p[0], meia)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Disco(p[n - 1], meia)));
         }
     }
 }
@@ -550,7 +573,7 @@ mod testes {
 
     #[test]
     fn um_traco_tem_a_largura_e_a_quina_certas() {
-        let d = Desenhador { k: 1.0, grao: 0.0 };
+        let d = Desenhador { k: 1.0, ..Desenhador::novo(300.0) };
         let mut f = Vec::new();
         d.traco(Some(2), &[[9.5, 9.5], [39.5, 9.5], [39.5, 39.5]], 4.0, false, Ponta::Reta, false, &mut f);
         assert!((partes(&f) - (32.0 * 4.0 + 28.0 * 4.0)).abs() < 1.0, "{}", partes(&f));

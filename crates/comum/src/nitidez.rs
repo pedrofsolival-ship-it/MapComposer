@@ -169,7 +169,9 @@ impl Mapa {
             provas.push((fino, inteiros, nitidez, 100.0 * exatos));
         }
         provas.sort_by(|a, b| b.3.total_cmp(&a.3));
-        let (fino, inteiros, nitidez, _) = provas[0];
+        // Entre maneiras quase iguais, a que dá menos trabalho a desenhar.
+        let menor = provas[0].3 - 3.0;
+        let (fino, inteiros, nitidez, _) = *provas.iter().filter(|p| p.3 >= menor).min_by_key(|p| p.0).unwrap();
         self.amostrar(fino, inteiros);
         self.definir_nitidez(nitidez);
         provas

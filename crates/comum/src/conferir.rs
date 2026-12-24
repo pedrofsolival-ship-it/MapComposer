@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Forma, Janela, Tela};
+use crate::desenho::{Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::erro_do_pixel;
@@ -274,7 +274,7 @@ impl<'a> Comparador<'a> {
                     let mut cor = [0.0f32; 3];
                     for s in 0..fino {
                         for &p in &b[parte(s)] {
-                            let c = &mapa.cores[p as usize];
+                            let c = mapa.cores.de(p);
                             (0..3).for_each(|e| cor[e] += c[e]);
                         }
                     }
@@ -410,7 +410,7 @@ impl Conferente<'_> {
 
     /// Símbolo da área com a cor que a imagem mostra onde esta está à vista, se for outra.
     fn cor_que_se_ve(&self, peca: &Peca) -> Option<&'static str> {
-        let cor = peca.simbolo.so_cor()?;
+        let cor = peca.simbolo.so_cor()? as Tinta;
         if !self.norma.areas.contains(&&*peca.codigo) || peca.caixa.tamanho() > 1e6 {
             return None;
         }
@@ -446,7 +446,7 @@ impl Conferente<'_> {
 
     fn cor_do_codigo(&self, codigo: &str) -> Option<Rgb> {
         let s = self.vista.mapa.conjunto.por_codigo.get(codigo)?;
-        Some(self.vista.mapa.cores[s.cor_principal()? as usize])
+        Some(*self.vista.mapa.cores.de(s.cor_principal()? as Tinta))
     }
 
     // Linhas

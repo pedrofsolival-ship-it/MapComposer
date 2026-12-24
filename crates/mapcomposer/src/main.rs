@@ -7,7 +7,7 @@ use std::time::Instant;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
-use mapcomposer_issprom::{fixo, norma};
+use mapcomposer_issprom::{escolher_brancos, fixo, norma};
 
 const AJUDA: &str = "Uso: mapcomposer acertar --mapa ENTRADA.omap --imagem IMAGEM.png --ppp N [opções]
 
@@ -17,8 +17,9 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrdrrccr);
-                         d: descobrir como a imagem foi feita; 1 a 8: subdivisões do píxel
+  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrdtrrccr);
+                         d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
+                         1 a 8: subdivisões do píxel
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -49,7 +50,7 @@ impl Opcoes {
 fn acertar(o: &Opcoes) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp: f64 = o.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?;
-    let ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
+    let mut ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
     let conta = o.opcional("ignorar").map(Imagem::abrir).transpose()?
         .map(|m| m.rgb.iter().map(|c| c[0] < 128).collect());
@@ -63,7 +64,7 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or("rrdrrccr").chars() {
+    for passo in o.opcional("passos").unwrap_or("rrdtrrccr").chars() {
         match passo {
             'r' => {
                 mapa.refinar(1, None, &fixo);
@@ -72,6 +73,13 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
                 mapa.refinar(1, Some(mexidos), &fixo);
+            }
+            't' => {
+                let branco = escolher_brancos(&mut mapa, &mut ficheiro);
+                let tintas = mapa.descobrir_transparentes();
+                let nome = |p: &u8| mapa.conjunto.nomes_das_cores.get(p).cloned().unwrap_or_default();
+                println!("         branco das árvores: {}; tintas transparentes: {}", branco.unwrap_or("nenhum"),
+                    tintas.iter().map(nome).collect::<Vec<_>>().join(", "));
             }
             '1'..='8' => mapa.amostrar(passo as usize - '0' as usize, passo < '4'),
             'd' => {

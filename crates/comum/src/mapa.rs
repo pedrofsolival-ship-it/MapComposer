@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::desenho::{Desenhador, Forma, Janela, Tela, FINO, VAZIO};
+use crate::cores::Cores;
+use crate::desenho::{Desenhador, Forma, Janela, Tela, FINO};
 use crate::geometria::{Anel, Caixa};
 use crate::nitidez::Nitidez;
 use crate::omap::{Objeto, Resultado, Tipo};
@@ -95,8 +96,8 @@ pub struct Mapa {
     pub mm: f64,
     /// Subdivisões de cada lado do píxel: as mesmas com que a imagem foi feita, se se souberem.
     pub fino: usize,
-    /// Cor de cada prioridade, na imagem.
-    pub cores: Box<[Rgb; 256]>,
+    /// Cor de cada tinta, na imagem.
+    pub cores: Cores,
     /// None: o objeto foi retirado.
     pub pecas: Vec<Option<Arc<Peca>>>,
     grelha: HashMap<(i32, i32), Vec<u32>>,
@@ -105,10 +106,7 @@ pub struct Mapa {
 impl Mapa {
     pub fn novo(imagem: Imagem, conta: Option<Vec<bool>>, conjunto: Arc<Conjunto>, objetos: &[Objeto], ppp: f64) -> Resultado<Self> {
         let desenhador = Desenhador::novo(ppp);
-        let mut cores = Box::new([[255.0; 3]; 256]);
-        for (&p, c) in &conjunto.cores {
-            cores[p as usize] = c.map(f32::from);
-        }
+        let cores = Cores::novas(&conjunto, &desenhador);
         let conta = conta.unwrap_or_else(|| vec![true; imagem.rgb.len()]);
         if conta.len() != imagem.rgb.len() {
             return Err("A máscara não tem o tamanho da imagem.".into());
@@ -127,9 +125,25 @@ impl Mapa {
     pub fn amostrar(&mut self, fino: usize, inteiros: bool) {
         self.fino = fino;
         self.desenhador.grao = if inteiros { 1.0 / fino as f64 } else { 0.0 };
+        self.preparar();
+    }
+
+    /// Refaz as formas de todos os objetos, depois de mudar o modo de desenhar ou os símbolos.
+    pub(crate) fn preparar(&mut self) {
         let d = self.desenhador;
         self.pecas.par_iter_mut().flatten().for_each(|p| Arc::make_mut(p).preparar(&d));
         self.arrumar();
+    }
+
+    /// Passa a usar outra versão dos símbolos, com os mesmos códigos.
+    pub fn trocar_conjunto(&mut self, conjunto: Arc<Conjunto>) {
+        self.pecas.par_iter_mut().flatten().for_each(|p| {
+            if let Some(s) = conjunto.por_codigo.get(&*p.codigo) {
+                Arc::make_mut(p).simbolo = s.clone();
+            }
+        });
+        self.conjunto = conjunto;
+        self.preparar();
     }
 
     pub fn definir_nitidez(&mut self, nitidez: Nitidez) {
@@ -205,7 +219,7 @@ impl Mapa {
             let destino = &mut saida[(y / fino) * l..(y / fino + 1) * l];
             for (pixel, partes) in destino.iter_mut().zip(linha.chunks_exact(fino)) {
                 for &p in partes {
-                    let c = &self.cores[p as usize];
+                    let c = self.cores.de(p);
                     for e in 0..3 {
                         pixel[e] += c[e];
                     }
@@ -223,64 +237,6 @@ impl Mapa {
 
     pub fn conta(&self, x: i32, y: i32) -> bool {
         self.conta[y as usize * self.imagem.largura + x as usize]
-    }
-
-    /// Dá a cada cor do mapa a cor que ela tem na imagem, medida onde o desenho a põe lisa.
-    pub fn aprender_cores(&mut self) {
-        type Amostras = HashMap<u8, [Vec<[u8; 3]>; 2]>;
-        let vista = self.vista();
-        let amostras: Amostras = self.janelas(500).par_iter().map(|&j| {
-            let tela = vista.desenhar(j, None);
-            let (l, a, fino) = (j.largura(), j.altura(), tela.fino);
-            // Prioridade de cada píxel, se tiver uma só cor.
-            let pura = |x: usize, y: usize| {
-                let p = tela.v[y * fino * l * fino + x * fino];
-                (0..fino * fino).all(|i| tela.v[(y * fino + i / fino) * l * fino + x * fino + i % fino] == p).then_some(p)
-            };
-            let puras: Vec<Option<u8>> = (0..l * a).map(|i| pura(i % l, i / l)).collect();
-            let mut saida: Amostras = HashMap::new();
-            for y in 1..a - 1 {
-                for x in 1..l - 1 {
-                    let Some(p) = puras[y * l + x] else { continue };
-                    let (gx, gy) = (j.x0 + x as i32, j.y0 + y as i32);
-                    if !vista.mapa.conta(gx, gy) {
-                        continue;
-                    }
-                    let lisa = (0..9).all(|i| puras[(y + i / 3 - 1) * l + x + i % 3 - 1] == Some(p));
-                    let lista = &mut saida.entry(p).or_default()[usize::from(!lisa)];
-                    if lista.len() < 2000 || (x * 7 + y * 13) % 41 == 0 {
-                        lista.push(vista.mapa.alvo(gx, gy).map(|v| v.round() as u8));
-                    }
-                }
-            }
-            saida
-        }).reduce(HashMap::new, |mut a, b| {
-            for (p, [lisas, quase]) in b {
-                let e = a.entry(p).or_default();
-                e[0].extend(lisas);
-                e[1].extend(quase);
-            }
-            a
-        });
-        // As cores que o mapa imprime de forma igual partilham a medida, se lhes faltarem amostras.
-        let mut grupos: HashMap<[u8; 3], Vec<[u8; 3]>> = HashMap::new();
-        let mut medidas: HashMap<u8, Rgb> = HashMap::new();
-        let impressa = |p: u8| self.conjunto.cores.get(&p).copied().unwrap_or([255; 3]);
-        for (&p, [lisas, quase]) in &amostras {
-            let grupo = grupos.entry(impressa(p)).or_default();
-            grupo.extend(if lisas.len() >= 30 { lisas } else { quase });
-            if lisas.len() >= 200 {
-                medidas.insert(p, mediana(lisas));
-            }
-        }
-        for &p in self.conjunto.cores.keys().chain([&VAZIO]) {
-            if let Some(g) = grupos.get(&impressa(p)).filter(|g| g.len() >= 12) {
-                medidas.entry(p).or_insert_with(|| mediana(g));
-            }
-        }
-        for (p, c) in medidas {
-            self.cores[p as usize] = c;
-        }
     }
 
     /// O mapa desenhado como o programa de origem fez a imagem.
@@ -304,18 +260,6 @@ impl Mapa {
         }
         Imagem { largura: self.imagem.largura, altura: self.imagem.altura, rgb }
     }
-}
-
-fn mediana(amostra: &[[u8; 3]]) -> Rgb {
-    [0, 1, 2].map(|e| {
-        let mut contagem = [0usize; 256];
-        amostra.iter().for_each(|c| contagem[c[e] as usize] += 1);
-        let mut soma = 0;
-        contagem.iter().position(|n| {
-            soma += n;
-            2 * soma >= amostra.len()
-        }).unwrap_or(255) as f32
-    })
 }
 
 /// O mapa com as alterações feitas por um grupo de trabalho, que os outros ainda não veem.

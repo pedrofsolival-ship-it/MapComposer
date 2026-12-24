@@ -57,7 +57,8 @@ pub fn ler_coordenadas(texto: &str) -> Vec<Anel> {
     aneis
 }
 
-fn com_filhos_mut<'a>(e: &'a mut Element, nome: &str, fazer: &mut dyn FnMut(&mut Element)) {
+/// Aplica uma alteração a todos os elementos com este nome, estejam onde estiverem.
+pub fn com_filhos_mut<'a>(e: &'a mut Element, nome: &str, fazer: &mut dyn FnMut(&mut Element)) {
     for filho in e.children.iter_mut().filter_map(XMLNode::as_mut_element) {
         if filho.name == nome {
             fazer(filho);
@@ -85,6 +86,12 @@ impl Ficheiro {
         let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok())
             .ok_or_else(|| erro(&"falta a escala"))?;
         Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala })
+    }
+
+    /// Altera cores ou símbolos do ficheiro.
+    pub fn alterar(&mut self, alteracao: impl FnOnce(&mut Element)) {
+        alteracao(&mut self.raiz);
+        self.conjunto = Arc::new(Conjunto::ler(&self.raiz));
     }
 
     /// Objetos do mapa, exceto os textos. ppp: resolução da imagem a que passam as coordenadas.
