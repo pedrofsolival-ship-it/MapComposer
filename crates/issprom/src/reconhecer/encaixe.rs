@@ -161,8 +161,10 @@ impl Observada {
     /// 1 nos píxeis sem outra tinta por cima.
     fn livre(&self, tintas: &[Cor], propria: &Grelha<f32>) -> Grelha<f32> {
         let mut tapado = Grelha::nova(self.largura(), self.altura(), false);
+        // O verde-azeitona das áreas privadas é próximo do castanho.
+        let azeitona = self.tinta(Cor::Interdita, 25.0, 75.0);
         for &t in tintas {
-            let desta = if t == Cor::Preto { self.claridade.de(|c| c < 120.0) } else { self.tinta(t, 25.0, 75.0).de(|v| v > 0.3) };
+            let desta = if t == Cor::Preto { self.claridade.de(|c| c < 120.0) } else { self.tinta(t, 25.0, 75.0).com(&azeitona, |v, a| v > 0.3 && a < 0.9) };
             tapado = tapado.ou(&desta);
         }
         tapado.dilatar(1.5).com(propria, |t, p| if t && p <= 0.9 { 0.0 } else { 1.0 })

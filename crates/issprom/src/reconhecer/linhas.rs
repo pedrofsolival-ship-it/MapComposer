@@ -13,7 +13,7 @@ use super::blocos::{self, Bloco, Pontilhado};
 use super::cores::Cor;
 use super::escadas;
 use super::taludes;
-use super::tracos::{continuar, mediana, tracar, Traco};
+use super::tracos::{caminho_liso, continuar, continuar_aos_bocados, mediana, tracar, Traco};
 use super::vedacoes::{cortes, Linha};
 use super::Observada;
 use crate::simbolos::{espacar, BORDO_DE_CAMINHO, MURALHA, MURO_LISO, TALUDE_SEM_RISCOS, TRIANGULO};
@@ -85,8 +85,9 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, fi
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
+    let escadas = p.explicado(mapa);
     p.campos_de_blocos(&preto, mapa);
-    p.grossos(&preto, mapa);
+    p.grossos(&preto, &escadas, mapa);
     p.finos(&preto, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
@@ -225,9 +226,7 @@ impl Procura<'_> {
         if t.fechado || t.comprimento() < 1.3 * self.mm {
             return None;
         }
-        let mut caminho = vec![0.0];
-        t.pontos.windows(2).for_each(|w| caminho.push(caminho[caminho.len() - 1] + norma(menos(w[1], w[0]))));
-        let n = t.pontos.len();
+        let (caminho, n) = (caminho_liso(&t.pontos), t.pontos.len());
         // De que lados há tinta, ao longo do traço.
         let braco = (0.5 * self.mm) as usize + 1;
         let corda = |i: usize, j: usize| {
@@ -528,10 +527,11 @@ impl Procura<'_> {
     }
 
     /// Muros e muralhas: o preto em que cabe um disco com 0,28 mm.
-    fn grossos(&self, preto: &Pintura, mapa: &mut Mapa) {
+    fn grossos(&self, preto: &Pintura, escadas: &Mascara, mapa: &mut Mapa) {
         let mm = self.mm;
         // Uma mancha pouco comprida é um símbolo cheio, que se procura depois.
-        let nucleo = preto.mascara.menos(&self.explicado(mapa)).abrir(0.14 * mm).so_manchas(true, |m| {
+        // As escadas são só de traços finos: o que houver de grosso junto delas é um muro encostado.
+        let nucleo = preto.mascara.menos(&self.explicado(mapa).menos(escadas)).abrir(0.14 * mm).so_manchas(true, |m| {
             let j = m.janela;
             f64::from(j.x1 - j.x0).hypot((j.y1 - j.y0).into()) > 1.25 * mm
         });
@@ -802,7 +802,14 @@ impl Procura<'_> {
         let tracos = continuar(tracar(&mascara, &castanho.cobertura, mm), &tapado, mm, 0.3, 1.1);
         let mut tracos = self.taludes(tracos, mapa);
         tracos.retain(|t| t.comprimento() > 0.2 * mm);
-        let (mut compridos, curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
+        let (compridos, mut curtos): (Vec<_>, Vec<_>) = tracos.into_iter().partition(|t| t.comprimento() > 1.2 * mm);
+        // Entre os triângulos de um campo de blocos só se veem bocados da curva que lá passa.
+        let antes = compridos.len();
+        let mut compridos = continuar_aos_bocados(compridos, &tapado.ou(&castanho.mascara), &castanho.mascara, mm);
+        if compridos.len() < antes {
+            let perto = |t: &Traco| { let p = t.pontos[t.pontos.len() / 2]; compridos.iter().any(|c| c.pontos.iter().any(|&q| norma(menos(p, q)) < 0.22 * mm)) };
+            curtos.retain(|t| !perto(t) || !tapado.dilatar(1.5).perto(t.pontos[0]) || !tapado.dilatar(1.5).perto(t.pontos[t.pontos.len() - 1]));
+        }
         // Um traço curto encostado a uma curva mostra o lado que desce. No encontro dos dois, o meio do traço da
         // curva foge para o lado dele: passa-se a direito.
         let declives: Vec<Option<Declive>> = curtos.iter().map(|t| declive(t, &compridos, mm)).collect();
@@ -825,7 +832,10 @@ impl Procura<'_> {
         liso.escolher(mapa, compridos.iter().map(|t| (codigos(t), t.clone())).collect());
         // Os montes procuram-se no que as linhas não explicam, para não ficarem com bocados delas.
         let castanhos = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.12 * mm);
-        blocos::acrescentar_castanhos(&blocos::blocos(&castanho.mascara.menos(&castanhos), &castanho.cobertura, mm, 1.4), mapa, mm);
+        let mut montes = blocos::blocos(&castanho.mascara.menos(&castanhos), &castanho.cobertura, mm, 1.4);
+        // O que está encostado a outros símbolos é o que se vê de uma curva por entre eles.
+        montes.retain(|b| (0..24).filter(|&k| tapado.perto(b.na_beira(f64::from(k) * std::f64::consts::TAU / 24.0, 0.08, mm))).count() < 8);
+        blocos::acrescentar_castanhos(&montes, mapa, mm);
         let feito = mapa.onde(|c| c[0] - c[2] > 120.0 && c[1] < 0.72 * c[0]).dilatar(0.05 * mm);
         let mut lista = Vec::new();
         let mut moldes = Vec::new();

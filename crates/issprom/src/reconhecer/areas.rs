@@ -76,6 +76,7 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
     let mut mapa = Grelha::nova(cores.largura, cores.altura, Preto);
     // Do que fica quase todo debaixo de um símbolo só se veem bocadinhos.
     let junto = escondido.dilatar(2.0);
+    let preto = cores.de(|c| c == Preto);
     let partes: Vec<Mascara> = ORDEM.par_iter().map(|&(cor, _)| {
         let mut m = cores.com(escondido, |c, e| c == cor && !e);
         if cor.de_traco() {
@@ -90,11 +91,21 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
             _ => 0.12,
         };
         let (etiquetas, manchas) = m.manchas(false);
+        // Um passeio com um caminho tracejado ao meio fica em bocados: contam juntos. Os cinzentos dos
+        // edifícios e o branco também aparecem nas beiras dos traços pretos.
+        let aos_bocados = !matches!(cor, Edificio | Cobertura | Branco);
+        let (grupos, _) = m.dilatar(0.14 * mm).e(&preto).ou(&m).manchas(false);
+        let mut do_grupo = vec![0usize; grupos.v.iter().max().map_or(0, |&g| g as usize) + 1];
+        let mut grupo_de = vec![0usize; manchas.len() + 1];
+        for ((&e, &g), _) in etiquetas.v.iter().zip(&grupos.v).zip(&m.v).filter(|(_, m)| **m) {
+            grupo_de[e as usize] = g as usize;
+            do_grupo[g as usize] += 1;
+        }
         let mut a_vista = vec![0usize; manchas.len() + 1];
         etiquetas.v.iter().zip(&junto.v).filter(|(_, j)| **j).for_each(|(e, _)| a_vista[*e as usize] += 1);
         let fica: Vec<bool> = std::iter::once(false).chain(manchas.iter().map(|m| {
             let minimo = if a_vista[m.etiqueta as usize] > 2 { 0.012 * mm * mm } else { minimo };
-            m.area as f64 >= minimo
+            m.area as f64 >= minimo || aos_bocados && m.area as f64 >= 0.02 * mm * mm && do_grupo[grupo_de[m.etiqueta as usize]] as f64 >= minimo
         })).collect();
         etiquetas.de(|e| fica[e as usize])
     }).collect();
