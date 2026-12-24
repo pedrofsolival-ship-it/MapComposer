@@ -92,6 +92,11 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     ajustar(o, ficheiro, imagem, conta, &objetos, "rrdtrrccr")
 }
 
+/// Curvas de nível, água e vegetação: o que na natureza não faz bicos. Os números são os mesmos nas duas normas.
+fn natural(codigo: &str) -> bool {
+    ["101", "102", "103", "30", "40", "41"].iter().any(|c| codigo.starts_with(c))
+}
+
 /// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
 fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
     let inicio = Instant::now();
@@ -124,8 +129,11 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
             'e' => {
-                let (tirados, mexidos) = mapa.endireitar(&fixo);
+                let (tirados, mut mexidos) = mapa.endireitar(&fixo);
                 println!("         {tirados} vértices retirados em {} objetos", mexidos.len());
+                let (bicos, alisados) = mapa.alisar(&fixo, &natural);
+                println!("         {bicos} bicos alisados em {} objetos", alisados.len());
+                mexidos.extend(alisados);
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
             't' => {

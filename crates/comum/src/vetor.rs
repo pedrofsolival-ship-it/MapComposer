@@ -14,6 +14,9 @@ pub struct Ajuste {
     pub tolerancia: f64,
     /// Ângulo a partir do qual há quina, em graus.
     pub angulo: f64,
+    /// Se as quinas abertas que uma curva apertada também explica são curvas, como na vegetação e nas curvas de
+    /// nível. Os edifícios e os muros têm quinas dessas.
+    pub natural: bool,
 }
 
 /// Reta ajustada: um ponto, a direção e o maior afastamento.
@@ -69,7 +72,7 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
     }
     achadas.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut saida: Vec<(usize, Ponto)> = Vec::new();
-    for (_, i, x) in achadas {
+    for &(_, i, x) in &achadas {
         let longe = |j: usize| {
             let d = i.abs_diff(j);
             let d = if fechado { d.min(n - d) } else { d };
@@ -80,7 +83,54 @@ fn quinas(p: &[Ponto], fechado: bool, a: &Ajuste) -> Vec<(usize, Ponto)> {
         }
     }
     saida.sort_by_key(|q| q.0);
+    if !a.natural {
+        return saida;
+    }
+    // Da menos certa para a mais certa, tiram-se as que são só uma curva apertada.
+    for &(_, i, _) in achadas.iter().rev() {
+        let Some(k) = saida.iter().position(|q| q.0 == i) else { continue };
+        let outras: Vec<i64> = saida.iter().enumerate().filter(|&(j, _)| j != k).map(|(_, q)| {
+            let d = q.0 as i64 - i as i64;
+            if fechado { (d + n as i64 / 2).rem_euclid(n as i64) - n as i64 / 2 } else { d }
+        }).collect();
+        let (antes, depois) = if fechado { (n / 2, n / 2) } else { (i, n - 1 - i) };
+        if curva_apertada(|d| em(i as i64 + d), antes, depois, &outras, a) {
+            saida.remove(k);
+        }
+    }
     saida
+}
+
+/// Se uma só curva explica melhor os pontos à volta de uma quina do que retas.
+///
+/// `em` dá os pontos a partir da quina; `antes` e `depois`, quantos há; `outras`, onde estão as outras quinas.
+fn curva_apertada(em: impl Fn(i64) -> Ponto, antes: usize, depois: usize, outras: &[i64], a: &Ajuste) -> bool {
+    let braco = (1.3 * a.braco) as usize;
+    let (i, j) = (antes.min(braco) as i64, depois.min(braco) as i64);
+    if (i.min(j) as f64) < 0.7 * a.braco {
+        return false;
+    }
+    let p: Vec<Ponto> = (-i..=j).map(&em).collect();
+    if escalar(reta(&p[..i as usize]).1, reta(&p[i as usize + 1..]).1) < 70f64.to_radians().cos() {
+        return false;
+    }
+    // Uma reta de cada quina à seguinte.
+    let mut cortes: Vec<usize> = outras.iter().filter(|&&q| q > -i + 2 && q < j - 2).map(|&q| (q + i) as usize).collect();
+    cortes.extend([0, i as usize, p.len()]);
+    cortes.sort_unstable();
+    let retas: f64 = cortes.windows(2).filter(|w| w[1] > w[0] + 1).map(|w| {
+        let lado = &p[w[0]..w[1]];
+        let (c, u, _) = reta(lado);
+        lado.iter().map(|q| cruz(u, menos(*q, c)).powi(2)).sum::<f64>()
+    }).sum();
+    let m = (0.5 * a.braco) as usize + 1;
+    let ((c0, t0, _), (c1, t1, _)) = (reta(&p[..=m]), reta(&p[p.len() - 1 - m..]));
+    let mut lisa = p.clone();
+    let ultimo = p.len() - 1;
+    lisa[0] = soma(c0, vezes(t0, escalar(menos(p[0], c0), t0)));
+    lisa[ultimo] = soma(c1, vezes(t1, escalar(menos(p[ultimo], c1), t1)));
+    let curva: f64 = uma_curva(&lisa, t0, t1).1.iter().map(|d| d * d).sum();
+    curva < 1.6 * retas
 }
 
 /// Curva de Bézier com as pontas e as direções dadas (Schneider), e o afastamento de cada ponto a ela.
@@ -145,7 +195,9 @@ fn curvas(p: &[Ponto], t0: Ponto, t1: Ponto, tolerancia: f64, nivel: usize, said
 }
 
 /// Um troço sem quinas, já com as pontas no lugar: uma reta ou curvas. Não inclui o último ponto.
-fn troco(p: &[Ponto], a: &Ajuste, saida: &mut Anel) {
+///
+/// `volta` é a direção na ponta de um contorno fechado sem quinas, que é a mesma no início e no fim.
+fn troco(p: &[Ponto], volta: Option<Ponto>, a: &Ajuste, saida: &mut Anel) {
     let (de, ate) = (p[0], p[p.len() - 1]);
     let corda = unitario(menos(ate, de));
     let mut d: Vec<f64> = p.iter().map(|q| cruz(corda, menos(*q, de)).abs()).collect();
@@ -156,10 +208,11 @@ fn troco(p: &[Ponto], a: &Ajuste, saida: &mut Anel) {
     }
     let m = ((0.8 * a.braco) as usize).min(p.len() / 2).max(2);
     let mut lista = Vec::new();
-    curvas(p, reta(&p[..=m]).1, reta(&p[p.len() - 1 - m..]).1, a.tolerancia, 0, &mut lista);
+    let (t0, t1) = volta.map_or_else(|| (reta(&p[..=m]).1, reta(&p[p.len() - 1 - m..]).1), |t| (t, t));
+    curvas(p, t0, t1, a.tolerancia, 0, &mut lista);
     for c in lista {
         let u = unitario(menos(c[3], c[0]));
-        if c[1..3].iter().all(|q| cruz(u, menos(*q, c[0])).abs() < 0.35) {
+        if volta.is_none() && c[1..3].iter().all(|q| cruz(u, menos(*q, c[0])).abs() < 0.35) {
             saida.push(Vertice::em(c[0], 0));
         } else {
             saida.extend([Vertice::em(c[0], CURVA), Vertice::em(c[1], 0), Vertice::em(c[2], 0)]);
@@ -244,6 +297,10 @@ pub fn vetorizar(pontos: &[Ponto], fechado: bool, a: &Ajuste) -> Anel {
             }
         }
     }
+    let m = (0.5 * a.braco) as usize + 1;
+    let volta = (fechado && cantos.is_empty() && p.len() > 4 * m).then(|| {
+        reta(&[&p[p.len() - 1 - m..p.len() - 1], &p[..=m]].concat()).1
+    });
     let mut saida = Anel::new();
     for k in 0..n {
         let folga = if cortes[k + 1].0 - cortes[k].0 > 8 { 2 } else { 1 };
@@ -253,7 +310,7 @@ pub fn vetorizar(pontos: &[Ponto], fechado: bool, a: &Ajuste) -> Anel {
         if retas[k].is_some() {
             saida.push(Vertice::em(parte[0], 0));
         } else {
-            troco(&parte, a, &mut saida);
+            troco(&parte, volta, a, &mut saida);
         }
     }
     if !fechado {
@@ -267,7 +324,8 @@ mod testes {
     use super::*;
     use crate::manchas::Mascara;
 
-    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0 };
+    const AJUSTE: Ajuste = Ajuste { braco: 8.0, tolerancia: 0.7, angulo: 38.0, natural: false };
+    const NATURAL: Ajuste = Ajuste { natural: true, ..AJUSTE };
 
     fn maior_desvio(anel: &Anel, certo: impl Fn(Ponto) -> f64) -> f64 {
         achatar(anel).into_iter().map(certo).fold(0.0, f64::max)
@@ -298,6 +356,45 @@ mod testes {
         let anel = vetorizar(&m.contornos()[0], true, &AJUSTE);
         assert!(anel.len() <= 24 && anel.iter().filter(|v| v.curvo()).count() >= 3, "{}", anel.len());
         assert!(maior_desvio(&anel, |p| ((p[0] - 50.0).hypot(p[1] - 50.0) - 35.0).abs()) < 1.2);
+    }
+
+    /// Elipse com meios eixos de 15 e 12 píxeis, como as manchas de vegetação pequenas.
+    #[test]
+    fn uma_mancha_redonda_nao_tem_quinas() {
+        for giro in [0.0, 0.4, 1.0, 2.1] {
+            let (c, s) = (f64::cos(giro), f64::sin(giro));
+            let dentro = |p: Ponto| {
+                let d = [p[0] - 30.3, p[1] - 29.8];
+                ((d[0] * c + d[1] * s) / 15.0).hypot((d[1] * c - d[0] * s) / 12.0)
+            };
+            let mut m = Mascara::nova(60, 60, false);
+            for y in 0..60 {
+                for x in 0..60 {
+                    m.por(x, y, dentro([x as f64, y as f64]) < 1.0);
+                }
+            }
+            let anel = vetorizar(&m.contornos()[0], true, &NATURAL);
+            assert_eq!(anel.iter().filter(|v| v.curvo()).count() * 3, anel.len(), "{giro}: {anel:?}");
+            assert!(maior_desvio(&anel, |p| (dentro(p) - 1.0).abs() * 13.0) < 0.9, "{giro}");
+        }
+    }
+
+    /// Fachada com uma quina aberta, de 40 graus.
+    #[test]
+    fn uma_quina_aberta_entre_retas_fica() {
+        for (giro, volta) in [(0.1, 40f64), (0.7, 45.0), (1.2, 50.0)] {
+            let mut m = Mascara::nova(120, 120, false);
+            let normal = |t: f64| [-t.sin(), t.cos()];
+            let (n0, n1) = (normal(giro), normal(giro + volta.to_radians()));
+            for y in 0..120 {
+                for x in 0..120 {
+                    let d = [x as f64 - 60.2, y as f64 - 59.7];
+                    m.por(x, y, escalar(d, n0) > 0.0 && escalar(d, n1) > 0.0 && norma(d) < 40.0);
+                }
+            }
+            let anel = vetorizar(&m.contornos()[0], true, &NATURAL);
+            assert!(anel.iter().any(|v| norma(menos(v.p(), [60.2, 59.7])) < 1.2), "{giro}: {anel:?}");
+        }
     }
 
     #[test]

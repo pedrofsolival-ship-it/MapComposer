@@ -1,7 +1,8 @@
 //! Tira os vértices que a imagem não pede: um traço torcido onde um traço direito serve quase tão bem.
 //!
 //! O acerto fino desloca vértices e a conferência acrescenta-os, mas nenhum os retira. Um ziguezague de
-//! poucos píxeis baixa o erro e nunca foi desenhado por ninguém: fica o traço mais simples.
+//! poucos píxeis baixa o erro e nunca foi desenhado por ninguém: fica o traço mais simples. O mesmo com os
+//! bicos entre duas curvas seguidas.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -92,6 +93,17 @@ fn torcao(nos: &[No]) -> (f64, f64) {
 impl Mapa {
     /// Uma passagem por todo o mapa. Devolve quantos vértices saíram e os objetos em que mexeu, para os refinar.
     pub fn endireitar(&mut self, fixo: &Fixo) -> (usize, HashSet<usize>) {
+        self.um_a_um(fixo, endireitada)
+    }
+
+    /// Tira os bicos onde uma curva continua noutra. `natural` diz os códigos do que nunca os tem, como as curvas
+    /// de nível. Devolve quantos saíram e os objetos em que mexeu.
+    pub fn alisar(&mut self, fixo: &Fixo, natural: &(dyn Fn(&str) -> bool + Sync)) -> (usize, HashSet<usize>) {
+        self.um_a_um(fixo, |vista, i| alisada(vista, i, natural))
+    }
+
+    /// Troca cada objeto pelo que a função devolver, já com os vizinhos trocados. Soma o que ela contar.
+    fn um_a_um(&mut self, fixo: &Fixo, trocar: impl Fn(&Vista, usize) -> Option<(Peca, usize)> + Sync) -> (usize, HashSet<usize>) {
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| {
             self.pecas[i].as_ref().is_some_and(|p| p.tipo != Tipo::Ponto && !fixo(p) && self.janela(p.caixa).is_some())
         }).collect();
@@ -101,7 +113,7 @@ impl Mapa {
                 let mut vista = self.vista();
                 let mut n = 0;
                 for &i in lote {
-                    if let Some((peca, menos)) = endireitada(&vista, i) {
+                    if let Some((peca, menos)) = trocar(&vista, i) {
                         vista.mudadas.insert(i, Some(Arc::new(peca)));
                         n += menos;
                     }
@@ -118,6 +130,93 @@ impl Mapa {
         }
         (tirados, mexidos)
     }
+}
+
+/// Viragem, em graus, a partir da qual há um bico; a mais aberta de um muro, que pode ser uma quina dele; e a
+/// das linhas naturais.
+const BICO: [f64; 3] = [4.0, 30.0, 130.0];
+/// Área de erro, em mm², que se aceita para tirar um bico de uma linha natural.
+const POR_BICO: f64 = 0.006;
+
+/// O objeto sem bicos entre curvas e quantos tinha.
+fn alisada(vista: &Vista, i: usize, natural: &(dyn Fn(&str) -> bool + Sync)) -> Option<(Peca, usize)> {
+    let mapa = vista.mapa;
+    let mut peca = (**vista.peca(i)?).clone();
+    let natural = natural(&peca.codigo);
+    let comparador = Comparador::novo(vista, Some(i), None);
+    let mut contados = 0;
+    for k in 0..peca.aneis.len() {
+        let mut nos = abrir(&peca.aneis[k]);
+        let volta = peca.tipo == Tipo::Linha && nos.len() > 2 && norma(menos(nos[0].p, nos[nos.len() - 1].p)) < 1e-6;
+        for j in 0..nos.len() {
+            if let Some((novos, nova)) = sem_bico(&comparador, &peca, k, &nos, j, volta, natural) {
+                (nos, peca) = (novos, nova);
+                contados += 1;
+            }
+        }
+    }
+    (contados > 0).then(|| (peca.com_aneis(&mapa.desenhador, peca.aneis.clone()), contados))
+}
+
+/// A mesma linha com as curvas de um e do outro lado do nó `j` na mesma direção. Numa linha com `volta`, o último
+/// nó repete o primeiro.
+fn sem_bico(c: &Comparador, peca: &Peca, k: usize, nos: &[No], j: usize, volta: bool, natural: bool) -> Option<(Vec<No>, Peca)> {
+    let mapa = c.mapa();
+    let (n, mm) = (nos.len(), mapa.mm);
+    let (antes, depois) = match peca.tipo {
+        Tipo::Area if n > 1 => ((j + n - 1) % n, (j + 1) % n),
+        Tipo::Linha if j > 0 && j + 1 < n => (j - 1, j + 1),
+        Tipo::Linha if volta && j == 0 => (n - 2, 1),
+        _ => return None,
+    };
+    let (chega, sai) = (nos[antes].curva.map(|c| c[1]), nos[j].curva.map(|c| c[0]));
+    if chega.is_none() && sai.is_none() || nos[j].marca & TRACO != 0 {
+        return None;
+    }
+    let p = nos[j].p;
+    let (u, v) = (direcoes(&nos[antes], &nos[j])[1], direcoes(&nos[j], &nos[depois])[0]);
+    let bico = viragem(u, v).abs();
+    if bico < BICO[0] || bico > BICO[if natural { 2 } else { 1 }] {
+        return None;
+    }
+    // Uma reta manda na direção da curva que lhe pega.
+    let direcoes = match (chega, sai) {
+        (None, _) => vec![u],
+        (_, None) => vec![v],
+        _ => vec![unitario(soma(u, v)), u, v],
+    };
+    let toques: &[f64] = if chega.is_some() && sai.is_some() && !volta { &[0.0, 0.5, -0.5, 1.0, -1.0] } else { &[0.0] };
+    let zona = mapa.janela(Caixa::de([antes, j, depois].into_iter().flat_map(|i| std::iter::once(nos[i].p).chain(nos[i].curva.into_iter().flatten())))
+        .alargar(1.2 * mm + 3.0))?;
+    let local = c.na_zona(zona);
+    let limite = local.custo(peca).0 + if natural { POR_BICO * mm * mm } else { 0.0 };
+    let mut melhor: Option<(f64, Vec<No>, Peca)> = None;
+    for t in direcoes {
+        for toque in toques {
+            for escala in [1.0, 0.7, 1.4] {
+                let mut novos = nos.to_vec();
+                let p = soma(p, vezes([-t[1], t[0]], *toque));
+                novos[j].p = p;
+                if volta && j == 0 {
+                    novos[n - 1].p = p;
+                }
+                if let (Some(q), Some(curva)) = (chega, novos[antes].curva.as_mut()) {
+                    curva[1] = menos(p, vezes(t, escala * norma(menos(nos[j].p, q)).max(1.0)));
+                }
+                if let (Some(q), Some(curva)) = (sai, novos[j].curva.as_mut()) {
+                    curva[0] = soma(p, vezes(t, escala * norma(menos(q, nos[j].p)).max(1.0)));
+                }
+                let mut aneis = peca.aneis.clone();
+                aneis[k] = fechar(&novos);
+                let nova = peca.com_aneis(&mapa.desenhador, aneis);
+                let custo = local.custo(&nova).0;
+                if custo <= melhor.as_ref().map_or(limite, |m| m.0) {
+                    melhor = Some((custo, novos, nova));
+                }
+            }
+        }
+    }
+    melhor.map(|m| (m.1, m.2))
 }
 
 /// O objeto com menos vértices e quantos perdeu.
@@ -192,6 +291,8 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
         ];
         let meio = pontos[pontos.len() / 2];
         let arco = [menos(meio, p), menos(q, meio)].map(|v| if norma(v) > 0.1 { refletido(corda, unitario(v)) } else { corda });
+        // Entre retas, uma curva é pouco provável: uma fachada não fica abaulada por uma fração de píxel.
+        let por_curva = mm * mm * POR_VERTICE * if nos[a..b].iter().any(|v| v.curva.is_some()) { 0.2 } else { 1.5 };
         let mut formas = vec![None];
         for [u, v] in [pontas, vizinhas, arco] {
             if escalar(u, corda) > 0.3 && escalar(v, corda) > 0.3 {
@@ -215,7 +316,7 @@ fn simplificar(c: &Comparador, peca: &Peca, k: usize, nos: &[No], a: usize, mini
             let mut aneis = peca.aneis.clone();
             aneis[k] = fechar(&novos);
             let nova = peca.com_aneis(&mapa.desenhador, aneis);
-            let sobe = local.custo(&nova).0 - atual + if curva.is_some() { 0.2 * POR_VERTICE * mm * mm } else { 0.0 };
+            let sobe = local.custo(&nova).0 - atual + if curva.is_some() { por_curva } else { 0.0 };
             // Se o desenho ficar igual ou melhor, não importa quanto a linha se desviou.
             (sobe <= if perto { aceita } else { 0.0 }).then_some((sobe, novos, nova))
         }).min_by(|x, y| x.0.total_cmp(&y.0));
@@ -298,6 +399,28 @@ mod testes {
     fn um_traco_torcido_fica_direito() {
         let torcido = [[5.0, 30.0], [20.0, 32.0], [30.0, 28.0], [40.0, 32.0], [50.0, 28.5], [60.0, 32.0], [115.0, 30.0]];
         assert_eq!(vertices_depois(&torcido, |_| 30), 2);
+    }
+
+    /// Um arco preto feito de duas curvas que se encontram num bico de 25 graus.
+    #[test]
+    fn duas_curvas_seguidas_ficam_sem_bico() {
+        let raio = |x: f64, y: f64| (x - 60.0).hypot(y - 70.0);
+        let rgb = (0..120 * 60).map(|k| if (raio((k % 120) as f64, (k / 120) as f64) - 50.0).abs() < 2.0 { [0; 3] } else { [255; 3] }).collect();
+        let linha = SimboloLinha { cor: Some(0), largura: 210.0, ..Default::default() };
+        let conjunto = Conjunto {
+            por_codigo: [("101".to_string(), Arc::new(Simbolo::Linha(linha)))].into(), cores: [(0, [0; 3])].into(), nomes_das_cores: HashMap::new()
+        };
+        let em = |graus: f64, r: f64| [60.0 + r * graus.to_radians().cos(), 70.0 - r * graus.to_radians().sin()];
+        let (a, b, d) = (em(150.0, 50.0), em(90.0, 50.0), em(30.0, 50.0));
+        let anel = vec![
+            Vertice::em(a, CURVA), Vertice::em(em(130.0, 52.5), 0), Vertice::em([46.0, 23.0], 0),
+            Vertice::em(b, CURVA), Vertice::em([74.0, 23.0], 0), Vertice::em(em(50.0, 52.5), 0), Vertice::em(d, 0),
+        ];
+        let objeto = Objeto { codigo: "101".into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 };
+        let mut mapa = Mapa::novo(Imagem { largura: 120, altura: 60, rgb }, None, Arc::new(conjunto), &[objeto], 495.3).unwrap();
+        assert_eq!(mapa.alisar(&|_| false, &|_| true).0, 1);
+        let nos = abrir(&mapa.objetos()[0].aneis[0]);
+        assert!(viragem(direcoes(&nos[0], &nos[1])[1], direcoes(&nos[1], &nos[2])[0]).abs() < 1.0);
     }
 
     #[test]

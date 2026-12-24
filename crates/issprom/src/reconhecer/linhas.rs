@@ -80,7 +80,7 @@ fn escuro(c: &Rgb) -> bool {
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
 pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
-    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0 } };
+    let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
     escadas::acrescentar(&preto.mascara, mapa, mm, ficheiro)?;
     p.campos_de_blocos(&preto, mapa);
@@ -105,7 +105,8 @@ impl Procura<'_> {
     fn hipoteses(&self, mapa: &Mapa, t: &Traco, codigos: &[&str]) -> Vec<Peca> {
         let direita = self.linha(t);
         // As curvas de nível raramente têm quinas: experimenta-se também sem nenhuma.
-        let sem_quinas = Procura { ajuste: Ajuste { angulo: 181.0, ..self.ajuste }, ..*self }.linha(t);
+        let sem_quinas = Procura { ajuste: Ajuste { angulo: 181.0, tolerancia: 0.5 * self.ajuste.tolerancia, ..self.ajuste }, ..*self }.linha(t);
+        let natural = Procura { ajuste: Ajuste { natural: true, ..self.ajuste }, ..*self }.linha(t);
         let mut contrario = t.clone();
         contrario.inverter();
         let esquerda = self.linha(&contrario);
@@ -113,8 +114,9 @@ impl Procura<'_> {
         let meios = codigos.contains(&"513.2").then(|| self.pontos_do_muro(mapa, t, "513.2")).flatten().map(|m| m.lado);
         codigos.iter().flat_map(|&codigo| {
             let dois = !matches!(codigo, "513.1" | "104.9") && (COM_RISCOS.iter().any(|c| c.0 == codigo) || codigo == "104");
-            let curva = matches!(codigo, "101" | "102" | "103") && sem_quinas.len() != direita.len();
-            [Some((&direita, 1.0)), dois.then_some((&esquerda, -1.0)), curva.then_some((&sem_quinas, 1.0))]
+            let nivel = matches!(codigo, "101" | "102" | "103");
+            let (curva, menos_quinas) = (nivel && sem_quinas.len() != direita.len(), nivel && natural != direita);
+            [Some((&direita, 1.0)), dois.then_some((&esquerda, -1.0)), curva.then_some((&sem_quinas, 1.0)), menos_quinas.then_some((&natural, 1.0))]
                 .into_iter().flatten().map(move |(a, sentido)| (codigo, a.clone(), sentido))
         }).filter_map(|(codigo, anel, sentido)| {
             let peca = mapa.peca_de(Objeto { codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![anel], angulo: 0.0 }).ok()?;
@@ -415,7 +417,8 @@ impl Procura<'_> {
                     if classe == 1 && parte.comprimento() < 1.7 * mm {
                         codigos.push("506");
                     }
-                    if classe != 1 {
+                    // Fora da espessura dos muros com pontos, nem vale a pena contá-los.
+                    if !(0.16..0.37).contains(&parte.largura()) {
                         lista.push((codigos, parte));
                         continue;
                     }

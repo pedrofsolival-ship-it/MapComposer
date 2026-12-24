@@ -65,7 +65,7 @@ impl Mapa {
     /// Junta ao mapa a melhor hipótese de cada grupo, se tirar ao erro pelo menos o que se exige dela.
     ///
     /// Os grupos seguem-se pela ordem recebida e cada um já conta com os anteriores da mesma zona. Entre
-    /// hipóteses quase iguais fica a primeira. Devolve o lugar de cada uma no mapa.
+    /// hipóteses quase iguais com símbolos diferentes fica a primeira. Devolve o lugar de cada uma no mapa.
     pub fn escolher(&mut self, grupos: &[Vec<Peca>], exige: impl Fn(&Peca) -> f64 + Sync) -> Vec<Option<usize>> {
         let mut zonas: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         for (g, hipoteses) in grupos.iter().enumerate() {
@@ -132,7 +132,8 @@ fn melhor(vista: &Vista, fora: Option<usize>, hipoteses: &[Peca], exige: &impl F
     let mut melhor: Option<(f64, &Peca)> = None;
     for h in hipoteses {
         let custo = c.custo(h).0;
-        if melhor.is_none_or(|(m, _)| custo < m - 0.03 * m.abs() - 0.5) {
+        // Só para mudar de símbolo é preciso que a diferença se note.
+        if melhor.is_none_or(|(m, antes)| custo < m - 0.5 - if antes.codigo == h.codigo { 0.0 } else { 0.03 * m.abs() }) {
             melhor = Some((custo, h));
         }
     }
