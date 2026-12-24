@@ -114,6 +114,70 @@ fn sequencias(v: &[Vao], livres: &[bool], passo: std::ops::Range<f64>, tinta: &M
     saida
 }
 
+/// A linha que passa pelo meio dos vãos, com meio degrau a mais em cada ponta: direita ou, se a escada for em curva,
+/// uma curva só. Os números que a definem são os que se podem afinar.
+#[derive(Clone, Copy, Debug)]
+enum Eixo {
+    Reto { centro: Ponto, giro: f64, comprido: f64 },
+    /// Início e fim, e em cada um a direção e a distância a que fica o ponto de controlo.
+    Curvo { pontas: [Ponto; 2], giros: [f64; 2], bracos: [f64; 2] },
+}
+
+impl Eixo {
+    fn de(centros: &[Ponto], mm: f64) -> Self {
+        let n = centros.len();
+        let (a, b) = (centros[0], centros[n - 1]);
+        let u = unitario(menos(b, a));
+        let flecha = centros.iter().map(|&c| { let d = menos(c, a); (d[0] * u[1] - d[1] * u[0]).abs() }).fold(0.0, f64::max);
+        if n < 4 || flecha < 0.08 * mm {
+            let centro = centros.iter().fold([0.0; 2], |s, &c| soma(s, vezes(c, 1.0 / n as f64)));
+            return Eixo::Reto { centro, giro: u[1].atan2(u[0]), comprido: norma(menos(b, a)) * n as f64 / (n - 1) as f64 };
+        }
+        // Nas pontas a curva continua a dobrar como entre os dois degraus seguintes.
+        let ponta = |c: [Ponto; 3]| {
+            let (d, e) = (menos(c[0], c[1]), menos(c[1], c[2]));
+            let meio = vezes(soma(vezes(d, 1.25), vezes(e, -0.25)), 0.5);
+            (soma(c[0], meio), soma(vezes(d, -2.0), e))
+        };
+        let (p, v) = ponta([centros[0], centros[1], centros[2]]);
+        let (q, w) = ponta([centros[n - 1], centros[n - 2], centros[n - 3]]);
+        let comprido: f64 = centros.windows(2).map(|c| norma(menos(c[1], c[0]))).sum::<f64>() * n as f64 / (n - 1) as f64;
+        Eixo::Curvo { pontas: [p, q], giros: [v[1].atan2(v[0]), w[1].atan2(w[0])], bracos: [comprido / 3.0; 2] }
+    }
+
+    fn valores(&self) -> (Vec<f64>, Vec<f64>) {
+        match *self {
+            Eixo::Reto { centro, giro, comprido } => (vec![centro[0], centro[1], giro, comprido], vec![1.0, 1.0, 0.04, 1.0]),
+            Eixo::Curvo { pontas: [p, q], giros, bracos } => {
+                (vec![p[0], p[1], q[0], q[1], giros[0], giros[1], bracos[0], bracos[1]], vec![1.0, 1.0, 1.0, 1.0, 0.08, 0.08, 2.0, 2.0])
+            }
+        }
+    }
+
+    fn com(&self, v: &[f64]) -> Self {
+        match self {
+            Eixo::Reto { .. } => Eixo::Reto { centro: [v[0], v[1]], giro: v[2], comprido: v[3] },
+            Eixo::Curvo { .. } => Eixo::Curvo { pontas: [[v[0], v[1]], [v[2], v[3]]], giros: [v[4], v[5]], bracos: [v[6], v[7]] },
+        }
+    }
+
+    /// A linha do símbolo, que passa meio traço para lá do primeiro e do último degrau.
+    fn linha(&self, mm: f64) -> Vec<Vertice> {
+        let mais = TRACO * mm / 2.0;
+        match *self {
+            Eixo::Reto { centro, giro, comprido } => {
+                let meio = vezes([giro.cos(), giro.sin()], comprido / 2.0 + mais);
+                vec![Vertice::em(menos(centro, meio), 0), Vertice::em(soma(centro, meio), 0)]
+            }
+            Eixo::Curvo { pontas: [p, q], giros, bracos } => {
+                let [u, w] = giros.map(|g| [g.cos(), g.sin()]);
+                let (p, q) = (menos(p, vezes(u, mais)), menos(q, vezes(w, mais)));
+                vec![Vertice::em(p, CURVA), Vertice::em(soma(p, vezes(u, bracos[0])), 0), Vertice::em(soma(q, vezes(w, bracos[1])), 0), Vertice::em(q, 0)]
+            }
+        }
+    }
+}
+
 /// Dá ao chão da escada inteira a cor dos vãos: entre degraus tão juntos, só por si, ela perdia-se.
 pub fn pintar(cores: &Grelha<Cor>, superficies: &mut Grelha<Cor>, mm: f64) {
     let tinta = cores.de(|c| c == Cor::Preto);
@@ -128,22 +192,29 @@ pub fn pintar(cores: &Grelha<Cor>, superficies: &mut Grelha<Cor>, mm: f64) {
         if 2 * dentro.iter().filter(|&&k| superficies.v[k] == cor).count() > dentro.len() {
             continue;
         }
-        let (a, b) = (v[s[0]].centro, v[s[s.len() - 1]].centro);
-        let u = unitario(menos(b, a));
-        let passo = norma(menos(b, a)) / (s.len() - 1) as f64;
-        let largo = s.iter().map(|&k| v[k].medidas(u).1).sum::<f64>() / s.len() as f64;
-        let (meio, comprido) = (vezes(soma(a, b), 0.5), norma(menos(b, a)) + passo);
+        // Cada vão, até ao meio dos degraus que o limitam, na direção que a escada tem aí.
+        let centros: Vec<Ponto> = s.iter().map(|&k| v[k].centro).collect();
+        let largo = s.iter().zip(direcoes(&centros)).map(|(&k, u)| v[k].medidas(u).1).sum::<f64>() / s.len() as f64;
+        let comprido = centros.windows(2).map(|c| norma(menos(c[1], c[0]))).sum::<f64>() / (s.len() - 1) as f64 + 1.0;
         let raio = (0.5 * comprido + largo) as i32 + 1;
-        for y in meio[1] as i32 - raio..=meio[1] as i32 + raio {
-            for x in meio[0] as i32 - raio..=meio[0] as i32 + raio {
-                let d = menos([x as f64, y as f64], meio);
-                let (ao_longo, ao_lado) = (escalar(d, u).abs(), (d[0] * u[1] - d[1] * u[0]).abs());
-                if ao_longo <= 0.5 * comprido && ao_lado <= 0.5 * (largo + TRACO * mm) && superficies.em(x, y).is_some() {
-                    superficies.v[y as usize * cores.largura + x as usize] = cor;
+        for (meio, u) in centros.iter().zip(direcoes(&centros)) {
+            for y in meio[1] as i32 - raio..=meio[1] as i32 + raio {
+                for x in meio[0] as i32 - raio..=meio[0] as i32 + raio {
+                    let d = menos([x as f64, y as f64], *meio);
+                    let (ao_longo, ao_lado) = (escalar(d, u).abs(), (d[0] * u[1] - d[1] * u[0]).abs());
+                    if ao_longo <= 0.5 * comprido && ao_lado <= 0.5 * (largo + TRACO * mm) && superficies.em(x, y).is_some() {
+                        superficies.v[y as usize * cores.largura + x as usize] = cor;
+                    }
                 }
             }
         }
     }
+}
+
+/// A direção da escada em cada vão, tirada dos que tem ao lado.
+fn direcoes(centros: &[Ponto]) -> Vec<Ponto> {
+    let n = centros.len();
+    (0..n).map(|i| unitario(menos(centros[(i + 1).min(n - 1)], centros[i.saturating_sub(1)]))).collect()
 }
 
 /// Junta ao mapa as escadas que se virem. As que têm outra distância entre degraus ganham um símbolo próprio.
@@ -156,9 +227,9 @@ pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64, ficheiro: &mut Fic
     let mut medidas: Vec<(f64, Option<f64>)> = Vec::new();
     for s in &lista {
         let n = s.len() as f64;
-        let d = menos(v[s[s.len() - 1]].centro, v[s[0]].centro);
-        let passo = norma(d) / (n - 1.0) / mm;
-        let largo = s.iter().map(|&k| v[k].medidas(unitario(d)).1).sum::<f64>() / n / mm + 0.08;
+        let centros: Vec<Ponto> = s.iter().map(|&k| v[k].centro).collect();
+        let passo = centros.windows(2).map(|c| norma(menos(c[1], c[0]))).sum::<f64>() / (n - 1.0) / mm;
+        let largo = s.iter().zip(direcoes(&centros)).map(|(&k, u)| v[k].medidas(u).1).sum::<f64>() / n / mm + 0.08;
         // O símbolo só desenha o número certo de degraus se a distância entre eles for a dele.
         let normal = (passo * n / PASSO).round() == n;
         medidas.push((largo, (!normal).then_some(passo)));
@@ -171,22 +242,14 @@ pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64, ficheiro: &mut Fic
     mapa.trocar_conjunto(ficheiro.conjunto.clone());
     let grupos: Vec<Vec<Peca>> = lista.par_iter().zip(&medidas).map(|(s, &(largo, passo))| {
         let n = s.len() as f64;
-        let (a, b) = (v[s[0]].centro, v[s[s.len() - 1]].centro);
-        let u = unitario(menos(b, a));
-        let comprido = norma(menos(b, a)) * n / (n - 1.0);
-        let centro = s.iter().fold([0.0; 2], |c, &k| soma(c, vezes(v[k].centro, 1.0 / n)));
+        let centros: Vec<Ponto> = s.iter().map(|&k| v[k].centro).collect();
+        let eixo = Eixo::de(&centros, mm);
+        let comprido = centros.windows(2).map(|c| norma(menos(c[1], c[0]))).sum::<f64>() * n / (n - 1.0);
         let moldes: Vec<Molde> = larguras(largo).map(|largo| {
             let codigo = passo.map_or(codigo_da_escada(largo), |p| codigo_da_escada_apertada(largo, p));
-            Molde {
-                valores: vec![centro[0], centro[1], u[1].atan2(u[0]), comprido],
-                passos: vec![1.0, 1.0, 0.04, 1.0],
-                fazer: Box::new(move |v| {
-                    // A linha passa meio traço para lá do primeiro e do último degrau.
-                    let meio = vezes([v[2].cos(), v[2].sin()], (v[3] + TRACO * mm) / 2.0);
-                    let c = [v[0], v[1]];
-                    Some(Objeto { codigo: codigo.clone(), tipo: Tipo::Linha, aneis: vec![vec![Vertice::em(menos(c, meio), 0), Vertice::em(soma(c, meio), 0)]], angulo: 0.0 })
-                }),
-            }
+            let (valores, passos) = eixo.valores();
+            let fazer = Box::new(move |v: &[f64]| Some(Objeto { codigo: codigo.clone(), tipo: Tipo::Linha, aneis: vec![eixo.com(v).linha(mm)], angulo: 0.0 }));
+            Molde { valores, passos, fazer }
         }).collect();
         // A tinta da escada: um degrau a mais do que os vãos e dois bordos. Numa escada comprida estes podem
         // já lá estar, se forem o contorno de um edifício.
@@ -196,4 +259,27 @@ pub fn acrescentar(tinta: &Mascara, mapa: &mut Mapa, mm: f64, ficheiro: &mut Fic
     }).collect();
     mapa.escolher(&grupos, |_| 4.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn uma_escada_em_curva_e_uma_curva_so() {
+        // Vãos a 10 px uns dos outros, num arco com 100 px de raio e depois numa linha reta.
+        let arco: Vec<Ponto> = (0..10).map(|i| f64::from(i) * 0.1).map(|t| [100.0 * t.cos(), 100.0 * t.sin()]).collect();
+        let linha = Eixo::de(&arco, 20.0).linha(20.0);
+        assert_eq!(linha.len(), 4);
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let p = bezier(&[0, 1, 2, 3].map(|i| linha[i].p()), t);
+            assert!((norma(p) - 100.0).abs() < 1.0, "{p:?}");
+        }
+        // Meio degrau a mais em cada ponta, e meio traço.
+        assert!((norma(menos(linha[0].p(), arco[0])) - 6.0).abs() < 0.3);
+        let reta: Vec<Ponto> = (0..10).map(|i| [10.0 * f64::from(i), 0.3 * f64::from(i % 2)]).collect();
+        let linha = Eixo::de(&reta, 20.0).linha(20.0);
+        assert_eq!(linha.len(), 2);
+        assert!((linha[0].x + 6.0).abs() < 0.1 && (linha[1].x - 96.0).abs() < 0.1, "{linha:?}");
+    }
 }

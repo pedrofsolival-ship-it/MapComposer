@@ -35,7 +35,7 @@ pub fn norma() -> Norma {
 
 /// As escadas com quebras têm os degraus certos à partida: não se mexe nelas.
 pub fn fixo(peca: &Peca) -> bool {
-    peca.codigo.starts_with("532.") && peca.codigo.len() == 7 && peca.aneis[0].len() > 2
+    peca.codigo.starts_with("532.") && peca.codigo.len() == 7 && peca.aneis[0].len() > 2 && !peca.aneis[0][0].curvo()
 }
 
 /// Brancos que as árvores podem usar, conforme o que tapam: tudo, o pavimento, ou só o verde e o amarelo.

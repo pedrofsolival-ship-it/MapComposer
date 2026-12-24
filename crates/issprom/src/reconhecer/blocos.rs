@@ -479,13 +479,18 @@ fn triangulo(resto: &Grelha<f32>, p: Ponto, mm: f64, formas: &[(&'static str, [P
 }
 
 /// Os montes pequenos, redondos ou alongados.
-fn moldes_castanhos(b: &Bloco, _mm: f64) -> Vec<Molde<'static>> {
+fn moldes_castanhos(b: &Bloco, mm: f64) -> Vec<Molde<'static>> {
     if b.lados[0] < 0.45 || b.cheio() < 0.6 {
         return Vec::new();
     }
     let mut lista = Vec::new();
     if b.redondo() {
         lista.push(molde("109", b.centro, 0.0, false));
+    } else {
+        // Um monte redondo encostado a uma curva de nível leva um bocado dela atrás.
+        let (sen, cos) = b.giro.sin_cos();
+        let ao_lado = |d: f64| [[cos, sen], [-sen, cos]].map(|u| soma(b.meio, vezes(u, d * mm)));
+        lista.extend([0.2, -0.2].into_iter().flat_map(ao_lado).chain([b.centro]).map(|p| molde("109", p, 0.0, false)));
     }
     if b.lados[0] > 1.2 * b.lados[1] {
         let giros = [b.giro, b.giro + std::f64::consts::FRAC_PI_2];
