@@ -7,6 +7,7 @@ use rayon::prelude::*;
 
 use crate::desenho::{Desenhador, Forma, Janela, Tela, FINO, VAZIO};
 use crate::geometria::{Anel, Caixa};
+use crate::nitidez::Nitidez;
 use crate::omap::{Objeto, Resultado, Tipo};
 use crate::simbolos::{Conjunto, Simbolo};
 
@@ -81,7 +82,11 @@ impl Peca {
 pub type Rgb = [f32; 3];
 
 pub struct Mapa {
+    /// A imagem, tal como foi recebida.
     pub imagem: Imagem,
+    /// A imagem sem o avivamento dos contornos: é com ela que o desenho se ajusta.
+    alvo: Vec<Rgb>,
+    pub nitidez: Nitidez,
     /// Píxeis que contam: os das tramas ficam de fora.
     pub conta: Vec<bool>,
     pub desenhador: Desenhador,
@@ -112,7 +117,8 @@ impl Mapa {
             let simbolo = conjunto.por_codigo.get(&o.codigo).ok_or_else(|| format!("Símbolo desconhecido: {}", o.codigo))?;
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
-        let mut mapa = Mapa { imagem, conta, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let alvo = Nitidez::default().desfazer(&imagem);
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }
@@ -124,6 +130,11 @@ impl Mapa {
         let d = self.desenhador;
         self.pecas.par_iter_mut().flatten().for_each(|p| Arc::make_mut(p).preparar(&d));
         self.arrumar();
+    }
+
+    pub fn definir_nitidez(&mut self, nitidez: Nitidez) {
+        self.nitidez = nitidez;
+        self.alvo = nitidez.desfazer(&self.imagem);
     }
 
     /// Volta a distribuir os objetos pelas células da grelha.
@@ -207,7 +218,7 @@ impl Mapa {
     }
 
     pub fn alvo(&self, x: i32, y: i32) -> Rgb {
-        self.imagem.rgb[y as usize * self.imagem.largura + x as usize].map(f32::from)
+        self.alvo[y as usize * self.imagem.largura + x as usize]
     }
 
     pub fn conta(&self, x: i32, y: i32) -> bool {
@@ -238,7 +249,7 @@ impl Mapa {
                     let lisa = (0..9).all(|i| puras[(y + i / 3 - 1) * l + x + i % 3 - 1] == Some(p));
                     let lista = &mut saida.entry(p).or_default()[usize::from(!lisa)];
                     if lista.len() < 2000 || (x * 7 + y * 13) % 41 == 0 {
-                        lista.push(vista.mapa.imagem.rgb[gy as usize * vista.mapa.imagem.largura + gx as usize]);
+                        lista.push(vista.mapa.alvo(gx, gy).map(|v| v.round() as u8));
                     }
                 }
             }
@@ -272,8 +283,13 @@ impl Mapa {
         }
     }
 
-    /// O mapa desenhado com as cores da imagem.
+    /// O mapa desenhado como o programa de origem fez a imagem.
     pub fn desenhar(&self) -> Imagem {
+        self.nitidez.avivar(self.desenhar_simples())
+    }
+
+    /// O mapa desenhado com as cores da imagem, sem avivar os contornos.
+    pub fn desenhar_simples(&self) -> Imagem {
         let vista = self.vista();
         let partes: Vec<(Janela, Vec<Rgb>)> = self.janelas(500).par_iter()
             .map(|&j| (j, self.colorir(&vista.desenhar(j, None)))).collect();

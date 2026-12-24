@@ -17,7 +17,8 @@ Ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois.
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrcc)
+  --passos LETRAS        r: acerto fino; c: conferência e acerto do que mudou (por omissão, rrdrrccr);
+                         d: descobrir como a imagem foi feita; 1 a 8: subdivisões do píxel
   --saida FICHEIRO       mapa .omap a criar
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -62,7 +63,7 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or("rrcc").chars() {
+    for passo in o.opcional("passos").unwrap_or("rrdrrccr").chars() {
         match passo {
             'r' => {
                 mapa.refinar(1, None, &fixo);
@@ -73,6 +74,13 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
             '1'..='8' => mapa.amostrar(passo as usize - '0' as usize, passo < '4'),
+            'd' => {
+                for (fino, inteiros, nitidez, exatos) in mapa.reconhecer_desenho() {
+                    println!("         {fino} por {fino}{}: {exatos:.1} % das orlas exatas, avivamento {:.3} {:.3}",
+                        if inteiros { ", traços inteiros" } else { "" }, nitidez.lados, nitidez.cantos);
+                }
+                mapa.aprender_cores();
+            }
             p => return Err(format!("Passo desconhecido: {p}")),
         }
         mostrar(&mapa, &passo.to_string());

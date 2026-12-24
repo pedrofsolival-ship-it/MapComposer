@@ -7,6 +7,7 @@ pub mod desenho;
 pub mod geometria;
 pub mod mapa;
 pub mod medida;
+pub mod nitidez;
 pub mod omap;
 pub mod refino;
 pub mod simbolos;
