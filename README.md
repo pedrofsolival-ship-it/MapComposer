@@ -106,7 +106,7 @@ O ciclo do passo `z` ajusta-se com um último argumento, por exemplo `"niveis=1,
 | Ajuste | O que é | Por omissão |
 | --- | --- | --- |
 | niveis | Divisões de lado de cada píxel, em cada leitura (de 1 a 8; 0 para não reler) | 1,2 |
-| hipoteses | Outras soluções que se experimentam por objeto: outro símbolo, linhas unidas ou partidas | 4 |
+| hipoteses | Outras soluções que se experimentam por objeto: outro símbolo, linhas unidas ou partidas | 0 (4 na ISSprOM) |
 | voltas | Vezes, no máximo, que se procuram e releem as zonas | 4 |
 | diferenca | Diferença de cor de um píxel errado (0 a 255) | 90 |
 | minimo | Píxeis errados e seguidos que fazem uma zona | 8 |

@@ -42,6 +42,12 @@ pub const PASSOS: &str = "rrdrzjscapfzjcapfmpmp";
 /// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
 const TEMPOS: [f64; 22] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0, 40.0, 7.0, 40.0, 7.0];
 
+/// Os ajustes do ciclo na ISOM. Sem as hipóteses de outro símbolo: um só traço de um caminho 504 é igual a uma estrada
+/// 503, e a imagem não os distingue.
+pub fn ciclo() -> Ciclo {
+    Ciclo { hipoteses: 0, ..Ciclo::default() }
+}
+
 /// Uma imagem convertida.
 pub struct Convertido {
     /// Os símbolos com as medidas da norma.
@@ -66,7 +72,7 @@ impl Convertido {
 
 /// Converte uma imagem. Sem passos, fica só o reconhecimento; com eles, usa `ficheiro` pelo meio.
 pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ficheiro: &Path) -> Result<Convertido, String> {
-    converter_com(original, simbolos, ppp, escala, passos, &Ciclo::default(), ficheiro)
+    converter_com(original, simbolos, ppp, escala, passos, &ciclo(), ficheiro)
 }
 
 /// Como `converter_imagem`, com outros ajustes para o ciclo que relê as zonas problemáticas.
