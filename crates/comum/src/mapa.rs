@@ -150,6 +150,12 @@ impl Mapa {
         self.preparar();
     }
 
+    /// Dá aos traços com esta largura ou mais, em nós da grelha, a grossura da pena do Windows; zero deixa de o fazer.
+    pub fn engrossar_com_a_direcao(&mut self, largura: i32) {
+        self.desenhador.pena = largura;
+        self.preparar();
+    }
+
     /// Passa a desenhar com os pontos nos nós da grelha e a pena do Windows, ou deixa de o fazer. Só tem efeito quando
     /// os traços têm larguras inteiras.
     pub fn por_nos_nos(&mut self, sim: bool) {

@@ -25,6 +25,9 @@ fn correr() -> Result<(), String> {
     let Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i } = c;
     let d = desenho::Desenho::novo(&igual, &paleta).imagem(&objetos, i.w, i.h);
     let d = imagem::avivar(&d, k);
+    if std::env::var("VER").is_ok() {
+        gravar(&igual.preencher(&objetos)?, Path::new(&format!("{saida}-igual.omap")))?;
+    }
     let todas = desenho::diferenca(&original, &d);
     let falhas = (todas.0.menos(&tramas), todas.1.menos(&tramas));
     println!("Diferença para a imagem: {:.3}%; sem as tramas de linhas: {:.3}%", desenho::erro(&original, &d, &todas), desenho::erro(&original, &d, &falhas));

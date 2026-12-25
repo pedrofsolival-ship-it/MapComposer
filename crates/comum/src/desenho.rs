@@ -257,13 +257,16 @@ pub struct Desenhador {
     pub grao: f64,
     /// Se verdadeiro, os pontos ficam em nós dessa grelha e os traços têm as margens que a pena do Windows lhes dá.
     pub inteiro: bool,
+    /// Se não for zero, os traços com esta largura ou mais, em nós da grelha, engrossam e estreitam com a direção como
+    /// os da pena do Windows, mesmo com os pontos fora dos nós.
+    pub pena: i32,
     /// Prioridades das tintas transparentes, a partir do primeiro bit; VAZIO nas que não se usam.
     pub transparentes: [u8; 8],
 }
 
 impl Desenhador {
     pub fn novo(ppp: f64) -> Self {
-        Desenhador { k: ppp / 25400.0, grao: 0.0, inteiro: false, transparentes: [VAZIO as u8; 8] }
+        Desenhador { k: ppp / 25400.0, grao: 0.0, inteiro: false, pena: 0, transparentes: [VAZIO as u8; 8] }
     }
 
     /// O nó da grelha mais próximo: as coordenadas inteiras do desenho com que a imagem foi feita.
@@ -441,7 +444,16 @@ impl Desenhador {
         let segmentos = if fechado { n } else { n - 1 };
         let meia = largura / 2.0;
         let u: Vec<Ponto> = (0..segmentos).map(|i| unitario(menos(p[(i + 1) % n], p[i]))).collect();
+        let pena = if self.grao > 0.0 { (largura / self.grao).round() as i32 } else { 0 };
+        let meias: Vec<f64> = u.iter().map(|&u| {
+            if self.pena == 0 || pena < self.pena {
+                return meia;
+            }
+            let v = caneta::vetor(pena, u).map(f64::from);
+            (u[0] * v[1] - u[1] * v[0]).abs() * self.grao / 2.0
+        }).collect();
         for i in 0..segmentos {
+            let meia = meias[i];
             let (mut a, mut b) = (p[i], p[(i + 1) % n]);
             if ponta == Ponta::Quadrada && !fechado {
                 if i == 0 {
@@ -457,6 +469,7 @@ impl Desenhador {
         for i in 0..segmentos {
             let j = if i + 1 < segmentos { i + 1 } else if fechado { 0 } else { break };
             let (q, a, b) = (p[(i + 1) % n], u[i], u[j]);
+            let meia = (meias[i] + meias[j]) / 2.0;
             // Entre dois segmentos quase alinhados, a falha não chega a uma subdivisão.
             if norma(menos(a, b)) * meia * (FINO as f64) < 0.15 {
                 continue;

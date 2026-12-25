@@ -130,6 +130,9 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                     eprintln!("  {fino} por {fino}, traços inteiros: {inteiros}, avivamento {:.3} {:.3}, {exatos:.1} % exatas", nitidez.lados, nitidez.cantos);
                 }
                 m.aprender_cores();
+                // Nas imagens feitas no Windows, a pena dos traços finos não se distingue da de largura certa: as curvas
+                // são muitos segmentos pequenos, e as diferenças entre eles anulam-se.
+                m.engrossar_com_a_direcao(8);
             }
             'n' | 'N' => m.por_nos_nos(p == 'n'),
             'g' => {
