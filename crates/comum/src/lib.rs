@@ -15,6 +15,7 @@ pub mod grelha;
 pub mod icone;
 mod emendar;
 mod juntar;
+pub mod lote;
 pub mod manchas;
 pub mod mapa;
 mod mascara;
