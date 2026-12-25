@@ -35,5 +35,6 @@ pub mod resolucao;
 mod riscos;
 pub mod rochas;
 pub mod simbolos;
+pub mod tramas;
 mod unir;
 pub mod vetor;
