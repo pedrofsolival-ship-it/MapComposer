@@ -61,9 +61,6 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --zonas FICHEIRO       JSON com as zonas que o ciclo não resolveu, das piores para as melhores, em píxeis da imagem
   --relatorio N          os N símbolos com mais erro";
 
-/// O conjunto de símbolos que o conversor traz.
-const SIMBOLOS: &[u8] = include_bytes!("../../issprom/simbolos/issprom-2019-4000.omap");
-
 struct Opcoes(HashMap<String, String>);
 
 impl Opcoes {
@@ -171,7 +168,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     let ppp = o.ppp()?;
     let mut ficheiro = match o.opcional("simbolos") {
         Some(caminho) => Ficheiro::abrir(caminho)?,
-        None => Ficheiro::ler(SIMBOLOS).map_err(|e| format!("Conjunto de símbolos do conversor: {e}"))?,
+        None => Ficheiro::ler(mapcomposer_issprom::SIMBOLOS).map_err(|e| format!("Conjunto de símbolos do conversor: {e}"))?,
     };
     mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
@@ -189,23 +186,6 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     } else {
         ficheiro.gravar(saida, &objetos, ppp)
     }
-}
-
-/// O erro com que se reconhece uma imagem com uma resolução; infinito se não se reconhecer nada.
-fn erro_com(imagem: &Imagem, ppp: f64) -> f64 {
-    let medido = || -> Resultado<f64> {
-        let mut ficheiro = Ficheiro::ler(SIMBOLOS)?;
-        mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
-        let achado = mapcomposer_issprom::reconhecer::reconhecer(imagem, ppp, &mut ficheiro)?;
-        let conta = achado.tramas.v.iter().map(|t| !t).collect();
-        let copia = Imagem { largura: imagem.largura, altura: imagem.altura, rgb: imagem.rgb.clone() };
-        let mut mapa = Mapa::novo(copia, Some(conta), ficheiro.conjunto.clone(), &achado.objetos, ppp)?;
-        mapa.aprender_cores();
-        mapa.refinar(1, None, &fixo);
-        Ok(medir(&mapa, &mapa.desenhar()).erro)
-    };
-    // Com uma resolução absurda, o reconhecimento pode parar a meio.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(medido)).ok().and_then(Result::ok).unwrap_or(f64::INFINITY)
 }
 
 /// Passa um mapa OMAP para o formato OCAD.

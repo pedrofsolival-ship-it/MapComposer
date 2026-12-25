@@ -77,7 +77,7 @@ pub fn e_relatorio(caminho: &Path) -> bool {
 
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
     let (inteira, ppp) = ler_imagem(caminho)?;
-    let passo = if ppp.is_none() { crate::resolucao::passo(&inteira) } else { None };
+    let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&inteira) } else { None };
     Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp, passo })
 }
 

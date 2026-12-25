@@ -81,6 +81,7 @@ pub enum Icone {
     Inteiro,
     Zona,
     Converter,
+    Pasta,
     Gravar,
     Erro,
 }
@@ -96,6 +97,7 @@ impl Icone {
             Icone::Diminuir => ("diminuir", "M7.500 3a4.500 4.500 0 1 0 0 9a4.500 4.500 0 1 0 0-9M11 11l4 4M5.500 7.500h4"),
             Icone::Zona => ("zona", "M3 5V3h2M8 3h2M13 3h2v2M15 8v2M15 13v2h-2M10 15H8M5 15H3v-2M3 10V8"),
             Icone::Converter => ("converter", "M3 6h10l-3-3M15 12H5l3 3"),
+            Icone::Pasta => ("pasta", "M2 14V4h5l1.500 2H16v8zM5 10h6l-2-2M11 10l-2 2"),
             Icone::Gravar => ("gravar", "M3 3h9l3 3v9H3zM6 3v4h5V3M6 15v-5h6v5"),
             Icone::Erro => ("erro", "M4 16V2.500h10l-2.500 3.500 2.500 3.500H4"),
             Icone::Inteiro => ("inteiro", "M3 7V3h4M11 3h4v4M15 11v4h-4M7 15H3v-4"),

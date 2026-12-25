@@ -1,4 +1,4 @@
-use mapcomposer_isom::{converter_com, desenho, imagem, omap::*, Convertido};
+use mapcomposer_isom::{converter_com, desenho, imagem, omap::*, Comparado, Convertido};
 use std::path::Path;
 use std::time::Instant;
 
@@ -23,14 +23,11 @@ fn correr() -> Result<(), String> {
     let ficheiro = format!("{saida}.omap");
     let c = converter_com(&original, Path::new(simbolos), ppp, escala, passos, &ciclo, Path::new(&ficheiro))?;
     gravar(&c.modelo.preencher(&c.objetos)?, Path::new(&ficheiro))?;
-    let Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i } = c;
-    let d = desenho::Desenho::novo(&igual, &paleta).imagem(&objetos, i.w, i.h);
-    let d = imagem::avivar(&d, k);
+    let Comparado { desenho: d, todas, falhas } = c.comparar(&original);
+    let Convertido { modelo, igual, objetos, tramas, limpa: i, .. } = c;
     if std::env::var("VER").is_ok() {
         gravar(&igual.preencher(&objetos)?, Path::new(&format!("{saida}-igual.omap")))?;
     }
-    let todas = desenho::diferenca(&original, &d);
-    let falhas = (todas.0.menos(&tramas), todas.1.menos(&tramas));
     println!("Diferença para a imagem: {:.3}%; sem as tramas de linhas: {:.3}%", desenho::erro(&original, &d, &todas), desenho::erro(&original, &d, &falhas));
     match modelo.para_ocad(&objetos, [i.w as f64 / 2.0, i.h as f64 / 2.0], true)? {
         Some(m) => gravar(&m, Path::new(&format!("{saida}-ocad.omap")))?,

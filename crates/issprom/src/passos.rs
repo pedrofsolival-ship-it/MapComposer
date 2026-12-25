@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use mapcomposer_comum::mapa::{Imagem, Mapa};
+use mapcomposer_comum::medida::medir;
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
 use mapcomposer_comum::progresso;
 use mapcomposer_comum::reler::Ciclo;
@@ -12,14 +13,34 @@ use crate::{escolher_brancos, fixo, norma, reconhecer};
 
 /// Os passos de uma conversão completa.
 pub const PASSOS: &str = "rrdtrscrca";
+/// Os mesmos, com o remate rápido.
+pub const PASSOS_RAPIDOS: &str = "rrdtrscrcA";
 /// O remate, o passo a: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
 const EXATO: &str = "usqfzGzu";
 const APROXIMADO: &str = "urpepfzru";
 /// Os mesmos, no passo A, sem o que mais demora para o pouco que melhora: a última procura e os polimentos.
 const EXATO_RAPIDO: &str = "usqfzu";
 const APROXIMADO_RAPIDO: &str = "urefu";
-/// Quanto demora cada um, e antes deles o reconhecimento, em segundos: medido numa zona de 1200 x 675 píxeis.
-const TEMPOS: [f64; 11] = [2.0, 2.2, 1.7, 0.5, 0.4, 1.6, 0.6, 9.8, 1.8, 6.2, 45.0];
+/// Quanto demora o reconhecimento, em segundos: medido, como os passos, numa zona muito cheia de 700 x 700 píxeis.
+const RECONHECER: f64 = 1.5;
+
+/// Quanto demora cada passo, em segundos.
+fn tempo(passo: char) -> f64 {
+    match passo {
+        'a' => EXATO.chars().map(tempo).sum(),
+        'A' => EXATO_RAPIDO.chars().map(tempo).sum(),
+        'q' => 47.0,
+        'G' => 40.0,
+        'z' => 13.0,
+        'e' => 12.0,
+        'p' => 8.0,
+        'c' => 4.5,
+        'f' => 1.1,
+        'r' => 1.0,
+        'd' | 's' | 't' => 0.4,
+        _ => 0.2,
+    }
+}
 
 /// Curvas de nível, água e vegetação: o que na natureza não faz bicos. Os números são os mesmos nas duas normas.
 fn natural(codigo: &str) -> bool {
@@ -124,27 +145,36 @@ fn nome(passo: char) -> &'static str {
         'u' => "Unir as curvas de nível",
         'e' => "Endireitar as linhas",
         'a' | 'A' => "Rematar",
+        'f' => "Acrescentar o que falta",
+        'z' => "Reler as zonas problemáticas",
+        'q' | 'G' => "Procurar o sítio certo de cada vértice",
         'p' => "Afinar as posições",
         _ => "Aproximar da imagem",
     }
 }
 
-/// Converte uma imagem. As medidas próprias dela ficam nos símbolos do ficheiro.
-pub fn converter(imagem: Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resultado<Vec<Objeto>> {
-    let total: f64 = TEMPOS.iter().sum();
-    let ate = |n: usize| TEMPOS[..n].iter().sum::<f64>() / total;
-    progresso::etapa("Reconhecer os símbolos", 0.0, ate(1));
+/// Converte uma imagem. As medidas próprias dela ficam nos símbolos do ficheiro. Devolve também o erro, em percentagem.
+pub fn converter(imagem: Imagem, ppp: f64, ficheiro: &mut Ficheiro, passos: &str, ciclo: &Ciclo) -> Resultado<(Vec<Objeto>, f64)> {
+    let total = RECONHECER + passos.chars().map(tempo).sum::<f64>();
+    let mut feito = RECONHECER / total;
+    progresso::etapa("Reconhecer os símbolos", 0.0, feito);
     preparar(ficheiro)?;
     let achado = reconhecer::reconhecer(&imagem, ppp, ficheiro)?;
     let conta = achado.tramas.v.iter().map(|t| !t).collect();
     let mut mapa = Mapa::novo(imagem, Some(conta), ficheiro.conjunto.clone(), &achado.objetos, ppp)?;
     mapa.aprender_cores();
-    for (n, passo) in PASSOS.chars().enumerate() {
-        progresso::etapa(nome(passo), ate(n + 1), ate(n + 2));
-        let mut faltam: Vec<char> = vec![passo];
-        while let Some(passo) = faltam.pop() {
-            faltam.extend(dar(passo, &mut mapa, ficheiro, &Ciclo::default(), &|_| {})?.chars().rev());
+    // Cada passo com a parte da conversão que ocupa; os do remate repartem a dele.
+    let mut faltam: Vec<(char, f64)> = passos.chars().rev().map(|p| (p, tempo(p) / total)).collect();
+    while let Some((passo, parte)) = faltam.pop() {
+        progresso::etapa(nome(passo), feito, feito + parte);
+        let outros = dar(passo, &mut mapa, ficheiro, ciclo, &|_| {})?;
+        if outros.is_empty() {
+            feito += parte;
+        } else {
+            let todos: f64 = outros.chars().map(tempo).sum();
+            faltam.extend(outros.chars().rev().map(|p| (p, parte * tempo(p) / todos)));
         }
     }
-    Ok(mapa.objetos())
+    let erro = medir(&mapa, &mapa.desenhar()).erro;
+    Ok((mapa.objetos(), erro))
 }

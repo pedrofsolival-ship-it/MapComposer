@@ -39,8 +39,25 @@ fn ampliacao(u: f64) -> f64 {
 
 /// Os passos do acerto de uma conversão completa.
 pub const PASSOS: &str = "rrdrzjscapfzjcapfkmpmpl";
-/// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
-const TEMPOS: [f64; 23] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0, 40.0, 7.0, 40.0, 7.0, 0.5];
+/// Os mesmos, sem reler as zonas problemáticas nem procurar sair dos patamares: o que mais demora para o que melhora.
+pub const PASSOS_RAPIDOS: &str = "rrdrjscapjcapfkpl";
+/// Quanto demora o reconhecimento, em segundos: medido, como os passos, no mapa de Mira Norte.
+const RECONHECER: f64 = 14.0;
+
+/// Quanto demora cada passo, em segundos.
+fn tempo(passo: char) -> f64 {
+    match passo {
+        'z' => 95.0,
+        'm' => 40.0,
+        'a' => 30.0,
+        'p' => 20.0,
+        'c' => 8.0,
+        'r' => 5.0,
+        'd' => 5.0,
+        'f' | 'k' | 's' => 2.0,
+        _ => 1.0,
+    }
+}
 
 /// Os ajustes do ciclo na ISOM. Sem as hipóteses de outro símbolo: um só traço de um caminho 504 é igual a uma estrada
 /// 503, e a imagem não os distingue.
@@ -62,7 +79,22 @@ pub struct Convertido {
     pub limpa: imagem::Imagem,
 }
 
+/// O desenho do mapa, com o mesmo avivamento da imagem, e as diferenças para ela fora das tramas.
+pub struct Comparado {
+    pub desenho: imagem::Imagem,
+    pub todas: (imagem::Mascara, imagem::Mascara),
+    pub falhas: (imagem::Mascara, imagem::Mascara),
+}
+
 impl Convertido {
+    pub fn comparar(&self, original: &imagem::Imagem) -> Comparado {
+        let d = desenho::Desenho::novo(&self.igual, &self.paleta).imagem(&self.objetos, original.w, original.h);
+        let desenho = imagem::avivar(&d, self.avivamento);
+        let todas = desenho::diferenca(original, &desenho);
+        let falhas = (todas.0.menos(&self.tramas), todas.1.menos(&self.tramas));
+        Comparado { desenho, todas, falhas }
+    }
+
     /// Fica só o que está na caixa, em píxeis; o que passa a margem é cortado por ela.
     pub fn recortar(&mut self, caixa: &Caixa) {
         let objetos = std::mem::take(&mut self.objetos).into_iter().map(acerto::escrever).collect();
@@ -78,8 +110,10 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
 /// Como `converter_imagem`, com outros ajustes para o ciclo que relê as zonas problemáticas.
 pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ciclo: &Ciclo, ficheiro: &Path) -> Result<Convertido, String> {
     use morfologia::dilatar;
-    let total: f64 = TEMPOS.iter().sum();
-    let ate = |n: usize| TEMPOS[..n.min(TEMPOS.len())].iter().sum::<f64>() / total;
+    let ate = |n: usize| {
+        let soma = |n: usize| passos.chars().take(n).map(tempo).sum::<f64>();
+        if n == 0 { 0.0 } else { (RECONHECER + soma(n - 1)) / (RECONHECER + soma(usize::MAX)) }
+    };
     progresso::etapa("Reconhecer os símbolos", 0.0, ate(1));
     let k = imagem::avivamento(original);
     let i = imagem::desavivar(original, k);

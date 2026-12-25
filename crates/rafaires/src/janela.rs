@@ -12,13 +12,16 @@ use mapcomposer_comum::geometria::{Caixa, Ponto};
 use crate::resolucao::{entre_linhas, pontos_por_polegada};
 use crate::abrir::{self, ImagemAberta, MapaAberto};
 use crate::alinhar::{encaixar, Encaixe};
-use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma};
+use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma, Repasse};
 use crate::desenhar::{Desenhista, Pedido};
 use crate::relatorio::{DaConversao, DaImagem, Relatorio, TipoDeErro};
 use crate::tema::{self, forte, Icone};
 use crate::vista::Vista;
 
 mod erros;
+mod pasta;
+
+use pasta::{campo_da_resolucao, campos_da_norma, campos_do_repasse, OpcoesDaPasta, Pasta};
 
 /// Quando nem a imagem nem o mapa dizem a resolução.
 const PPP_POR_OMISSAO: f64 = 300.0;
@@ -42,6 +45,8 @@ pub enum Tipo {
     Relatorio,
     /// Onde gravar o relatório de erros.
     Exportar,
+    /// Uma pasta de imagens a converter.
+    Pasta,
 }
 
 /// O que os fios à parte entregam.
@@ -87,6 +92,13 @@ pub struct Janela {
     pub conversao: Option<EmCurso>,
     pub convertida: Option<Convertida>,
     gravada: bool,
+    /// A pasta que se está a converter, ou a última que se converteu.
+    pasta: Option<Pasta>,
+    /// Mostra-se a tabela da pasta, em vez da imagem e do mapa.
+    ver_pasta: bool,
+    opcoes_da_pasta: Option<OpcoesDaPasta>,
+    /// Como se converteu o mapa aberto, se veio da tabela da pasta.
+    da_pasta: Option<Definicoes>,
     pub relatorio: Relatorio,
     a_assinalar: bool,
     /// Número do ponto do relatório que está escolhido.
@@ -167,7 +179,7 @@ impl Janela {
             erro: None,
             escolher: None,
             sobre: false,
-            definicoes: Definicoes { norma: Norma::Sprint, escala: 4000, ppp: PPP_POR_OMISSAO, zona: None },
+            definicoes: Definicoes::novas(Norma::Sprint, 4000, PPP_POR_OMISSAO),
             opcoes: false,
             zona: None,
             a_selecionar: false,
@@ -175,6 +187,10 @@ impl Janela {
             conversao: None,
             convertida: None,
             gravada: true,
+            pasta: None,
+            ver_pasta: false,
+            opcoes_da_pasta: None,
+            da_pasta: None,
             relatorio: Relatorio::default(),
             a_assinalar: false,
             escolhido: None,
@@ -207,6 +223,10 @@ impl Janela {
     }
 
     pub fn abrir(&mut self, ctx: &egui::Context, caminho: PathBuf) {
+        if caminho.is_dir() {
+            self.pedir_pasta(caminho);
+            return;
+        }
         if self.conversao.is_some() {
             self.aviso = "Espere que a conversão acabe, ou cancele-a, para abrir outro ficheiro.".into();
             return;
@@ -220,6 +240,8 @@ impl Janela {
             self.abrir_relatorio(&caminho);
             return;
         }
+        self.ver_pasta = false;
+        self.da_pasta = None;
         self.aviso = format!("A abrir {}", caminho.file_name().unwrap_or_default().to_string_lossy());
         if abrir::e_mapa(&caminho) {
             self.trabalhar(ctx, move || Chegada::Mapa(sem_panico(|| abrir::mapa(&caminho))));
@@ -249,12 +271,13 @@ impl Janela {
             // Os pontos ficam se a imagem for a mesma.
             Pendente::Abrir(c) => (true, self.imagem.as_ref().is_none_or(|i| i.caminho != *c)),
         };
-        [*p == Pendente::Sair && self.conversao.is_some(), mapa && !self.gravada, relatorio && self.relatorio.por_exportar]
+        [*p == Pendente::Sair && !self.livre(), mapa && !self.gravada, relatorio && self.relatorio.por_exportar]
     }
 
     fn fechar_mapa(&mut self) {
         self.mapa = None;
         self.convertida = None;
+        self.da_pasta = None;
         self.gravada = true;
         self.vez += 1;
     }
@@ -324,6 +347,7 @@ impl Janela {
             }
         }
         self.seguir_conversao(ctx);
+        self.seguir_pasta(ctx);
         while let Ok(r) = self.desenhista.respostas.try_recv() {
             let mut antigas = self.desenho.take().map(|d| d.texturas).unwrap_or_default();
             // Ampliada, cada píxel do desenho vale um do ecrã; só enquanto se amplia é que se estica.
@@ -353,7 +377,7 @@ impl Janela {
     }
 
     fn teclas(&mut self, ctx: &egui::Context) {
-        if self.erro.is_some() || self.sobre || self.opcoes || self.pendente.is_some() {
+        if self.erro.is_some() || self.sobre || self.opcoes || self.opcoes_da_pasta.is_some() || self.pendente.is_some() {
             return;
         }
         let [imagem, mapa, gravar] = ctx.input_mut(|i| [Key::O, Key::M, Key::S].map(|t| i.consume_shortcut(&atalho(t))));
@@ -366,7 +390,7 @@ impl Janela {
             return;
         }
         let meio = self.painel.map(|v| v / 2.0);
-        let livre = self.imagem.is_some() && self.conversao.is_none();
+        let livre = self.imagem.is_some() && self.livre();
         let assinalar = self.pode_assinalar();
         ctx.input(|i| {
             if i.modifiers.command || i.modifiers.alt {
@@ -412,17 +436,23 @@ impl Janela {
         } else if self.imagem.is_some() && (self.zona.is_some() || self.a_selecionar) || !self.gravada {
             Panel::bottom("zona").frame(faixa(tema::ATIVO, 10, 5)).show(ui, |ui| self.faixa_da_zona(ui));
         }
-        if (self.a_assinalar || !self.relatorio.pontos.is_empty()) && ui.available_width() > 500.0 {
+        if self.pasta.is_some() {
+            Panel::bottom("pasta").frame(faixa(tema::PAINEL, 10, 6)).show(ui, |ui| self.faixa_da_pasta(ui));
+        }
+        let tabela = self.ver_pasta && self.pasta.is_some();
+        if !tabela && (self.a_assinalar || !self.relatorio.pontos.is_empty()) && ui.available_width() > 500.0 {
             Panel::right("erros").default_size(290.0).size_range(230.0..=460.0).resizable(true)
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.painel_dos_erros(ui));
         }
         // Numa janela estreita, o mapa precisa do espaço todo.
-        if self.painel_lateral && ui.available_width() > 700.0 {
+        if !tabela && self.painel_lateral && ui.available_width() > 700.0 {
             Panel::left("lateral").default_size(300.0).size_range(210.0..=460.0).resizable(true)
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.lateral(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(tema::RISCO)).show(ui, |ui| {
-            if self.imagem.is_none() && self.mapa.is_none() {
+            if tabela {
+                self.tabela_da_pasta(ui);
+            } else if self.imagem.is_none() && self.mapa.is_none() {
                 self.vazio(ui);
             } else {
                 self.paineis(ui);
@@ -430,6 +460,7 @@ impl Janela {
         });
         self.mensagens(&ctx);
         self.opcoes(&ctx);
+        self.mostrar_opcoes_da_pasta(&ctx);
         self.despedida(&ctx);
     }
 
@@ -498,7 +529,7 @@ impl Janela {
             });
             ui.menu_button("Mapa", |ui| {
                 ui.set_min_width(220.0);
-                let pronta = self.imagem.is_some() && livre;
+                let pronta = self.imagem.is_some() && self.livre();
                 if item(ui, pronta, "Selecionar zona", "Z") {
                     self.a_selecionar = true;
                 }
@@ -510,6 +541,9 @@ impl Janela {
                 }
                 if item(ui, pronta, "Converter...", "C") {
                     self.pedir_opcoes();
+                }
+                if item(ui, self.livre(), "Converter pasta...", "") {
+                    self.escolher = Some(Tipo::Pasta);
                 }
                 ui.separator();
                 if item(ui, ambos, "Acertar com a imagem", "") {
@@ -565,12 +599,15 @@ impl Janela {
                 self.escolher = Some(Tipo::Gravar);
             }
             ui.separator();
-            let pronta = self.imagem.is_some() && self.conversao.is_none();
+            let pronta = self.imagem.is_some() && self.livre();
             if botao(ui, Icone::Zona, "Selecionar zona", "Desenhar um retângulo na imagem, para converter só essa parte (Z)", self.a_selecionar, pronta) {
                 self.a_selecionar = !self.a_selecionar;
             }
             if botao(ui, Icone::Converter, "Converter", "Converter a zona ou a imagem inteira (C)", false, pronta) {
                 self.pedir_opcoes();
+            }
+            if botao(ui, Icone::Pasta, "Converter pasta", "Converter todas as imagens de uma pasta", false, self.livre()) {
+                self.escolher = Some(Tipo::Pasta);
             }
             if botao(ui, Icone::Erro, "Assinalar erro", "Marcar no mapa os sítios com erro, para o relatório (E)", self.a_assinalar, self.pode_assinalar()) {
                 self.trocar_assinalar();
@@ -713,7 +750,7 @@ impl Janela {
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_center_size(area.center(), egui::vec2(380.0, 130.0).min(area.size()))), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(forte("Abra a imagem do mapa a converter (PNG ou JPEG)").size(15.0));
-                ui.label(egui::RichText::new("Também pode arrastar o ficheiro para esta janela, ou abrir um mapa já convertido (.omap).").color(tema::FRACO));
+                ui.label(egui::RichText::new("Também pode arrastar para esta janela o ficheiro, ou uma pasta inteira de imagens, ou abrir um mapa já convertido (.omap).").color(tema::FRACO));
             });
         });
     }
@@ -900,12 +937,14 @@ impl Janela {
             Retangulo { x0, y0, x1, y1 }
         });
         self.definicoes.zona = zona;
+        // Uma resolução só calculada confirma-se antes de converter.
+        let confirmar = self.calculada && self.definicoes.norma == Norma::Sprint;
+        let pedidas = Definicoes { ppp: if confirmar { 0.0 } else { self.definicoes.ppp }, ..self.definicoes };
         let avisar = ctx.clone();
-        match EmCurso::comecar(&i.caminho, self.definicoes, move || avisar.request_repaint()) {
+        match EmCurso::comecar(&i.caminho, pedidas, move || avisar.request_repaint()) {
             Ok(c) => {
                 self.aviso = if zona.is_some() { "A converter a zona escolhida".into() } else { format!("A converter {}", i.nome) };
                 self.conversao = Some(c);
-                self.usada = Some(self.definicoes.ppp);
             }
             Err(e) => self.erro = Some(("A conversão não começou", e)),
         }
@@ -923,7 +962,10 @@ impl Janela {
                 self.erro = Some(("Não foi possível converter", e));
             }
             Ok(c) => {
-                self.aviso = format!("Conversão terminada em {}. {}", tempo(c.demorou), c.aviso.as_deref().unwrap_or("Falta gravar o mapa."));
+                let m = &c.medida;
+                self.usada = Some(c.definicoes.ppp);
+                self.aviso = format!("Conversão terminada em {}: {} % de erro, {} objetos, {} ppp. {}", tempo(c.demorou), decimal(m.erro, 2), m.objetos,
+                    decimal(c.definicoes.ppp, 1), c.aviso.as_deref().unwrap_or("Falta gravar o mapa."));
                 let n = &self.imagem.as_ref().unwrap().niveis[0];
                 let encaixe = Encaixe { ppp: c.definicoes.ppp, desvio: conversao::canto(&c.definicoes, n.largura, n.altura) };
                 let (caminho, nome) = (conversao::ficheiro(&c.pasta.0, "omap"), format!("{} (convertido)", self.nome_da_imagem()));
@@ -1056,25 +1098,9 @@ impl Janela {
                 ui.add(egui::Label::new(&i.nome).truncate());
                 ui.end_row();
                 let d = &mut self.definicoes;
-                let r = ui.label("Tipo de mapa");
-                egui::ComboBox::from_id_salt("norma").selected_text(d.norma.nome()).width(230.0).show_ui(ui, |ui| {
-                    for n in Norma::TODAS {
-                        if ui.selectable_value(&mut d.norma, n, n.nome()).changed() {
-                            d.escala = n.escalas()[0];
-                        }
-                    }
-                }).response.labelled_by(r.id);
-                ui.end_row();
-                let r = ui.label("Escala");
-                egui::ComboBox::from_id_salt("escala").selected_text(format!("1:{}", d.escala)).width(230.0).show_ui(ui, |ui| {
-                    for &e in d.norma.escalas() {
-                        ui.selectable_value(&mut d.escala, e, format!("1:{e}"));
-                    }
-                }).response.labelled_by(r.id);
-                ui.end_row();
+                campos_da_norma(ui, d);
                 let r = ui.label("Resolução");
-                let mudou = ui.add(egui::DragValue::new(&mut d.ppp).range(50.0..=2400.0).speed(0.5).suffix(" ppp").max_decimals(1)
-                    .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().trim_end_matches("ppp").trim().replace(',', ".").parse().ok())).labelled_by(r.id).changed();
+                let mudou = campo_da_resolucao(ui, &mut d.ppp).labelled_by(r.id).changed();
                 self.calculada &= !mudou;
                 ui.end_row();
                 ui.label("Parte");
@@ -1091,7 +1117,10 @@ impl Janela {
                     d.ppp = pontos_por_polegada(passo, d.norma, d.escala);
                 }
                 ui.label(egui::RichText::new(format!("O ficheiro da imagem não diz a resolução. O valor foi calculado pelas linhas de norte, que neste tipo de \
-                    mapa e nesta escala ficam a {} mm umas das outras. Confirme o tipo e a escala.", decimal(entre_linhas(d.norma, d.escala), 0))).color(tema::FRACO));
+                    mapa e nesta escala costumam ficar a {} mm umas das outras. Confirme o tipo e a escala.", decimal(entre_linhas(d.norma, d.escala), 0))).color(tema::FRACO));
+                if d.norma == Norma::Sprint {
+                    ui.label(egui::RichText::new("Antes de converter, o programa confirma-o pelo tamanho dos símbolos e corrige-o se for preciso.").color(tema::FRACO));
+                }
                 ui.add_space(4.0);
             } else if i.ppp.is_none() {
                 ui.colored_label(tema::ATENCAO, "O ficheiro da imagem não diz a resolução. Confirme o valor: com um valor errado, os símbolos são mal lidos.");
@@ -1101,7 +1130,8 @@ impl Janela {
                 ui.label(egui::RichText::new("Uma imagem inteira pode demorar vários minutos, ou mais de meia hora se for grande. Para ver depressa o resultado, \
                     escolha primeiro uma zona. Os textos e os logótipos fora do mapa também são lidos como símbolos.").color(tema::FRACO));
             }
-            ui.add_space(10.0);
+            ui.add_space(6.0);
+            campos_do_repasse(ui, &mut self.definicoes);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 fechar = ui.button("Fechar").clicked();
                 comecar = ui.add(egui::Button::new("Converter").fill(tema::ATIVO)).clicked();
@@ -1134,6 +1164,7 @@ impl Janela {
                 }));
                 ui.add_space(6.0);
                 let perde = match risco {
+                    [true, false, false] if self.pasta_a_andar() => "os mapas a meio perdem-se; os já convertidos ficam gravados",
                     [true, _, false] => "a conversão perde-se",
                     [true, _, true] => "a conversão e o relatório de erros perdem-se",
                     [_, true, true] => "o mapa convertido e o relatório de erros perdem-se",
@@ -1159,6 +1190,7 @@ impl Janela {
                     if ui.button(nome).clicked() {
                         if a_meio {
                             self.conversao = None;
+                            self.parar_pasta();
                         }
                         self.gravada |= a_meio || mapa;
                         if relatorio {
@@ -1297,7 +1329,7 @@ mod testes {
     fn sem_ficheiros_diz_como_comecar() {
         let mut h = harness();
         h.run_steps(3);
-        h.get_by_label("Também pode arrastar o ficheiro para esta janela, ou abrir um mapa já convertido (.omap).");
+        h.get_by_label("Também pode arrastar para esta janela o ficheiro, ou uma pasta inteira de imagens, ou abrir um mapa já convertido (.omap).");
         assert!(h.get_by_label("Aumentar (+)").accesskit_node().is_disabled());
         h.get_by_label("Abrir imagem").click();
         h.run_steps(2);
@@ -1410,10 +1442,10 @@ mod testes {
         use std::os::unix::fs::PermissionsExt;
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let programa = std::env::temp_dir().join(format!("rafaires-falso-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let mapa = Path::new(env!("CARGO_MANIFEST_DIR")).join("simbolos/issprom-2019-4000.omap");
+        let mapa = Path::new(env!("CARGO_MANIFEST_DIR")).join("../issprom/simbolos/issprom-2019-4000.omap");
         std::fs::write(&programa, format!("#!/bin/sh\ncp '{}' \"$3/mapa.omap\"\nprintf ocd > \"$3/mapa.ocd\"\nprintf '{linhas}'\nexec sleep {espera}\n", mapa.display())).unwrap();
         std::fs::set_permissions(&programa, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let d = Definicoes { norma: Norma::Sprint, escala: 4000, ppp: 254.0, zona: None };
+        let d = Definicoes::novas(Norma::Sprint, 4000, 254.0);
         // Outro teste pode estar a criar um processo no instante em que o ficheiro se escreve.
         let c = (0..50).find_map(|_| {
             EmCurso::comecar_com(&programa, Path::new("nada.png"), d, || {}).map_err(|_| std::thread::sleep(Duration::from_millis(20))).ok()

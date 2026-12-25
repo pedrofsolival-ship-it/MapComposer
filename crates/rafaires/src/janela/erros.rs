@@ -80,7 +80,7 @@ impl Janela {
             self.aviso = "Carregue dentro da imagem para assinalar um erro.".into();
             return;
         }
-        let conversao = self.convertida.as_ref().map(|c| DaConversao::de(&c.definicoes));
+        let conversao = self.convertida.as_ref().map(|c| &c.definicoes).or(self.da_pasta.as_ref()).map(DaConversao::de);
         match self.relatorio.assinalar(em, &i, &m, self.encaixe, conversao) {
             Ok(n) => {
                 self.escolhido = Some(n);

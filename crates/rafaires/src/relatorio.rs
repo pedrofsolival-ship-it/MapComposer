@@ -100,6 +100,11 @@ pub struct DaConversao {
     pub ppp: f64,
     /// Sem zona, converteu-se a imagem inteira.
     pub zona_px: Option<[i32; 4]>,
+    /// Rápido ou final, e os ajustes do ciclo; os relatórios antigos não os dizem.
+    #[serde(default)]
+    pub modo: Option<String>,
+    #[serde(default)]
+    pub ciclo: Option<String>,
 }
 
 impl DaConversao {
@@ -109,6 +114,8 @@ impl DaConversao {
             escala: d.escala,
             ppp: d.ppp,
             zona_px: d.zona.map(|z| [z.x0, z.y0, z.x1, z.y1]),
+            modo: Some(if d.rapido { "rapido" } else { "final" }.into()),
+            ciclo: Some(d.repasse.escrever()),
         }
     }
 }
@@ -291,7 +298,7 @@ mod testes {
         let rgb = (0..200 * 150).map(|i| [(i % 200) as u8, (i / 200) as u8, 7]).collect();
         let imagem = ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![Imagem { largura: 200, altura: 150, rgb }], ppp: None, passo: None };
         let mut r = Relatorio::default();
-        let d = Definicoes { norma: Norma::Floresta, escala: 7500, ppp: 254.0, zona: Some(Retangulo { x0: 1, y0: 2, x1: 3, y1: 4 }) };
+        let d = Definicoes { zona: Some(Retangulo { x0: 1, y0: 2, x1: 3, y1: 4 }), ..Definicoes::novas(Norma::Floresta, 7500, 254.0) };
         let n = r.assinalar(em, &Arc::new(imagem), &Arc::new(mapa_de_ensaio()), Encaixe { ppp: 254.0, desvio: [20.0, 10.0] }, Some(DaConversao::de(&d))).unwrap();
         assert_eq!(n, 1);
         r

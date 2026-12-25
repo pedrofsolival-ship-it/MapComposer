@@ -56,6 +56,12 @@ impl eframe::App for Programa {
                 }
                 return;
             }
+            if tipo == Tipo::Pasta {
+                if let Some(caminho) = rfd::FileDialog::new().set_title("Escolher a pasta com as imagens").set_parent(frame).pick_folder() {
+                    self.janela.pedir_pasta(caminho);
+                }
+                return;
+            }
             let dialogo = match tipo {
                 Tipo::Imagem => rfd::FileDialog::new().set_title("Abrir imagem").add_filter("Imagens (PNG, JPEG)", &["png", "jpg", "jpeg"]),
                 Tipo::Relatorio => rfd::FileDialog::new().set_title("Abrir relatório de erros").add_filter("Relatório de erros (.json)", &["json"]),

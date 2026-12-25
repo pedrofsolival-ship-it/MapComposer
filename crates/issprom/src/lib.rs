@@ -5,6 +5,7 @@
 
 pub mod passos;
 pub mod reconhecer;
+pub mod resolucao;
 pub mod simbolos;
 
 use mapcomposer_comum::conferir::Norma;
@@ -14,6 +15,9 @@ use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro};
 
 pub use simbolos::completar;
 use simbolos::{ABERTO_CLARO, trocar_cores, ARVORE_ESCURA, BORDO_DE_CAMINHO, IMPENETRAVEL, TALUDE_SEM_RISCOS};
+
+/// O conjunto de símbolos do OpenOrienteering Mapper que vem com o conversor.
+pub const SIMBOLOS: &[u8] = include_bytes!("../simbolos/issprom-2019-4000.omap");
 
 pub fn norma() -> Norma {
     Norma {
