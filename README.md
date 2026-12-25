@@ -99,13 +99,14 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | p | Afina as posições por frações de píxel |
 | m | Desarruma um pouco os vértices, mesmo que o desenho piore, volta a acertá-los e fica com o melhor: tira-os de posições de que o acerto não sai sozinho |
 | f | Acrescenta o que a imagem mostra e o mapa não tem |
-| z | Relê só as zonas problemáticas, com cada píxel dividido de 1 a 4 vezes de lado, e fica com o que melhor desenha a imagem; repete enquanto melhorar |
+| z | Relê só as zonas problemáticas, com cada píxel dividido, experimenta nelas outras soluções e fica com o que melhor desenha a imagem; repete enquanto melhorar |
 
 O ciclo do passo `z` ajusta-se com um último argumento, por exemplo `"niveis=1,2,4 voltas=6"`; o que não se indica fica com o valor por omissão:
 
 | Ajuste | O que é | Por omissão |
 | --- | --- | --- |
-| niveis | Divisões de lado de cada píxel, em cada leitura (de 1 a 8) | 1,2,3,4 |
+| niveis | Divisões de lado de cada píxel, em cada leitura (de 1 a 8; 0 para não reler) | 1,2 |
+| hipoteses | Outras soluções que se experimentam por objeto: outro símbolo, linhas unidas ou partidas | 4 |
 | voltas | Vezes, no máximo, que se procuram e releem as zonas | 4 |
 | diferenca | Diferença de cor de um píxel errado (0 a 255) | 90 |
 | minimo | Píxeis errados e seguidos que fazem uma zona | 8 |

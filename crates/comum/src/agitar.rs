@@ -4,6 +4,8 @@
 //! pequeno o tira. Aqui experimenta-se recomeçar ao lado, e fica-se com o melhor dos dois.
 
 use crate::conferir::Comparador;
+use crate::aliviar::angulo;
+use crate::geometria::{achatar, menos, norma, Ponto};
 use crate::mapa::{Mapa, Peca, Vista};
 use crate::refino::{mover, pegas, Fixo};
 
@@ -14,6 +16,8 @@ const TENTATIVAS: u64 = 3;
 const JUNTAS: usize = 14;
 /// Descida do erro, em píxeis totalmente errados, que justifica a troca.
 const GANHO: f64 = 0.15;
+/// Quanto pode o objeto passar a virar a mais, em graus.
+const VIRAR: f64 = 10.0;
 
 impl Mapa {
     /// Devolve quantos objetos mudaram.
@@ -28,6 +32,15 @@ fn acaso(semente: u64) -> f64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+}
+
+/// Soma do que as linhas viram, para um lado e para o outro, em graus.
+fn viragem(peca: &Peca) -> f64 {
+    peca.aneis.iter().map(|a| {
+        let mut p: Vec<Ponto> = achatar(a);
+        p.dedup_by(|a, b| norma(menos(*a, *b)) < 1e-6);
+        p.windows(3).map(|t| angulo(menos(t[1], t[0]), menos(t[2], t[1])).abs()).sum::<f64>()
+    }).sum()
 }
 
 fn agitada(vista: &Vista, peca: &Peca, i: usize) -> Option<Peca> {
@@ -47,7 +60,8 @@ fn agitada(vista: &Vista, peca: &Peca, i: usize) -> Option<Peca> {
             let inicio = nova.aneis.clone();
             vista.ajustar_grupo(&mut nova, Some(i), grupo, &inicio, 0.2 * mapa.mm);
             let novo = comparador.custo(&nova).0;
-            if novo < custo - GANHO {
+            // Uma linha que passa a virar mais explica o ruído da imagem, não o mapa.
+            if novo < custo - GANHO && viragem(&nova) < viragem(&atual) + VIRAR {
                 (atual, custo, mudou) = (nova, novo, true);
             }
         }

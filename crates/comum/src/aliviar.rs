@@ -35,6 +35,9 @@ const TORCIDO: f64 = 0.7;
 const AFASTAMENTO: f64 = 0.7;
 /// O mesmo nas áreas com trama: onde a cor é igual à do lado, a imagem não mostra a orla.
 const AFASTAMENTO_TRAMA: f64 = 0.35;
+/// O mesmo, em píxeis, na orla de uma área que passa por baixo de uma trama: aí o erro não se mede, e sem este limite
+/// a área encolhia até desaparecer.
+const AFASTAMENTO_CEGO: f64 = 1.0;
 /// Comprimento do troço torcido que se pode tirar a uma ponta, em milímetros.
 const GANCHO: f64 = 2.5;
 const VOLTAS: usize = 4;
@@ -133,7 +136,7 @@ impl Traco {
 }
 
 /// Ângulo de u para v, em graus.
-fn angulo(u: Ponto, v: Ponto) -> f64 {
+pub(crate) fn angulo(u: Ponto, v: Ponto) -> f64 {
     (u[0] * v[1] - u[1] * v[0]).atan2(escalar(u, v)).to_degrees()
 }
 
@@ -470,6 +473,14 @@ impl Mapa {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Se a maior parte destes pontos está onde a medida não conta, por haver uma trama por cima.
+    fn as_cegas(&self, pontos: &[Ponto]) -> bool {
+        let (l, a) = (self.imagem.largura as i32, self.imagem.altura as i32);
+        let cegos = pontos.iter().map(|p| (p[0] as i32, p[1] as i32))
+            .filter(|&(x, y)| x >= 0 && y >= 0 && x < l && y < a && !self.conta(x, y)).count();
+        cegos * 2 > pontos.len()
+    }
+
     fn juntar_lados(&self, vista: &Vista, qual: usize, atual: &Peca, a: usize, t: &Traco, i: usize, k: usize, liso: bool, preco: f64, original: &[Ponto]) -> Option<(Traco, Peca)> {
         let n = t.n();
         let antes = (i + n - 1) % n;
@@ -516,7 +527,13 @@ impl Mapa {
                 }
             }
             let troco = seguir(&novo.pontos(if antes > i { antes - k } else { antes }));
-            let limite = self.mm * if atual.simbolo.tem_padroes() { AFASTAMENTO_TRAMA } else { AFASTAMENTO };
+            let limite = if atual.simbolo.tem_padroes() {
+                self.mm * AFASTAMENTO_TRAMA
+            } else if atual.tipo == Tipo::Area && self.as_cegas(&velhos) {
+                AFASTAMENTO_CEGO
+            } else {
+                self.mm * AFASTAMENTO
+            };
             let longe = |p: Ponto| (0..original.len()).all(|k| ao_segmento(p, original[k], original[(k + 1) % original.len()]) > limite);
             let perto = |p: Ponto| troco.windows(2).any(|s| ao_segmento(p, s[0], s[1]) <= limite) || norma(menos(p, ate[3])) <= limite;
             if troco.iter().any(|&p| longe(p)) || !velhos.iter().all(|&p| perto(p)) {
