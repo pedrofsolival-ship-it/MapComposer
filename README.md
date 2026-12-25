@@ -141,7 +141,7 @@ Uma diferença menor nem sempre é um mapa melhor. Num recorte de 700 x 500 píx
 | Sem ele | 0,33% | 0,188 píxeis | 7732 |
 | Mapa certo | cerca de 0% | 0 | 4856 |
 
-Os vértices a mais seguem o ruído dos píxeis e não a linha. O mapa conhecido também tinha passado pelo alívio, o que o favorece nesta comparação.
+A segunda conversão teve ainda quatro acertos a mais no fim e toques mais finos no polimento; com os mesmos acertos, a primeira fica em 0,50% e à mesma distância (0,178). Os vértices a mais seguem o ruído dos píxeis e não a linha. O mapa conhecido também tinha passado pelo alívio, o que o favorece nesta comparação.
 
 Na imagem de ensaio veem-se as duas deformações:
 
