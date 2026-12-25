@@ -31,6 +31,8 @@ pub enum Cor {
     // Áreas com pontos, que têm a cor de outra (ver tramas.rs).
     AbertoComArvores,
     IrregularComArvores,
+    AbertoComArbustos,
+    IrregularComArbustos,
     PavimentoComArvores,
     PavimentoComPontos,
     Areia,
@@ -65,8 +67,8 @@ impl Cor {
     /// A cor de uma área com pontos, sem eles.
     pub fn sem_pontos(self) -> Cor {
         match self {
-            AbertoComArvores => TerrenoAberto,
-            IrregularComArvores | Areia => TerrenoIrregular,
+            AbertoComArvores | AbertoComArbustos => TerrenoAberto,
+            IrregularComArvores | IrregularComArbustos | Areia => TerrenoIrregular,
             PavimentoComArvores | PavimentoComPontos => Pavimento,
             c => c,
         }
@@ -145,7 +147,8 @@ impl Paleta {
             let c = c.map(f32::from);
             tabela.iter().map(|r| euclides(c, r.1.map(f32::from))).fold(60.0, f32::min) as f64 * *n as f64
         }).sum::<f64>();
-        let referencia = if longe(&REFERENCIA_MAPPER) < longe(&REFERENCIA) { &REFERENCIA_MAPPER } else { &REFERENCIA };
+        // Os amarelos quase não as distinguem: só se troca se a diferença for clara.
+        let referencia = if longe(&REFERENCIA_MAPPER) < 0.5 * longe(&REFERENCIA) { &REFERENCIA_MAPPER } else { &REFERENCIA };
         // Cada cor do mapa serve uma só cor da imagem: primeiro os pares mais parecidos.
         let mut pares: Vec<(f32, usize, usize)> = (0..achadas.len()).flat_map(|i| (0..referencia.len()).map(move |k| (i, k)))
             .map(|(i, k)| (euclides(achadas[i].0.map(f32::from), referencia[k].1.map(f32::from)), i, k)).filter(|p| p.0 <= 36.0).collect();

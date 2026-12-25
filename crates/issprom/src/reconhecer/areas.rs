@@ -12,19 +12,19 @@ use super::vedacoes::Linha;
 use crate::simbolos::{CONTORNO_DA_AGUA, MURO_LISO};
 
 /// Da cor impressa por cima para a de baixo, com o símbolo da área.
-const ORDEM: [(Cor, &str); 22] = [
+const ORDEM: [(Cor, &str); 24] = [
     (Roxo, "714"), (Edificio, "521"), (Cobertura, "522"), (Transito, "501.11"),
     (PavimentoComArvores, "501.3"), (PavimentoComPontos, "501.30"), (Pavimento, "501.5"), (Agua, "301.3"),
     (Azul, "301.1"), (AguaPouca, "302.1"), (Rocha, "214"), (Interdita, "520"), (VerdeEscuro, "411"), (Verde, "410"),
-    (Verde60, "408"), (Verde30, "406"), (AbertoComArvores, "402"), (TerrenoAberto, "401"),
-    (IrregularComArvores, "404"), (Areia, "213"), (TerrenoIrregular, "403"), (Branco, "405"),
+    (Verde60, "408"), (Verde30, "406"), (AbertoComArvores, "402"), (AbertoComArbustos, "402.1"), (TerrenoAberto, "401"),
+    (IrregularComArvores, "404"), (IrregularComArbustos, "404.1"), (Areia, "213"), (TerrenoIrregular, "403"), (Branco, "405"),
 ];
 
 /// O símbolo com a mesma cor e sem a trama.
 pub fn sem_trama(codigo: &str) -> &str {
     match codigo {
-        "402" => "401",
-        "404" | "213" => "403",
+        "402" | "402.1" => "401",
+        "404" | "404.1" | "213" => "403",
         "501.3" | "501.30" => "501.5",
         _ => codigo,
     }
@@ -107,6 +107,7 @@ pub fn mapa_de_areas(cores: &Grelha<Cor>, escondido: &Mascara, mm: f64) -> Grelh
         let minimo = mm * mm * match cor {
             Edificio | Cobertura | Interdita => 0.05,
             Branco => 0.08,
+            Roxo => 0.03, // o contorno grosso pode ocupar quase tudo
             Rocha => 0.4,
             _ => 0.12,
         };

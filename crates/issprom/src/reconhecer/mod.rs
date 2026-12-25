@@ -9,6 +9,7 @@ mod blocos;
 pub mod cores;
 pub mod encaixe;
 mod escadas;
+mod ferrovia;
 mod linhas;
 mod taludes;
 mod tracejados;
@@ -189,7 +190,9 @@ fn origens(tirar: &Mascara, lisa: &Mascara, alcance: i32) -> HashMap<usize, usiz
 /// mapa ficam escritas no ficheiro.
 pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resultado<Reconhecido> {
     let (mut o, k) = Observada::nova(imagem, ppp);
-    let tramas = tramas::extrair(&mut o);
+    let (ferrovias, sobre_ferrovias) = ferrovia::extrair(&mut o, ficheiro);
+    let contornos = linhas::contornos_roxos(&o);
+    let tramas = tramas::extrair(&mut o, &contornos);
     let mut achados = o.procurar_vegetacao();
     if let Some(verde) = o.separar_arvores_escuras(&mut achados) {
         acrescentar_arvore_escura(ficheiro, verde)?;
@@ -225,7 +228,7 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     // Os traços ainda não estão no mapa: a cor deles vem da paleta.
     let da_paleta = [("101", Cor::Castanho), ("305", Cor::Azul), ("410", Cor::Verde), ("708", Cor::RoxoEscuro)];
     mapa.aprender_cores_sabendo(&da_paleta.map(|(codigo, cor)| (codigo, o.paleta.de(cor))));
-    linhas::acrescentar(&o, &superficies, &passagens, &mut mapa, ficheiro)?;
+    linhas::acrescentar(&o, &superficies, &passagens, &contornos, &mut mapa, ficheiro)?;
 
     let mut objetos = mapa.objetos();
     objetos.iter_mut().zip(&areas).for_each(|(o, a)| o.codigo = a.0.into());
@@ -233,8 +236,11 @@ pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resulta
     areas::contornos_da_agua(&mut objetos, &superficies, o.mm);
     tracejados::acertar(&mut objetos, &ficheiro.conjunto, |p| o.claridade.valor(p), o.mm);
     vedacoes::acertar_escarpas(&mut objetos, |p| o.claridade.valor(p) < 100.0, o.mm);
+    objetos.extend(ferrovias);
     objetos.extend(soltas.into_iter().map(|(codigo, aneis)| area(&codigo, aneis)));
     objetos.iter_mut().flat_map(|o| &mut o.aneis).for_each(|a| reduzir(a, k));
+    // Ao contrário das tramas, as linhas de caminho de ferro têm de coincidir com o desenho.
+    o.apagado = o.apagado.menos(&sobre_ferrovias);
     Ok(Reconhecido { objetos, tramas: o.tramas(k) })
 }
 

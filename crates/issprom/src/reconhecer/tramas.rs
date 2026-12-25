@@ -35,9 +35,11 @@ struct Malha {
     fundos: &'static [(Cor, &'static str, bool)],
 }
 
-const MALHAS: [Malha; 5] = [
+const MALHAS: [Malha; 7] = [
     Malha { tinta: Branco, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(TerrenoAberto, "402", true), (Pavimento, "501.3", true)] },
     Malha { tinta: Branco, raio: 0.40, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404", true)] },
+    Malha { tinta: Verde60, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(TerrenoAberto, "402.1", true)] },
+    Malha { tinta: Verde60, raio: 0.38, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404.1", true), (TerrenoAberto, "402.1", true)] },
     Malha { tinta: Edificio, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(Pavimento, "501.30", true), (Transito, "501.31", false)] },
     Malha { tinta: Preto, raio: 0.09, passo: 0.50, angulo: 45.0, fundos: &[(TerrenoIrregular, "213", true)] },
     Malha { tinta: Preto, raio: 0.10, passo: 0.80, angulo: 0.0, fundos: &[(TerrenoAberto, "412.1", false), (TerrenoIrregular, "412.1", false)] },
@@ -49,6 +51,8 @@ const FOLGA: f64 = 0.16;
 const PONTOS: [usize; 2] = [9, 4];
 /// O mesmo para pontos cinzentos: nenhum outro símbolo tem um círculo dessa cor sem contorno.
 const PONTOS_CINZENTOS: usize = 6;
+/// Os verdes também são raros: os símbolos redondos verdes são de outro verde.
+const PONTOS_VERDES: usize = 6;
 
 struct Riscas {
     codigo: &'static str,
@@ -66,13 +70,14 @@ const RISCAS_AZUIS: [Riscas; 2] = [Riscas { codigo: "308", passo: 0.38, espessur
 const FUNDOS_DAS_RISCAS: [Cor; 5] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
 
 /// Encontra as tramas e tira-as da imagem.
-pub fn extrair(o: &mut Observada) -> Vec<Trama> {
+/// `cheio`: o roxo-escuro que é um contorno e não uma risca.
+pub fn extrair(o: &mut Observada, cheio: &Mascara) -> Vec<Trama> {
     let mm = o.mm;
     let mut saida = Vec::new();
     if (o.largura().min(o.altura()) as f64) < 3.0 * mm {
         return saida;
     }
-    if let Some(zona) = quadriculado(o) {
+    if let Some(zona) = quadriculado(o, cheio) {
         saida.push(Trama { codigo: "709".into(), fundo: None, passo: 0.6 * mm, cantos: None, zona });
     }
     saida.extend(passagens(o));
@@ -94,7 +99,7 @@ pub fn extrair(o: &mut Observada) -> Vec<Trama> {
 
 /// Zona proibida: riscas roxas cruzadas. O roxo é transparente e muda com o que tem por baixo, mas
 /// nenhuma outra tinta tem tão pouco verde.
-fn quadriculado(o: &mut Observada) -> Option<Mascara> {
+fn quadriculado(o: &mut Observada, cheio: &Mascara) -> Option<Mascara> {
     let mm = o.mm;
     let roxo = o.rgb.de(|c| c[0] > 120.0 && c[1] < 88.0 && c[0] - c[1] > 85.0);
     if (roxo.conta() as f64) < 0.8 * mm * mm {
@@ -121,7 +126,7 @@ fn quadriculado(o: &mut Observada) -> Option<Mascara> {
         return None;
     }
     // As pontas das riscas saem um pouco do contorno.
-    let riscas = roxo.e(&zona.dilatar(0.4 * mm));
+    let riscas = roxo.e(&zona.dilatar(0.4 * mm)).menos(&cheio.dilatar(1.5));
     o.apagar(&riscas);
     Some(zona)
 }
@@ -308,7 +313,7 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
         let q: Vec<Ponto> = g.iter().map(|&k| p[k]).collect();
         let origem = base.origem(&q);
         let conhecida = fases.iter().any(|f| norma(base.desvio(menos(origem, *f))) < 1.5 * FOLGA * passo);
-        let minimo = if m.tinta == Edificio { PONTOS_CINZENTOS } else { PONTOS[0] };
+        let minimo = match m.tinta { Edificio => PONTOS_CINZENTOS, Verde60 => PONTOS_VERDES, _ => PONTOS[0] };
         if q.len() < if conhecida { PONTOS[1] } else { minimo } {
             continue;
         }
@@ -677,7 +682,8 @@ mod testes {
         }).collect();
         let (mut o, k) = Observada::nova(&Imagem { largura: l, altura: a, rgb }, 495.3);
         assert_eq!(k, 1);
-        assert_eq!(extrair(&mut o).iter().map(|t| &*t.codigo).collect::<Vec<_>>(), ["409"]);
+        let nada = Mascara::nova(o.largura(), o.altura(), false);
+        assert_eq!(extrair(&mut o, &nada).iter().map(|t| &*t.codigo).collect::<Vec<_>>(), ["409"]);
         for y in 53..147 {
             for x in 63..137 {
                 assert_eq!(o.cores.em(x, y), Some(Cor::Branco), "em {x}, {y}");

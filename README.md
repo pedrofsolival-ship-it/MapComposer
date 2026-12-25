@@ -9,8 +9,8 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | Grupo | Códigos |
 | --- | --- |
 | Áreas | 214, 301.1, 301.3, 302.1, 307.1, 308, 401, 403, 405, 406, 408, 410, 501.5, 501.11, 520, 521, 522, 714 |
-| Áreas com trama | 213, 402, 404, 407, 409, 412.1, 501.3, 709 |
-| Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 512.2, 513.1, 513.2, 515, 516, 518, 601.5 |
+| Áreas com trama | 213, 402, 402.1, 404, 404.1, 407, 409, 412.1, 501.3, 709 |
+| Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 509.1, 512.2, 513.1, 513.2, 515, 516, 518, 601.5, 708, 709.1 |
 | Pontos | 101.1, 109, 207, 208.1, 208.2, 210.3, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
 | Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 104.9 (talude, nas partes da linha sem riscos), 501.30 (pavimento com pontos cinzentos), 505.9 (bordo tracejado de um caminho não pavimentado), 512.8xx (faixa de riscas brancas de uma passagem a dois níveis; xx é a inclinação em múltiplos de 5 graus, derivado do 709), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 515.9 (muralha com 0,70 mm, mais espessa do que o 515), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
