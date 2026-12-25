@@ -37,7 +37,7 @@ fn tracos_certos(p: &Peca) -> bool {
     fixo(p) || &*p.codigo == "106"
 }
 
-fn ler(o: omap::Objeto) -> Objeto {
+pub(crate) fn ler(o: omap::Objeto) -> Objeto {
     let anel = |a: &Vec<Vertice>| -> Anel { a.iter().map(|v| No { p: v.p(), m: v.marca }).collect() };
     let forma = match o.tipo {
         Tipo::Ponto => Forma::Ponto(o.aneis[0][0].p(), o.angulo),
@@ -47,12 +47,34 @@ fn ler(o: omap::Objeto) -> Objeto {
     Objeto { codigo: o.codigo, forma }
 }
 
+pub(crate) fn escrever(o: Objeto) -> omap::Objeto {
+    let anel = |a: &Anel| -> Vec<Vertice> { a.iter().map(|n| Vertice::em(n.p, n.m)).collect() };
+    let (tipo, aneis, angulo) = match &o.forma {
+        Forma::Ponto(p, g) => (Tipo::Ponto, vec![vec![Vertice::em(*p, 0)]], *g),
+        Forma::Linha(a) => (Tipo::Linha, vec![anel(a)], 0.0),
+        Forma::Area(a) => (Tipo::Area, a.iter().map(anel).collect(), 0.0),
+    };
+    omap::Objeto { codigo: o.codigo, tipo, aneis, angulo }
+}
+
+fn nome(passo: char) -> &'static str {
+    match passo {
+        'd' => "Ver como a imagem foi desenhada",
+        's' => "Medir os símbolos",
+        'c' => "Conferir os símbolos",
+        'a' => "Tirar vértices a mais",
+        'j' => "Ligar as linhas",
+        'p' => "Afinar as posições",
+        _ => "Aproximar da imagem",
+    }
+}
+
 /// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
-/// interrompidas e endireita as bifurcações e p é polimento.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str) -> Result<(Vec<Objeto>, Element), String> {
+/// interrompidas e endireita as bifurcações e p é polimento. `comecar` recebe o número e o nome de cada um.
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -64,7 +86,8 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
     // Os pontos do pântano estreito são grandes e já estão no sítio quando se mede.
     m.calibrar_riscos = true;
     m.aprender_cores();
-    for p in passos.chars() {
+    for (n, p) in passos.chars().enumerate() {
+        comecar(n, nome(p));
         match p {
             'r' => {
                 m.refinar(1, None, &fixo);

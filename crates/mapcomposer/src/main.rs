@@ -9,8 +9,8 @@ use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
-use mapcomposer_issprom::simbolos::outra_forma;
-use mapcomposer_issprom::{completar, escolher_brancos, fixo, norma};
+use mapcomposer_issprom::completar;
+use mapcomposer_issprom::passos::{dar, PASSOS};
 
 const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 
@@ -95,18 +95,12 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     ajustar(o, ficheiro, imagem, conta, &objetos, "rrdtrrccr")
 }
 
-/// Curvas de nível, água e vegetação: o que na natureza não faz bicos. Os números são os mesmos nas duas normas.
-fn natural(codigo: &str) -> bool {
-    ["101", "102", "103", "30", "40", "41"].iter().any(|c| codigo.starts_with(c))
-}
-
 /// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
 fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp = o.ppp()?;
     let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), objetos, ppp)?;
     mapa.aprender_cores();
-    let norma = norma();
     let mostrar = |mapa: &Mapa, passo: &str| {
         let m = medir(mapa, &mapa.desenhar());
         println!("{passo:8} erro {:.3} % (falta {:.3}, sobra {:.3}, sem folga {:.3}), {} objetos, {:.1} s", m.erro,
@@ -114,51 +108,7 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
     };
     mostrar(&mapa, "início");
     for passo in o.opcional("passos").unwrap_or(passos).chars() {
-        match passo {
-            'r' => {
-                mapa.refinar(1, None, &fixo);
-            }
-            's' => {
-                for (codigo, ganho) in mapa.escolher_formas(&mut ficheiro, outra_forma) {
-                    println!("         {codigo}: a outra forma do símbolo ({ganho:.0} píxeis)");
-                }
-                for c in mapa.calibrar(&mut ficheiro, |codigo| codigo.starts_with("532.")) {
-                    println!("         {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
-                }
-            }
-            'p' => {
-                mapa.polir(1, None, &fixo);
-            }
-            'c' => {
-                let (contas, mexidos) = mapa.conferir(&norma, &fixo);
-                println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
-                mapa.refinar(1, Some(mexidos), &fixo);
-            }
-            'e' => {
-                let (tirados, mut mexidos) = mapa.endireitar(&fixo);
-                println!("         {tirados} vértices retirados em {} objetos", mexidos.len());
-                let (bicos, alisados) = mapa.alisar(&fixo, &natural);
-                println!("         {bicos} bicos alisados em {} objetos", alisados.len());
-                mexidos.extend(alisados);
-                mapa.refinar(1, Some(mexidos), &fixo);
-            }
-            't' => {
-                let branco = escolher_brancos(&mut mapa, &mut ficheiro);
-                let tintas = mapa.descobrir_transparentes();
-                let nome = |p: &u8| mapa.conjunto.nomes_das_cores.get(p).cloned().unwrap_or_default();
-                println!("         branco das árvores: {}; tintas transparentes: {}", branco.unwrap_or("nenhum"),
-                    tintas.iter().map(nome).collect::<Vec<_>>().join(", "));
-            }
-            '1'..='8' => mapa.amostrar(passo as usize - '0' as usize, passo < '4'),
-            'd' => {
-                for (fino, inteiros, nitidez, exatos) in mapa.reconhecer_desenho() {
-                    println!("         {fino} por {fino}{}: {exatos:.1} % das orlas exatas, avivamento {:.3} {:.3}",
-                        if inteiros { ", traços inteiros" } else { "" }, nitidez.lados, nitidez.cantos);
-                }
-                mapa.aprender_cores();
-            }
-            p => return Err(format!("Passo desconhecido: {p}")),
-        }
+        dar(passo, &mut mapa, &mut ficheiro, &|linha| println!("         {linha}"))?;
         mostrar(&mapa, &passo.to_string());
     }
     if let Some(saida) = o.opcional("saida") {
@@ -196,7 +146,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     if ajuste {
         let conta = achado.tramas.v.iter().map(|t| !t).collect();
-        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpep")
+        ajustar(o, ficheiro, imagem, Some(conta), &objetos, PASSOS)
     } else {
         ficheiro.gravar(saida, &objetos, ppp)
     }

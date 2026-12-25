@@ -1,0 +1,23 @@
+[package]
+name = "rafaires"
+description = "Rafaires: converte a imagem de um mapa de orientação e mostra-a ao lado do mapa convertido"
+version = "0.2.2"
+edition.workspace = true
+rust-version = "1.95"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "wgpu", "x11"] }
+egui_extras = { version = "0.38.1", features = ["svg"] }
+image.workspace = true
+mapcomposer-comum = { path = "../comum" }
+mapcomposer-isom = { path = "../isom" }
+mapcomposer-issprom = { path = "../issprom" }
+rayon.workspace = true
+rfd = "0.18"
+xmltree.workspace = true
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
+
+[build-dependencies]
+winresource = "0.1"

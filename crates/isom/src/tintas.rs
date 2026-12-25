@@ -73,7 +73,8 @@ fn luz(c: Cor) -> f32 {
 }
 
 /// Troca cada cor medida pela cor mais frequente da imagem que lhe seja próxima.
-pub fn ajustar_paleta(i: &Imagem) -> Paleta {
+/// Devolve também as cores frequentes que sobram e a tinta de que são outro tom.
+pub fn ajustar_paleta(i: &Imagem) -> (Paleta, Vec<(Cor, Tinta)>) {
     let mut conta: HashMap<Cor, usize> = HashMap::new();
     // Só contam as zonas lisas: a cor de uma orla não é a de nenhuma tinta.
     for y in 1..i.h - 1 {
@@ -88,6 +89,7 @@ pub fn ajustar_paleta(i: &Imagem) -> Paleta {
         conta.into_iter().filter(|&(_, n)| n as f64 > 2e-4 * i.v.len() as f64).collect();
     frequentes.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
     let mut p = MEDIDAS;
+    let mut achada = [false; 13];
     for (k, cor) in MEDIDAS.iter().enumerate() {
         let propria = |c: Cor| {
             let d = desvio(c, *cor);
@@ -95,9 +97,48 @@ pub fn ajustar_paleta(i: &Imagem) -> Paleta {
         };
         if let Some(&(c, _)) = frequentes.iter().find(|&&(c, _)| propria(c)) {
             p[k] = c;
+            achada[k] = true;
         }
     }
-    p
+    let sobram = procurar_longe(&mut p, &mut achada, &frequentes);
+    (p, sobram)
+}
+
+/// Outros programas imprimem as mesmas tintas com cores bem diferentes. As tintas por achar ficam com as cores
+/// frequentes que sobram, das mais parecidas para as menos.
+fn procurar_longe(p: &mut Paleta, achada: &mut [bool; 13], frequentes: &[(Cor, usize)]) -> Vec<(Cor, Tinta)> {
+    const LONGE: i32 = 60;
+    /// Cada tom claro, a tinta cheia de que é feito e a parte dela que cobre o papel.
+    const TONS: [(Tinta, Tinta, f32); 3] = [(Verde30, Verde, 0.3), (Verde60, Verde, 0.6), (Azul70, Azul, 0.7)];
+    let mut sobram: Vec<Cor> = frequentes.iter().map(|f| f.0)
+        .filter(|&c| (0..13).all(|k| !achada[k] || desvio(c, p[k]) > folga(TINTAS[k]))).collect();
+    let mut mudou = [false; 13];
+    loop {
+        // A tinta cheia espera-se onde os tons claros dela a indicam.
+        let mut esperada = *p;
+        for (tom, cheia, parte) in TONS {
+            if mudou[tom as usize] && !achada[cheia as usize] {
+                esperada[cheia as usize] = p[tom as usize].map(|v| (255.0 - (255.0 - v as f32) / parte).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+        let melhor = (0..13).filter(|&k| !achada[k])
+            .flat_map(|k| sobram.iter().map(move |&c| (k, c))).map(|(k, c)| (desvio(c, esperada[k]), k, c))
+            .filter(|&(d, k, c)| d <= LONGE && (0..13).all(|j| j == k || achada[j] || desvio(c, esperada[j]) >= d))
+            .min();
+        let Some((_, k, c)) = melhor else { break };
+        p[k] = c;
+        (achada[k], mudou[k]) = (true, true);
+        sobram.retain(|&s| desvio(s, c) > folga(TINTAS[k]));
+    }
+    for (tom, cheia, parte) in TONS {
+        if mudou[cheia as usize] && !achada[tom as usize] {
+            p[tom as usize] = p[cheia as usize].map(|v| (255.0 - (255.0 - v as f32) * parte).round() as u8);
+        }
+    }
+    // O verde-escuro das orlas da vegetação é a mesma tinta que o verde cheio.
+    sobram.into_iter().filter(|c| c[1] as i32 > c[0].max(c[2]) as i32 + 60)
+        .filter(|&c| (0..13).min_by_key(|&k| desvio(c, MEDIDAS[k])) == Some(Verde as usize) && desvio(c, MEDIDAS[Verde as usize]) <= LONGE)
+        .map(|c| (c, Verde)).collect()
 }
 
 const VAZIO: u8 = 255;
@@ -132,7 +173,11 @@ impl Tintas {
     }
 
     pub fn separar(img: &Imagem) -> Tintas {
-        let paleta = ajustar_paleta(img);
+        let (paleta, outros_tons) = ajustar_paleta(img);
+        let trocada = (!outros_tons.is_empty()).then(|| {
+            img.mapa(|c| outros_tons.iter().find(|(o, _)| desvio(c, *o) <= 34).map_or(c, |&(_, t)| paleta[t as usize]))
+        });
+        let img = trocada.as_ref().unwrap_or(img);
         let (w, h) = (img.w, img.h);
         // Zonas lisas de cada cor de área: o píxel e quase todos os vizinhos.
         let perto: Vec<Grelha<bool>> =
@@ -259,6 +304,22 @@ fn vizinhos(x: usize, y: usize) -> impl Iterator<Item = (i64, i64)> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn cores_de_outro_programa() {
+        // Medidas num mapa em que o azul, os verdes e a área interdita são bem diferentes.
+        let cores = [([152, 177, 21], Interdita), ([0, 212, 212], Azul), ([131, 236, 112], Verde60), ([190, 244, 182], Verde30),
+            ([255, 193, 79], Amarelo), ([250, 222, 162], Amarelo50), ([206, 104, 28], Castanho)];
+        let v = (0..900).map(|n| [[54, 223, 24], [0, 145, 25]].into_iter().chain(cores.map(|c| c.0)).nth(n % 90 / 10).unwrap()).collect();
+        let (p, outros) = ajustar_paleta(&Grelha { w: 90, h: 10, v });
+        assert_eq!(p[Verde as usize], [54, 223, 24]);
+        assert_eq!(outros, [([0, 145, 25], Verde)]);
+        for (c, t) in cores {
+            assert_eq!(p[t as usize], c, "{t:?}");
+        }
+        assert_eq!(p[Azul70 as usize], [77, 225, 225]);
+        assert_eq!(p[Preto as usize], [0, 0, 0]);
+    }
 
     #[test]
     fn orla_de_um_traco() {
