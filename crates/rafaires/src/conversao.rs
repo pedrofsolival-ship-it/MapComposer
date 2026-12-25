@@ -181,8 +181,6 @@ fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64, us
             let meio = [imagem.largura as f64 / 2.0, imagem.altura as f64 / 2.0];
             let i = isom::imagem::Grelha { w: imagem.largura, h: imagem.altura, v: imagem.rgb };
             let mut c = isom::converter_com(&i, &simbolos, d.ppp, d.escala as f64, if d.rapido { isom::PASSOS_RAPIDOS } else { isom::PASSOS }, &ciclo, &omap)?;
-            let comparado = c.comparar(&i);
-            let erro = isom::desenho::erro(&i, &comparado.desenho, &comparado.falhas);
             progresso::etapa("Gravar o mapa", 1.0 - GRAVAR, 1.0);
             if let Some(caixa) = &caixa {
                 c.recortar(caixa);
@@ -195,7 +193,7 @@ fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64, us
             let certa = c.modelo.para_ocad(&c.objetos, meio, false)?;
             ocd::gravar(certa.as_ref().unwrap_or(&raiz), &ocad)?;
             let aviso = certa.is_none().then(|| "No ficheiro .ocd, as riscas e os pontos das áreas podem ficar um pouco deslocados.".into());
-            Ok((erro, c.objetos.len(), aviso))
+            Ok((c.erro, c.objetos.len(), aviso))
         }
     }
 }

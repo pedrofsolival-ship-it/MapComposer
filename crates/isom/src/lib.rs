@@ -77,24 +77,11 @@ pub struct Convertido {
     pub avivamento: f32,
     /// A imagem sem o avivamento.
     pub limpa: imagem::Imagem,
-}
-
-/// O desenho do mapa, com o mesmo avivamento da imagem, e as diferenças para ela fora das tramas.
-pub struct Comparado {
-    pub desenho: imagem::Imagem,
-    pub todas: (imagem::Mascara, imagem::Mascara),
-    pub falhas: (imagem::Mascara, imagem::Mascara),
+    /// Diferença para a imagem depois do acerto, em percentagem, sem as tramas; zero, se não houve acerto.
+    pub erro: f64,
 }
 
 impl Convertido {
-    pub fn comparar(&self, original: &imagem::Imagem) -> Comparado {
-        let d = desenho::Desenho::novo(&self.igual, &self.paleta).imagem(&self.objetos, original.w, original.h);
-        let desenho = imagem::avivar(&d, self.avivamento);
-        let todas = desenho::diferenca(original, &desenho);
-        let falhas = (todas.0.menos(&self.tramas), todas.1.menos(&self.tramas));
-        Comparado { desenho, todas, falhas }
-    }
-
     /// Fica só o que está na caixa, em píxeis; o que passa a margem é cortado por ela.
     pub fn recortar(&mut self, caixa: &Caixa) {
         let objetos = std::mem::take(&mut self.objetos).into_iter().map(acerto::escrever).collect();
@@ -142,6 +129,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
         (codigo.to_string(), (raio / f, centros.collect()))
     }).collect();
     let mut igual = modelo.como_na_imagem();
+    let mut erro = 0.0;
     if !passos.is_empty() {
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
         omap::gravar(&igual.preencher(&objetos)?, ficheiro)?;
@@ -172,9 +160,10 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
+        let (novos, medidos, diferenca) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
         objetos = novos;
+        erro = diferenca;
         igual.trocar(medidos);
     }
-    Ok(Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i })
+    Ok(Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i, erro })
 }
