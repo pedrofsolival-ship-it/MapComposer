@@ -106,7 +106,13 @@ pub fn contornos_roxos(o: &Observada) -> Mascara {
         return Mascara::nova(o.largura(), o.altura(), false);
     }
     // Onde duas riscas se cruzam também cabe um círculo destes, mas a mancha é pequena.
-    roxo.abrir(0.12 * mm).so_manchas(true, |m| m.area as f64 > 0.3 * mm * mm)
+    let grosso = roxo.abrir(0.12 * mm).so_manchas(true, |m| m.area as f64 > 0.3 * mm * mm);
+    // Riscas grossas também passam daqui, mas deixam buracos pequenos entre elas, e um contorno não.
+    let (etiquetas, manchas) = grosso.fechar(0.65 * mm).manchas(false);
+    let mut cheias = vec![0usize; manchas.len() + 1];
+    etiquetas.v.iter().zip(&grosso.v).filter(|(_, g)| **g).for_each(|(&e, _)| cheias[e as usize] += 1);
+    let contorno: std::collections::HashSet<u32> = manchas.iter().filter(|m| cheias[m.etiqueta as usize] as f64 > 0.7 * m.area as f64).map(|m| m.etiqueta).collect();
+    grosso.e(&etiquetas.de(|e| contorno.contains(&e)))
 }
 
 impl Procura<'_> {

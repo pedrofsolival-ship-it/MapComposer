@@ -331,6 +331,8 @@ impl Mapa {
         let mut usados: Vec<(&Arc<str>, Tipo)> = self.pecas.iter().flatten().map(|p| (&p.codigo, p.tipo)).collect();
         usados.sort_by(|a, b| a.0.cmp(b.0));
         usados.dedup();
+        // As tramas ficam fora da medida: ganhar ou perder uma não muda o erro, e a imagem não diria que está mal.
+        let tramas_fora = self.conta.iter().any(|c| !c);
         for &(k, p) in &na_zona {
             let Some(janela) = self.janela(p.caixa.alargar(4.0)).filter(|j| j.pixeis() < 60_000) else { continue };
             let vista = Vista { mapa: self, mudadas: [(antigos[k], None)].into(), novas: Vec::new() };
@@ -342,6 +344,9 @@ impl Mapa {
             };
             let mut provas: Vec<(f64, Arc<Peca>)> = usados.iter().filter(|u| u.1 == p.tipo && *u.0 != p.codigo).filter_map(|(codigo, _)| {
                 let simbolo = self.conjunto.por_codigo.get(&***codigo)?;
+                if tramas_fora && p.tipo == Tipo::Area && (simbolo.tem_padroes() || p.simbolo.tem_padroes()) {
+                    return None;
+                }
                 let nova = Peca::nova(&self.desenhador, (*codigo).clone(), simbolo.clone(), p.tipo, p.aneis.clone(), p.angulo);
                 let cabe = !nova.formas.is_empty() && (!nova.tracejada() || self.falhas_a_vista(&nova)) && janela.caixa().unir(nova.caixa) == janela.caixa();
                 cabe.then(|| (erro_com(&nova), Arc::new(nova)))
