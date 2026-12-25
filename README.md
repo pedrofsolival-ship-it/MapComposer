@@ -122,23 +122,33 @@ O programa grava dois mapas:
 
 O `.ocd` obtém-se abrindo `saida-ocad.omap` no Mapper e guardando nesse formato.
 
-### Até onde pode ir a medida
+### O que a medida diz e o que não diz
 
-A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica por causa dela, desenhou-se um mapa conhecido da mesma maneira e converteu-se de novo:
+Desenhar um mapa conhecido e convertê-lo de novo mostra até onde chega o conversor. Não mostra o limite da imagem: nos dois primeiros casos o mapa certo reproduz a imagem quase por inteiro, por isso o que sobra são falhas da conversão.
 
-| Imagem | Diferença sem tramas |
+| Imagem (300 píxeis por polegada) | Diferença sem tramas |
 | --- | --- |
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
 | Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% a 0,53% |
 | O mesmo, com a largura dos traços a mudar com a direção | 0,59% |
 | Imagem de ensaio | 0,62% |
 
+Uma diferença menor nem sempre é um mapa melhor. Num recorte de 700 x 500 píxeis de outro mapa conhecido:
+
+| Conversão | Diferença sem tramas | Distância média das curvas de nível às certas | Vértices das curvas |
+| --- | --- | --- | --- |
+| Com o passo `a` (alívio dos vértices) | 0,54% | 0,177 píxeis | 4801 |
+| Sem ele | 0,33% | 0,188 píxeis | 7732 |
+| Mapa certo | cerca de 0% | 0 | 4856 |
+
+Os vértices a mais seguem o ruído dos píxeis e não a linha. O mapa conhecido também tinha passado pelo alívio, o que o favorece nesta comparação.
+
 Na imagem de ensaio veem-se as duas deformações:
 
 - Os centros dos pontos da malha do símbolo 402 afastam-se do lugar certo 0,15 píxeis, tanto como num mapa conhecido desenhado com o arredondamento (0,14) e muito mais do que num desenhado com as coordenadas exatas (0,03).
 - Um traço do mesmo símbolo não tem a mesma largura em todas as direções: a curva 102 é cerca de um quarto de píxel mais grossa a 45 graus e outro tanto mais fina a 70 graus. É o que se espera de uma ponta de caneta poligonal. As larguras medidas na metade esquerda do mapa também aproximam o desenho da imagem na metade direita.
 
-O limite de 0,59% é uma estimativa: a tabela de larguras foi medida na própria imagem. Nenhum símbolo com largura constante reproduz esta deformação, por isso 0,5% não está ao alcance de um mapa correto feito a partir desta imagem.
+A tabela de larguras foi medida na própria imagem, por isso os 0,59% são uma estimativa. Nenhum símbolo com largura constante reproduz esta deformação: a parte da diferença que ela causa não se tira só com um mapa mais certo, mas não está medida em separado.
 
 ## Medir a qualidade
 
