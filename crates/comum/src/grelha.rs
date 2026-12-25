@@ -37,7 +37,7 @@ impl Mapa {
     /// Uma passagem por todos os objetos. Devolve quantos vértices saíram a mais do que entraram, e os objetos mudados.
     ///
     /// Só faz sentido quando a imagem foi desenhada em meios píxeis (`por_nos_nos`); nas outras, não muda nada.
-    /// Com `rapida`, só se mexem e tiram vértices: chega para preparar o mapa para outro passo.
+    /// Com `rapida`, não se baralham as curvas: chega para preparar o mapa para outro passo.
     pub fn procurar_nos(&mut self, rapida: bool, fixo: &Fixo) -> (usize, HashSet<usize>) {
         if !self.desenhador.inteiro || self.fino != PARTES {
             return Default::default();
@@ -463,7 +463,7 @@ struct Percurso<'a> {
     quarto: f64,
     /// Nós que o anel tem de ter.
     minimo: usize,
-    /// Sem juntar vértices nem baralhar curvas.
+    /// Sem baralhar as curvas, que é o mais demorado.
     rapida: bool,
 }
 
@@ -485,15 +485,14 @@ impl Percurso<'_> {
                 a += 1;
             }
         }
-        if self.rapida {
-            return;
-        }
         self.mover_todos(nos);
         let mut a = 0;
         while a + usize::from(self.peca.tipo != Tipo::Area) < nos.len() && nos.len() < 4000 {
             a += if self.mais_um(nos, a) { 2 } else { 1 };
         }
-        (0..nos.len()).for_each(|a| self.sacudir(nos, a));
+        if !self.rapida {
+            (0..nos.len()).for_each(|a| self.sacudir(nos, a));
+        }
     }
 
     /// As pegas da curva que passa por onde passam estes nós, se nenhum deles for uma quina.

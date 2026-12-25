@@ -13,8 +13,8 @@ use crate::{escolher_brancos, fixo, norma, reconhecer};
 /// Os passos de uma conversão completa.
 pub const PASSOS: &str = "rrdtrscrca";
 /// O remate, o passo a: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
-const EXATO: &str = "sGfG";
-const APROXIMADO: &str = "rpepfr";
+const EXATO: &str = "sqfzGz";
+const APROXIMADO: &str = "rpepfzr";
 /// Quanto demora cada um, e antes deles o reconhecimento, em segundos: medido numa zona de 1200 x 675 píxeis.
 const TEMPOS: [f64; 11] = [2.0, 2.2, 1.7, 0.5, 0.4, 1.6, 0.6, 9.8, 1.8, 6.2, 45.0];
 
