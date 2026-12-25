@@ -93,21 +93,29 @@ pub fn extrair(o: &mut Observada, ficheiro: &mut Ficheiro) -> (Vec<Objeto>, Masc
             let mut u = unitario(menos(p, antes));
             let mut p = p;
             // Onde duas linhas se juntam, os traços brancos ficam em bocados: segue-se pela tinta, passo a passo.
-            for _ in 0..12 {
+            // Os traços brancos podem estar tapados pela outra linha: só conta se voltarem a aparecer mais à frente.
+            let mut certo = meio.len();
+            for _ in 0..16 {
                 let lado = [-u[1], u[0]];
-                let seguinte = (-4..=4).filter_map(|d| {
-                    let q = soma(soma(p, vezes(u, PASSO * mm)), vezes(lado, f64::from(d)));
+                // O passo ajusta-se um pouco ao comprimento de cada linha.
+                let seguinte = (0..63).filter_map(|k| {
+                    let (d, passo) = (f64::from(k % 9 - 4), PASSO * mm * (1.0 + 0.017 * f64::from(k / 9 - 3)));
+                    let q = soma(soma(p, vezes(u, passo)), vezes(lado, d));
                     let v = menos(q, p);
-                    let (mut tinta, mut certos) = (0, 0);
+                    let (mut tinta, mut certos, mut brancos) = (0, 0, 0);
                     for k in 1..=40 {
                         let s = f64::from(k) / 40.0;
                         let r = soma(p, vezes(v, s));
                         tinta += [0.0, 0.17 * mm, -0.17 * mm].iter().filter(|&&d| { let r = soma(r, vezes(lado, d)); preto(r) || branco(r) }).count();
-                        certos += usize::from(if (s - 0.5).abs() * PASSO < 0.5 * (PASSO - BRANCO) { preto(r) } else { branco(r) });
+                        let entre = (s - 0.5).abs() * PASSO < 0.5 * (PASSO - BRANCO);
+                        certos += usize::from(if entre { preto(r) } else { branco(r) });
+                        brancos += usize::from(!entre && branco(r));
                     }
-                    (tinta >= 116 && certos >= 26).then_some((certos, q))
-                }).max_by_key(|s| s.0);
-                let Some((_, q)) = seguinte else { break };
+                    // Entre os traços brancos desta linha podem ver-se os da outra.
+                    let bem = tinta >= 116 && (certos >= 26 || brancos >= 12 && certos >= 21);
+                    (bem || tinta >= 114 && certos >= 19 && meio.len() < certo + 6).then_some((certos, q, bem, (d.abs() * 100.0) as i32 + (passo - PASSO * mm).abs() as i32))
+                }).max_by_key(|s| 25 * s.0 as i32 - s.3 / 4);
+                let Some((certos, q, bem, _)) = seguinte else { break };
                 // Uma linha que se junta a outra acaba nela.
                 if tracos.iter().enumerate().any(|(k, t)| usado[k] && !fila.contains(&k) && norma(menos(t.centro, q)) < 0.12 * mm && escalar(t.u, u).abs() > 0.998) {
                     break;
@@ -115,6 +123,13 @@ pub fn extrair(o: &mut Observada, ficheiro: &mut Ficheiro) -> (Vec<Objeto>, Masc
                 u = unitario(soma(vezes(u, 2.0), unitario(menos(q, p))));
                 meio.push(q);
                 p = q;
+                if bem && (certos >= 32 || certo + 1 == meio.len()) {
+                    certo = meio.len();
+                }
+            }
+            meio.truncate(certo);
+            if meio.len() > 1 {
+                (p, u) = (meio[meio.len() - 1], unitario(menos(meio[meio.len() - 1], meio[meio.len() - 2])));
             }
             meio.push(soma(p, vezes(u, 0.5 * BRANCO * mm)));
             meio.reverse();
