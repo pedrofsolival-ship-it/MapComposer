@@ -27,6 +27,7 @@ pub mod ocd;
 pub mod omap;
 pub mod progresso;
 pub mod recorte;
+pub mod regras;
 pub mod refino;
 pub mod reler;
 mod riscos;

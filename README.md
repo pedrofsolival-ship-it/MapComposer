@@ -114,6 +114,7 @@ O ciclo do passo `z` ajusta-se com um último argumento, por exemplo `"niveis=1,
 | margem | Píxeis lidos à volta da zona | 64 |
 | ganho | Quanto tem de descer o erro da zona, em píxeis | 2 vezes o mínimo da conferência |
 | objeto | Custo de cada objeto, em píxeis errados | 1.5 |
+| regra | Custo de cada coisa sem sentido num mapa, em píxeis errados | 4 |
 
 O passo `a` deixa direitos os troços tapados por outros símbolos.
 
