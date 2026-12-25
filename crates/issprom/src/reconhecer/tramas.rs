@@ -40,7 +40,7 @@ const MALHAS: [Malha; 7] = [
     Malha { tinta: Branco, raio: 0.40, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404", true)] },
     Malha { tinta: Verde60, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(TerrenoAberto, "402.1", true)] },
     Malha { tinta: Verde60, raio: 0.38, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404.1", true), (TerrenoAberto, "402.1", true)] },
-    Malha { tinta: Edificio, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(Pavimento, "501.30", true), (Transito, "501.31", false)] },
+    Malha { tinta: Edificio, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(Pavimento, "501.30", true), (Transito, "501.31", false), (TerrenoAberto, "501.31", false), (TerrenoIrregular, "501.31", false), (Branco, "501.31", false)] },
     Malha { tinta: Preto, raio: 0.09, passo: 0.50, angulo: 45.0, fundos: &[(TerrenoIrregular, "213", true)] },
     Malha { tinta: Preto, raio: 0.10, passo: 0.80, angulo: 0.0, fundos: &[(TerrenoAberto, "412.1", false), (TerrenoIrregular, "412.1", false)] },
 ];
