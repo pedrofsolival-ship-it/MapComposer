@@ -24,6 +24,8 @@ pub const PILAR_ALONGADO: &str = "522.2";
 pub const PONTO_REDONDO: &str = "204.9";
 /// Arbusto ou árvore pequena com outro verde: há mapas que distinguem dois tipos.
 pub const ARVORE_ESCURA: &str = "418.9";
+/// Terreno aberto com um amarelo entre o do 401 e o do 403.
+pub const ABERTO_CLARO: &str = "401.9";
 /// Pavimento com uma trama de pontos cinzentos.
 pub const PONTOS_CINZENTOS: &str = "501.30";
 /// A mesma trama sem o pavimento, para pôr sobre outra cor.
@@ -104,6 +106,10 @@ pub fn completar(f: &mut Ficheiro) -> Resultado<()> {
     let verde = f.acrescentar_cor("Brown 100%", "Dark green", [1.0, 0.0, 0.2, 0.52])?;
     f.acrescentar_simbolo("410", IMPENETRAVEL, "Vegetation: impassable (ISSprOM 2019-2)", |s| {
         em_todos(s, "area_symbol", |a| por(a, "inner_color", verde));
+    })?;
+    let amarelo = f.acrescentar_cor("Yellow 100%", "Yellow 75%", [0.0, 0.2025, 0.5925, 0.0])?;
+    f.acrescentar_simbolo("401", ABERTO_CLARO, "Open land, lighter yellow", |s| {
+        em_todos(s, "area_symbol", |a| por(a, "inner_color", amarelo));
     })?;
     f.acrescentar_simbolo("104", TALUDE_SEM_RISCOS, "Earth bank, tags omitted", |s| {
         em_todos(s, "line_symbol", |l| l.children.retain(|c| c.as_element().is_none_or(|c| c.name != "mid_symbol")));

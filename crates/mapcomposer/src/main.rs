@@ -129,6 +129,14 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
             'p' => {
                 mapa.polir(1, None, &fixo);
             }
+            'n' | 'N' => mapa.por_nos_nos(passo == 'n'),
+            'g' => {
+                mapa.assentar(1, None, &fixo);
+            }
+            'G' => {
+                let (tirados, mexidos) = mapa.procurar_nos(&fixo);
+                println!("         {tirados} vértices retirados, {} objetos mudados", mexidos.len());
+            }
             'c' => {
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);

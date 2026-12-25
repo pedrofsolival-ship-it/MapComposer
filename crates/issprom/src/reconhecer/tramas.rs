@@ -67,7 +67,7 @@ const RISCAS_VERDES: [Riscas; 2] = [Riscas { codigo: "409", passo: 0.42, espessu
 const RISCAS_AZUIS: [Riscas; 2] = [Riscas { codigo: "308", passo: 0.38, espessura: 0.22, comprida: 0.4 }, Riscas { codigo: "307.1", passo: 0.50, espessura: 0.36, comprida: 0.4 }];
 
 /// As cores de área que não se confundem com os meios-tons das riscas verdes e azuis.
-const FUNDOS_DAS_RISCAS: [Cor; 5] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
+const FUNDOS_DAS_RISCAS: [Cor; 6] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoClaro, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
 
 /// Encontra as tramas e tira-as da imagem.
 /// `cheio`: o roxo-escuro que é um contorno e não uma risca.

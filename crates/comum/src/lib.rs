@@ -3,17 +3,20 @@
 //! Coordenadas em píxeis da imagem recebida, com o centro do primeiro píxel em (0, 0).
 
 pub mod calibrar;
+pub mod caneta;
 pub mod conferir;
 pub mod cores;
 pub mod desenho;
 pub mod endireitar;
 pub mod escolha;
 pub mod geometria;
+pub mod grelha;
 pub mod icone;
 mod emendar;
 mod juntar;
 pub mod manchas;
 pub mod mapa;
+mod mascara;
 pub mod medida;
 pub mod nitidez;
 pub mod ocd;

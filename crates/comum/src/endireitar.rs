@@ -43,20 +43,20 @@ const GANCHO: f64 = 40.0;
 
 /// Um vértice e o lado que começa nele.
 #[derive(Clone, Copy, Debug)]
-struct No {
-    p: Ponto,
-    marca: u8,
-    curva: Option<[Ponto; 2]>,
+pub(crate) struct No {
+    pub p: Ponto,
+    pub marca: u8,
+    pub curva: Option<[Ponto; 2]>,
 }
 
-fn abrir(anel: &[Vertice]) -> Vec<No> {
+pub(crate) fn abrir(anel: &[Vertice]) -> Vec<No> {
     vertices(anel).into_iter().map(|v| {
         let curva = anel[v].curvo().then(|| { let c = curva_em(anel, v); [c[1], c[2]] });
         No { p: anel[v].p(), marca: anel[v].marca & !CURVA, curva }
     }).collect()
 }
 
-fn fechar(nos: &[No]) -> Anel {
+pub(crate) fn fechar(nos: &[No]) -> Anel {
     nos.iter().flat_map(|n| {
         let inicio = Vertice::em(n.p, n.marca | if n.curva.is_some() { CURVA } else { 0 });
         std::iter::once(inicio).chain(n.curva.into_iter().flatten().map(|c| Vertice::em(c, 0)))
@@ -99,19 +99,19 @@ fn com_no(a: &No, b: &No, mm: f64) -> bool {
 impl Mapa {
     /// Uma passagem por todo o mapa. Devolve quantos vértices saíram e os objetos em que mexeu, para os refinar.
     pub fn endireitar(&mut self, fixo: &Fixo) -> (usize, HashSet<usize>) {
-        self.um_a_um(fixo, endireitada)
+        self.um_a_um(false, fixo, endireitada)
     }
 
     /// Tira os bicos onde uma curva continua noutra. `natural` diz os códigos do que nunca os tem, como as curvas
     /// de nível. Devolve quantos saíram e os objetos em que mexeu.
     pub fn alisar(&mut self, fixo: &Fixo, natural: &(dyn Fn(&str) -> bool + Sync)) -> (usize, HashSet<usize>) {
-        self.um_a_um(fixo, |vista, i| alisada(vista, i, natural))
+        self.um_a_um(false, fixo, |vista, i| alisada(vista, i, natural))
     }
 
     /// Troca cada objeto pelo que a função devolver, já com os vizinhos trocados. Soma o que ela contar.
-    fn um_a_um(&mut self, fixo: &Fixo, trocar: impl Fn(&Vista, usize) -> Option<(Peca, usize)> + Sync) -> (usize, HashSet<usize>) {
+    pub(crate) fn um_a_um(&mut self, pontos: bool, fixo: &Fixo, trocar: impl Fn(&Vista, usize) -> Option<(Peca, usize)> + Sync) -> (usize, HashSet<usize>) {
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| {
-            self.pecas[i].as_ref().is_some_and(|p| p.tipo != Tipo::Ponto && !fixo(p) && self.janela(p.caixa).is_some())
+            self.pecas[i].as_ref().is_some_and(|p| (pontos || p.tipo != Tipo::Ponto) && !fixo(p) && self.janela(p.caixa).is_some())
         }).collect();
         let (mut tirados, mut mexidos) = (0, HashSet::new());
         for lotes in self.zonas(&todos, 0) {
