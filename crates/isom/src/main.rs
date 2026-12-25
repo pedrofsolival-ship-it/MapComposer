@@ -1,4 +1,5 @@
-use mapcomposer_isom::{converter_imagem, desenho, imagem, omap::*, Convertido};
+use mapcomposer_comum::reler::Ciclo;
+use mapcomposer_isom::{converter_com, desenho, imagem, omap::*, Convertido};
 use std::path::Path;
 use std::time::Instant;
 
@@ -12,15 +13,16 @@ fn main() {
 fn correr() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     let [_, entrada, simbolos, ppp, escala, saida, passos @ ..] = &a[..] else {
-        return Err("Uso: mapcomposer-isom IMAGEM.png SIMBOLOS.omap PPP ESCALA SAIDA [PASSOS]".into());
+        return Err("Uso: mapcomposer-isom IMAGEM.png SIMBOLOS.omap PPP ESCALA SAIDA [PASSOS [CICLO]]".into());
     };
     let numero = |t: &str| t.parse::<f64>().map_err(|_| format!("Número inválido: {t}"));
     let (ppp, escala) = (numero(ppp)?, numero(escala)?);
     let inicio = Instant::now();
     let original = imagem::abrir(Path::new(entrada))?;
+    let ciclo = Ciclo::default().com(passos.get(1).map_or("", |p| p.as_str()))?;
     let passos = passos.first().map_or("", |p| p.as_str());
     let ficheiro = format!("{saida}.omap");
-    let c = converter_imagem(&original, Path::new(simbolos), ppp, escala, passos, Path::new(&ficheiro))?;
+    let c = converter_com(&original, Path::new(simbolos), ppp, escala, passos, &ciclo, Path::new(&ficheiro))?;
     gravar(&c.modelo.preencher(&c.objetos)?, Path::new(&ficheiro))?;
     let Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i } = c;
     let d = desenho::Desenho::novo(&igual, &paleta).imagem(&objetos, i.w, i.h);

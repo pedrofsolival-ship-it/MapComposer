@@ -7,7 +7,7 @@ use mapcomposer_comum::conferir::Norma;
 use mapcomposer_comum::mapa::{self, Mapa, Peca};
 use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
-use mapcomposer_comum::reler::Leitor;
+use mapcomposer_comum::reler::{Ciclo, Leitor};
 use mapcomposer_comum::{geometria::Vertice, omap};
 use std::collections::HashMap;
 use xmltree::Element;
@@ -85,7 +85,7 @@ fn nome(passo: char) -> &'static str {
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações e p é polimento. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso. `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, passos: &str, ler_zona: &Leitor, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -144,7 +144,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 m.engrossar_com_a_direcao(8);
             }
             'z' => {
-                let (contas, novos) = m.reler(ler_zona, &crate::NIVEIS, 4, &das_tramas);
+                let (contas, novos) = m.reler(ler_zona, ciclo, &das_tramas);
                 eprintln!("  zonas relidas: {}, melhoradas: {}, {:.0} píxeis; {} objetos novos", contas.zonas, contas.melhoradas, contas.ganho, novos.len());
                 m.refinar(1, Some(novos), &fixo);
             }

@@ -17,16 +17,58 @@ use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::{Objeto, Tipo};
 use crate::refino::Fixo;
 
-/// Diferença de cor de um píxel claramente errado. As orlas mal acertadas ficam abaixo.
-const ERRADO: i32 = 90;
-/// Píxeis errados e seguidos que fazem uma zona.
-const MINIMO: usize = 8;
-/// Píxeis à volta da zona que também se leem: um objeto só se troca se couber inteiro na leitura.
-const MARGEM: f64 = 64.0;
-/// Zonas próximas leem-se juntas, até este tamanho.
-const LADO: i32 = 110;
-/// Quanto custa um objeto, em píxeis errados: entre dois desenhos quase iguais, fica o mais simples.
-const OBJETO: f64 = 1.5;
+/// O que se pode ajustar no ciclo. Os valores por omissão são os que melhor serviram nos mapas de ensaio.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ciclo {
+    /// Em quantas partes de lado se divide cada píxel, em cada leitura.
+    pub niveis: Vec<usize>,
+    /// Quantas vezes, no máximo, se procuram e releem as zonas problemáticas; para antes, se nada melhorar.
+    pub voltas: usize,
+    /// Diferença de cor, de 0 a 255, de um píxel claramente errado. As orlas mal acertadas ficam abaixo de 90.
+    pub diferenca: i32,
+    /// Píxeis errados e seguidos que fazem uma zona.
+    pub minimo: usize,
+    /// Lado máximo, em píxeis, das zonas próximas que se leem juntas.
+    pub lado: i32,
+    /// Píxeis à volta da zona que também se leem: um objeto só se troca se couber inteiro na leitura.
+    pub margem: f64,
+    /// Quanto tem de descer o erro de uma zona, em píxeis, para se aceitar a leitura nova.
+    pub ganho: f64,
+    /// Quanto custa cada objeto, em píxeis errados: entre dois desenhos quase iguais, fica o mais simples.
+    pub objeto: f64,
+}
+
+impl Default for Ciclo {
+    fn default() -> Self {
+        Ciclo { niveis: vec![1, 2, 3, 4], voltas: 4, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5 }
+    }
+}
+
+impl Ciclo {
+    /// Muda só o que o texto indica, por exemplo `niveis=1,2 voltas=6`.
+    pub fn com(mut self, texto: &str) -> Result<Self, String> {
+        for parte in texto.split_whitespace() {
+            let mau = || format!("Ajuste do ciclo inválido: {parte}");
+            let (nome, valor) = parte.split_once('=').ok_or_else(mau)?;
+            let numero = || valor.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(mau);
+            match nome {
+                "niveis" => {
+                    self.niveis = valor.split(',').map(|v| v.parse().ok().filter(|n| (1..=8).contains(n)).ok_or_else(mau)).collect::<Result<_, _>>()?;
+                }
+                "voltas" => self.voltas = numero()? as usize,
+                "diferenca" => self.diferenca = numero()? as i32,
+                "minimo" => self.minimo = numero()? as usize,
+                "lado" => self.lado = numero()? as i32,
+                "margem" => self.margem = numero()?,
+                "ganho" => self.ganho = numero()?,
+                "objeto" => self.objeto = numero()?,
+                _ => return Err(mau()),
+            }
+        }
+        Ok(self)
+    }
+}
+
 /// Deslocação aceite, em milímetros, ao acertar um objeto acabado de ler.
 const ALCANCE: f64 = 0.3;
 /// Objetos que entram na escolha; havendo mais, a zona é demasiado confusa.
@@ -53,11 +95,11 @@ struct Troca {
 
 impl Mapa {
     /// As zonas em que o desenho mais se afasta da imagem, das piores para as melhores.
-    pub fn zonas_problematicas(&self) -> Vec<Janela> {
+    pub fn zonas_problematicas(&self, ciclo: &Ciclo) -> Vec<Janela> {
         let (l, a) = (self.imagem.largura, self.imagem.altura);
         let desenho = self.desenhar();
         let mau: Vec<bool> = desenho.rgb.par_iter().zip(&self.imagem.rgb).zip(&self.conta)
-            .map(|((d, i), &conta)| conta && (0..3).any(|e| (d[e] as i32 - i[e] as i32).abs() > ERRADO)).collect();
+            .map(|((d, i), &conta)| conta && (0..3).any(|e| (d[e] as i32 - i[e] as i32).abs() > ciclo.diferenca)).collect();
         let mut visto = vec![false; mau.len()];
         let mut zonas: Vec<(usize, Janela)> = Vec::new();
         for inicio in 0..mau.len() {
@@ -81,7 +123,7 @@ impl Mapa {
                     }
                 }
             }
-            if n >= MINIMO && j.x1 - j.x0 <= 3 * LADO && j.y1 - j.y0 <= 3 * LADO {
+            if n >= ciclo.minimo && j.x1 - j.x0 <= 3 * ciclo.lado && j.y1 - j.y0 <= 3 * ciclo.lado {
                 zonas.push((n, j));
             }
         }
@@ -90,7 +132,7 @@ impl Mapa {
         for (n, z) in zonas {
             let unir = |j: &Janela| Janela { x0: j.x0.min(z.x0), y0: j.y0.min(z.y0), x1: j.x1.max(z.x1), y1: j.y1.max(z.y1) };
             let perto = |j: &Janela| z.x0 < j.x1 + 12 && z.x1 + 12 > j.x0 && z.y0 < j.y1 + 12 && z.y1 + 12 > j.y0;
-            match juntas.iter_mut().find(|(_, j)| perto(j) && { let u = unir(j); u.x1 - u.x0 <= LADO && u.y1 - u.y0 <= LADO }) {
+            match juntas.iter_mut().find(|(_, j)| perto(j) && { let u = unir(j); u.x1 - u.x0 <= ciclo.lado && u.y1 - u.y0 <= ciclo.lado }) {
                 Some((m, j)) => (*m, *j) = (*m + n, unir(j)),
                 None => juntas.push((n, z)),
             }
@@ -99,17 +141,17 @@ impl Mapa {
         juntas.into_iter().map(|z| z.1).collect()
     }
 
-    /// Lê de novo as zonas problemáticas, com cada um destes níveis, e fica com o que melhorar. Os objetos que a função
+    /// Lê de novo as zonas problemáticas, como diz o ciclo, e fica com o que melhorar. Os objetos que a função
     /// `fixo` indica nunca se trocam. Devolve as contas e os objetos novos.
-    pub fn reler(&mut self, ler: &Leitor, niveis: &[usize], voltas: usize, fixo: &Fixo) -> (Releitura, HashSet<usize>) {
+    pub fn reler(&mut self, ler: &Leitor, ciclo: &Ciclo, fixo: &Fixo) -> (Releitura, HashSet<usize>) {
         let mut contas = Releitura::default();
         let mut novos = HashSet::new();
         // Zonas em que já não se encontrou nada melhor.
         let mut vistas: HashSet<[i32; 4]> = HashSet::new();
-        for _ in 0..voltas {
-            let zonas: Vec<Janela> = self.zonas_problematicas().into_iter().filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
+        for _ in 0..ciclo.voltas {
+            let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
             contas.zonas += zonas.len();
-            let trocas: Vec<Troca> = zonas.par_iter().filter_map(|&z| self.reler_zona(z, ler, niveis, fixo)).collect();
+            let trocas: Vec<Troca> = zonas.par_iter().filter_map(|&z| self.reler_zona(z, ler, ciclo, fixo)).collect();
             let mut feitas: Vec<Janela> = Vec::new();
             let mut mudou = false;
             for t in trocas {
@@ -134,9 +176,9 @@ impl Mapa {
         (contas, novos)
     }
 
-    fn reler_zona(&self, zona: Janela, ler: &Leitor, niveis: &[usize], fixo: &Fixo) -> Option<Troca> {
+    fn reler_zona(&self, zona: Janela, ler: &Leitor, ciclo: &Ciclo, fixo: &Fixo) -> Option<Troca> {
         let perto = zona.caixa().alargar(3.0);
-        let leitura = self.janela(zona.caixa().alargar(MARGEM))?;
+        let leitura = self.janela(zona.caixa().alargar(ciclo.margem))?;
         // Um objeto cortado pela margem não está inteiro, a não ser que a imagem acabe ali.
         let (l, a) = (self.imagem.largura as i32, self.imagem.altura as i32);
         let folga = |v: i32, fim: i32, d: f64| if v == fim { f64::INFINITY } else { d };
@@ -149,7 +191,7 @@ impl Mapa {
         let antigos: Vec<usize> = vista.indices(leitura).filter(|&i| {
             self.pecas[i].as_ref().is_some_and(|p| !p.formas.is_empty() && p.caixa.toca(&perto) && cabe(p.caixa) && !fixo(p))
         }).collect();
-        let leituras: Vec<Vec<Arc<Peca>>> = niveis.iter().map(|&n| {
+        let leituras: Vec<Vec<Arc<Peca>>> = ciclo.niveis.iter().map(|&n| {
             let lidas: Vec<Arc<Peca>> = ler(leitura, n).into_iter().filter_map(|o| {
                 let simbolo = self.conjunto.por_codigo.get(&o.codigo)?;
                 let p = Peca::nova(&self.desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis, o.angulo);
@@ -178,7 +220,7 @@ impl Mapa {
             telas.iter().zip(sim).filter(|t| *t.1).for_each(|x| t.juntar(x.0));
             let cores: Vec<Rgb> = self.colorir(&t);
             vista.erro_das_cores(janela, &cores, Mapa::erro).iter().map(|&v| v as f64).sum::<f64>()
-                + OBJETO * sim.iter().filter(|&&s| s).count() as f64
+                + ciclo.objeto * sim.iter().filter(|&&s| s).count() as f64
         };
         let n = antigos.len();
         let antes: Vec<bool> = (0..total).map(|i| i < n).collect();
@@ -200,7 +242,7 @@ impl Mapa {
             }
         }
         let ganho = custo_antes - melhor.0;
-        if ganho < 2.0 * GANHO {
+        if ganho < ciclo.ganho {
             return None;
         }
         let tirados = (0..n).filter(|&i| !melhor.1[i]).map(|i| antigos[i]).collect();
@@ -270,6 +312,13 @@ mod testes {
     use crate::geometria::Vertice;
     use crate::simbolos::{Conjunto, Simbolo, SimboloPonto};
 
+    #[test]
+    fn so_muda_o_que_o_texto_indica() {
+        let c = Ciclo::default().com("niveis=2,4 ganho=9").unwrap();
+        assert_eq!(c, Ciclo { niveis: vec![2, 4], ganho: 9.0, ..Default::default() });
+        assert!(["niveis=0", "voltas", "outro=1", "margem=-3"].iter().all(|t| Ciclo::default().com(t).is_err()));
+    }
+
     /// Dois discos na imagem; o mapa tem um só, a meio dos dois.
     #[test]
     fn a_zona_errada_fica_com_a_leitura_certa() {
@@ -280,11 +329,11 @@ mod testes {
         let certo = Mapa::novo(branco, None, conjunto.clone(), &[em(30.0), em(52.0)], 300.0).unwrap();
         let mut mapa = Mapa::novo(certo.desenhar_simples(), None, conjunto, &[em(41.0)], 300.0).unwrap();
         let ler = |_: Janela, nivel: usize| if nivel == 1 { vec![em(30.3)] } else { vec![em(30.0), em(52.0)] };
-        let (contas, novos) = mapa.reler(&ler, &[1, 2], 3, &|_| false);
+        let (contas, novos) = mapa.reler(&ler, &Ciclo::default().com("niveis=1,2 voltas=3").unwrap(), &|_| false);
         assert_eq!((contas.melhoradas, novos.len()), (1, 2), "{contas:?}");
         let mut xs: Vec<i32> = mapa.objetos().iter().map(|o| o.aneis[0][0].p()[0].round() as i32).collect();
         xs.sort();
         assert_eq!(xs, [30, 52]);
-        assert!(mapa.zonas_problematicas().is_empty());
+        assert!(mapa.zonas_problematicas(&Ciclo::default()).is_empty());
     }
 }

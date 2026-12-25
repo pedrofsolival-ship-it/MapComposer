@@ -99,6 +99,19 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | p | Afina as posições por frações de píxel |
 | z | Relê só as zonas problemáticas, com cada píxel dividido de 1 a 4 vezes de lado, e fica com o que melhor desenha a imagem; repete enquanto melhorar |
 
+O ciclo do passo `z` ajusta-se com um último argumento, por exemplo `"niveis=1,2,4 voltas=6"`; o que não se indica fica com o valor por omissão:
+
+| Ajuste | O que é | Por omissão |
+| --- | --- | --- |
+| niveis | Divisões de lado de cada píxel, em cada leitura (de 1 a 8) | 1,2,3,4 |
+| voltas | Vezes, no máximo, que se procuram e releem as zonas | 4 |
+| diferenca | Diferença de cor de um píxel errado (0 a 255) | 90 |
+| minimo | Píxeis errados e seguidos que fazem uma zona | 8 |
+| lado | Tamanho máximo das zonas próximas que se leem juntas, em píxeis | 110 |
+| margem | Píxeis lidos à volta da zona | 64 |
+| ganho | Quanto tem de descer o erro da zona, em píxeis | 2 vezes o mínimo da conferência |
+| objeto | Custo de cada objeto, em píxeis errados | 1.5 |
+
 O passo `a` deixa direitos os troços tapados por outros símbolos.
 
 O programa grava dois mapas:

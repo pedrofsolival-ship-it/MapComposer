@@ -9,6 +9,7 @@ use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::progresso;
 use mapcomposer_comum::recorte::recortar;
+use mapcomposer_comum::reler::Ciclo;
 
 pub mod acerto;
 pub mod areas;
@@ -35,9 +36,6 @@ pub fn pixeis_por_unidade(ppp: f64, escala: f64) -> f64 {
 fn ampliacao(u: f64) -> f64 {
     std::env::var("AMPLIAR").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(if u < 20.0 { 2.0 } else { 1.0 })
 }
-
-/// Em quantas partes de lado se divide cada píxel ao reler as zonas problemáticas.
-pub const NIVEIS: [usize; 4] = [1, 2, 3, 4];
 
 /// Os passos do acerto de uma conversão completa.
 pub const PASSOS: &str = "rrdrzjscapzjcap";
@@ -68,6 +66,11 @@ impl Convertido {
 
 /// Converte uma imagem. Sem passos, fica só o reconhecimento; com eles, usa `ficheiro` pelo meio.
 pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ficheiro: &Path) -> Result<Convertido, String> {
+    converter_com(original, simbolos, ppp, escala, passos, &Ciclo::default(), ficheiro)
+}
+
+/// Como `converter_imagem`, com outros ajustes para o ciclo que relê as zonas problemáticas.
+pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ciclo: &Ciclo, ficheiro: &Path) -> Result<Convertido, String> {
     use morfologia::dilatar;
     let total: f64 = TEMPOS.iter().sum();
     let ate = |n: usize| TEMPOS[..n.min(TEMPOS.len())].iter().sum::<f64>() / total;
@@ -110,14 +113,13 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
             !matches!(tintas::TINTAS[(0..tintas::TINTAS.len()).min_by_key(|&t| longe(t)).unwrap()], tintas::Tinta::Preto | tintas::Tinta::Castanho)
         };
         let sem_tramas = limpa.com(&tramas, |c, t| if t && fundo(c) { paleta[tintas::Tinta::Branco as usize] } else { c });
-        let modelos = NIVEIS.map(|n| omap::Modelo::abrir(simbolos, escala, ppp * n as f64));
-        let modelos: Vec<omap::Modelo> = modelos.into_iter().collect::<Result<_, _>>()?;
+        let modelos: Vec<omap::Modelo> = ciclo.niveis.iter().map(|&n| omap::Modelo::abrir(simbolos, escala, ppp * n as f64)).collect::<Result<_, _>>()?;
         let ler = |j: Janela, n: usize| -> Vec<mapcomposer_comum::omap::Objeto> {
             let (w, h) = (j.largura(), j.altura());
             let bocado = imagem::Grelha { w, h, v: (0..w * h).map(|p| sem_tramas.em(j.x0 as usize + p % w, j.y0 as usize + p / w)).collect() };
             let f = n as f64;
             let bocado = if n == 1 { bocado } else { imagem::ampliar(&bocado, f) };
-            let mut modelo = modelos[NIVEIS.iter().position(|&m| m == n).unwrap_or(0)].clone();
+            let mut modelo = modelos[ciclo.niveis.iter().position(|&m| m == n).unwrap_or(0)].clone();
             let t = tintas::Tintas::separar_com(&bocado, paleta, outros_tons.clone());
             let mut c = converter::Conversor::com_tintas(&bocado, t, pixeis_por_unidade(ppp, escala) * f, &mut modelo);
             c.converter();
@@ -130,7 +132,7 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, passos, &ler, &comecar)?;
+        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, passos, (&ler, ciclo), &comecar)?;
         objetos = novos;
         igual.trocar(medidos);
     }

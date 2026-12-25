@@ -927,7 +927,7 @@ impl<'a> Conversor<'a> {
         let tudo = m.clone();
         let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));
-        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "521.1", "207", "208.1", "203.1", "203.2"]);
+        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "210.1", "521.1", "207", "208.1", "203.1", "203.2"]);
         // Pedras e pontos dos muros que tocam noutras coisas.
         let mut tinta = tinta;
         let bolas = discos::discos(&m, &tinta, (0.17 * u, 0.34 * u));
