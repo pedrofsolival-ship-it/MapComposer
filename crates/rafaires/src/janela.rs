@@ -14,8 +14,11 @@ use crate::abrir::{self, ImagemAberta, MapaAberto};
 use crate::alinhar::{encaixar, Encaixe};
 use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma};
 use crate::desenhar::{Desenhista, Pedido};
+use crate::relatorio::{DaConversao, DaImagem, Relatorio, TipoDeErro};
 use crate::tema::{self, forte, Icone};
 use crate::vista::Vista;
+
+mod erros;
 
 /// Quando nem a imagem nem o mapa dizem a resolução.
 const PPP_POR_OMISSAO: f64 = 300.0;
@@ -36,6 +39,9 @@ pub enum Tipo {
     Mapa,
     /// Onde gravar o mapa convertido.
     Gravar,
+    Relatorio,
+    /// Onde gravar o relatório de erros.
+    Exportar,
 }
 
 /// O que os fios à parte entregam.
@@ -81,8 +87,13 @@ pub struct Janela {
     pub conversao: Option<EmCurso>,
     pub convertida: Option<Convertida>,
     gravada: bool,
-    /// Pediram para fechar o programa com trabalho por gravar.
-    /// O que se faz ao mapa por gravar assim que a pessoa decidir.
+    pub relatorio: Relatorio,
+    a_assinalar: bool,
+    /// Número do ponto do relatório que está escolhido.
+    escolhido: Option<u32>,
+    /// O campo da descrição deve receber o que se escrever.
+    focar: bool,
+    /// O que se faz ao trabalho por gravar assim que a pessoa decidir.
     pendente: Option<Pendente>,
     /// A resolução com que esta imagem foi convertida.
     usada: Option<f64>,
@@ -127,11 +138,12 @@ fn falta(passou: Duration, feito: f64) -> Option<Duration> {
     Some(Duration::from_secs_f64((s / a).ceil() * a))
 }
 
-/// O que faria perder um mapa por gravar.
+/// O que faria perder um mapa ou um relatório por gravar.
 #[derive(Clone, Debug, PartialEq)]
 enum Pendente {
     Sair,
     FecharMapa,
+    FecharRelatorio,
     Abrir(PathBuf),
 }
 
@@ -163,6 +175,10 @@ impl Janela {
             conversao: None,
             convertida: None,
             gravada: true,
+            relatorio: Relatorio::default(),
+            a_assinalar: false,
+            escolhido: None,
+            focar: false,
             pendente: None,
             usada: None,
             calculada: false,
@@ -195,8 +211,13 @@ impl Janela {
             self.aviso = "Espere que a conversão acabe, ou cancele-a, para abrir outro ficheiro.".into();
             return;
         }
-        if !self.gravada {
-            self.pendente = Some(Pendente::Abrir(caminho));
+        let pedido = Pendente::Abrir(caminho.clone());
+        if self.em_risco(&pedido).contains(&true) {
+            self.pendente = Some(pedido);
+            return;
+        }
+        if abrir::e_relatorio(&caminho) {
+            self.abrir_relatorio(&caminho);
             return;
         }
         self.aviso = format!("A abrir {}", caminho.file_name().unwrap_or_default().to_string_lossy());
@@ -215,6 +236,20 @@ impl Janela {
             self.aviso = "A acertar o mapa com a imagem".into();
             self.trabalhar(ctx, move || Chegada::Encaixe(encaixar(&i, &m), vez));
         }
+    }
+
+    /// O que se perde ao fazer isto: a conversão em curso, o mapa convertido e o relatório.
+    fn em_risco(&self, p: &Pendente) -> [bool; 3] {
+        let (mapa, relatorio) = match p {
+            Pendente::Sair => (true, true),
+            Pendente::FecharMapa => (true, false),
+            Pendente::FecharRelatorio => (false, true),
+            Pendente::Abrir(c) if abrir::e_relatorio(c) => (false, true),
+            Pendente::Abrir(c) if abrir::e_mapa(c) => (true, false),
+            // Os pontos ficam se a imagem for a mesma.
+            Pendente::Abrir(c) => (true, self.imagem.as_ref().is_none_or(|i| i.caminho != *c)),
+        };
+        [*p == Pendente::Sair && self.conversao.is_some(), mapa && !self.gravada, relatorio && self.relatorio.por_exportar]
     }
 
     fn fechar_mapa(&mut self) {
@@ -241,6 +276,9 @@ impl Janela {
                         self.fechar_mapa();
                     }
                     self.usada = None;
+                    if self.relatorio.imagem.as_ref().is_some_and(|r| !r.e_a_mesma(&DaImagem::de(&i))) {
+                        self.fechar_relatorio();
+                    }
                     self.imagem = Some(Arc::new(i));
                     self.zona = None;
                     self.a_selecionar = false;
@@ -329,6 +367,7 @@ impl Janela {
         }
         let meio = self.painel.map(|v| v / 2.0);
         let livre = self.imagem.is_some() && self.conversao.is_none();
+        let assinalar = self.pode_assinalar();
         ctx.input(|i| {
             if i.modifiers.command || i.modifiers.alt {
                 return;
@@ -348,8 +387,10 @@ impl Janela {
                 self.a_selecionar = !self.a_selecionar;
             } else if k(Key::C) && livre {
                 self.pedir_opcoes();
+            } else if k(Key::E) && assinalar {
+                self.trocar_assinalar();
             } else if k(Key::Escape) {
-                (self.a_selecionar, self.ancora) = (false, None);
+                (self.a_selecionar, self.ancora, self.a_assinalar) = (false, None, false);
             }
         });
     }
@@ -358,6 +399,7 @@ impl Janela {
         let ctx = ui.ctx().clone();
         self.receber(&ctx);
         self.teclas(&ctx);
+        self.a_assinalar &= self.pode_assinalar() && !self.a_selecionar;
         let largados: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         largados.into_iter().for_each(|c| self.abrir(&ctx, c));
 
@@ -369,6 +411,10 @@ impl Janela {
             Panel::bottom("conversao").frame(faixa(tema::PAINEL, 10, 6)).show(ui, |ui| self.progresso(ui));
         } else if self.imagem.is_some() && (self.zona.is_some() || self.a_selecionar) || !self.gravada {
             Panel::bottom("zona").frame(faixa(tema::ATIVO, 10, 5)).show(ui, |ui| self.faixa_da_zona(ui));
+        }
+        if (self.a_assinalar || !self.relatorio.pontos.is_empty()) && ui.available_width() > 500.0 {
+            Panel::right("erros").default_size(290.0).size_range(230.0..=460.0).resizable(true)
+                .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.painel_dos_erros(ui));
         }
         // Numa janela estreita, o mapa precisa do espaço todo.
         if self.painel_lateral && ui.available_width() > 700.0 {
@@ -473,6 +519,23 @@ impl Janela {
                     Arc::make_mut(&mut self.ocultos).fill(false);
                 }
             });
+            ui.menu_button("Relatório", |ui| {
+                ui.set_min_width(220.0);
+                if item(ui, self.pode_assinalar(), "Assinalar erro", "E") {
+                    self.trocar_assinalar();
+                }
+                ui.separator();
+                if item(ui, livre, "Abrir relatório...", "") {
+                    self.escolher = Some(Tipo::Relatorio);
+                }
+                let ha = !self.relatorio.pontos.is_empty();
+                if item(ui, ha, "Exportar relatório...", "") {
+                    self.escolher = Some(Tipo::Exportar);
+                }
+                if item(ui, ha, "Fechar relatório", "") {
+                    self.pendente = Some(Pendente::FecharRelatorio);
+                }
+            });
             ui.menu_button("Ajuda", |ui| {
                 if item(ui, true, "Sobre o Rafaires", "") {
                     self.sobre = true;
@@ -508,6 +571,9 @@ impl Janela {
             }
             if botao(ui, Icone::Converter, "Converter", "Converter a zona ou a imagem inteira (C)", false, pronta) {
                 self.pedir_opcoes();
+            }
+            if botao(ui, Icone::Erro, "Assinalar erro", "Marcar no mapa os sítios com erro, para o relatório (E)", self.a_assinalar, self.pode_assinalar()) {
+                self.trocar_assinalar();
             }
             ui.separator();
             if botao(ui, Icone::LadoALado, "Lado a lado", "Imagem à esquerda e mapa à direita (1)", self.modo == Modo::LadoALado, true) {
@@ -726,6 +792,10 @@ impl Janela {
             let d = r.drag_delta();
             self.vista.deslocar([d.x as f64 * ppp, d.y as f64 * ppp]);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) {
+            self.clicar(self.vista.para_mapa(no_painel(p), painel), ppp / self.vista.ampliacao);
+        } else if self.a_assinalar && r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         let cursor = r.hover_pos().map(no_painel);
         if let Some(c) = cursor {
@@ -734,7 +804,7 @@ impl Janela {
             if k != 1.0 {
                 self.vista.ampliar(k, c, painel);
             }
-            if r.double_clicked() {
+            if r.double_clicked() && !self.a_assinalar {
                 self.vista.ampliar(2.0, c, painel);
             }
         }
@@ -788,6 +858,7 @@ impl Janela {
             }
             pintor.rect_stroke(z, 0.0, Stroke::new(2.0, tema::DESTAQUE), egui::StrokeKind::Outside);
         }
+        self.marcadores(&pintor, ponto);
         cursor.map(|c| self.vista.para_mapa(c, painel))
     }
 
@@ -1046,22 +1117,34 @@ impl Janela {
 
     /// Antes de fechar com trabalho por gravar, pergunta.
     fn despedida(&mut self, ctx: &egui::Context) {
-        let por_acabar = self.conversao.is_some() || !self.gravada;
-        if ctx.input(|i| i.viewport().close_requested()) && por_acabar && !self.sair {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.sair && self.em_risco(&Pendente::Sair).contains(&true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pendente = Some(Pendente::Sair);
         }
-        if let (Some(p), true) = (self.pendente.clone(), por_acabar) {
+        let Some(p) = self.pendente.clone() else { return };
+        let risco @ [a_meio, mapa, relatorio] = self.em_risco(&p);
+        if risco.contains(&true) {
             let r = egui::Modal::new(egui::Id::unique("sair")).show(ctx, |ui| {
-                ui.set_width(400.0f32.min(ui.ctx().content_rect().width() - 40.0));
-                let a_meio = self.conversao.is_some();
-                ui.label(forte(if a_meio { "Há uma conversão em curso" } else { "O mapa convertido ainda não foi gravado" }));
+                ui.set_width(440.0f32.min(ui.ctx().content_rect().width() - 40.0));
+                ui.label(forte(match (mapa, relatorio) {
+                    _ if a_meio => "Há uma conversão em curso",
+                    (true, true) => "O mapa convertido e o relatório de erros ainda não foram gravados",
+                    (true, false) => "O mapa convertido ainda não foi gravado",
+                    _ => "O relatório de erros ainda não foi exportado",
+                }));
                 ui.add_space(6.0);
+                let perde = match risco {
+                    [true, _, false] => "a conversão perde-se",
+                    [true, _, true] => "a conversão e o relatório de erros perdem-se",
+                    [_, true, true] => "o mapa convertido e o relatório de erros perdem-se",
+                    [_, true, false] => "o mapa convertido perde-se",
+                    _ => "os pontos assinalados perdem-se",
+                };
                 ui.label(match p {
-                    _ if a_meio => "Se sair agora, a conversão perde-se.",
-                    Pendente::Sair => "Se sair agora, o mapa convertido perde-se.",
-                    Pendente::FecharMapa => "Se o fechar agora, o mapa convertido perde-se. A imagem continua aberta.",
-                    Pendente::Abrir(_) => "Se abrir outro ficheiro agora, o mapa convertido perde-se.",
+                    Pendente::Sair => format!("Se sair agora, {perde}."),
+                    Pendente::FecharMapa => format!("Se o fechar agora, {perde}. A imagem continua aberta."),
+                    Pendente::FecharRelatorio => format!("Se o fechar agora, {perde}."),
+                    Pendente::Abrir(_) => format!("Se abrir outro ficheiro agora, {perde}."),
                 });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1070,15 +1153,23 @@ impl Janela {
                     }
                     let nome = match p {
                         Pendente::Sair => "Sair sem gravar",
-                        Pendente::FecharMapa => "Fechar sem gravar",
+                        Pendente::FecharMapa | Pendente::FecharRelatorio => "Fechar sem gravar",
                         Pendente::Abrir(_) => "Abrir sem gravar",
                     };
                     if ui.button(nome).clicked() {
-                        self.conversao = None;
-                        self.gravada = true;
+                        if a_meio {
+                            self.conversao = None;
+                        }
+                        self.gravada |= a_meio || mapa;
+                        if relatorio {
+                            self.fechar_relatorio();
+                        }
                     }
-                    if !a_meio && ui.add(egui::Button::new("Gravar").fill(tema::ATIVO)).clicked() {
+                    if !a_meio && mapa && ui.add(egui::Button::new("Gravar").fill(tema::ATIVO)).clicked() {
                         self.escolher = Some(Tipo::Gravar);
+                    }
+                    if relatorio && ui.add(egui::Button::new("Exportar relatório").fill(tema::ATIVO)).clicked() {
+                        self.escolher = Some(Tipo::Exportar);
                     }
                 });
             });
@@ -1086,16 +1177,20 @@ impl Janela {
                 self.pendente = None;
             }
         }
-        // Já não há nada a perder: gravou-se ou desistiu-se do mapa.
-        if self.conversao.is_none() && self.gravada {
-            match self.pendente.take() {
-                Some(Pendente::Sair) => self.sair = true,
-                Some(Pendente::FecharMapa) => {
+        // Já não há nada a perder: gravou-se ou desistiu-se.
+        if let Some(p) = self.pendente.clone().filter(|p| !self.em_risco(p).contains(&true)) {
+            self.pendente = None;
+            match p {
+                Pendente::Sair => self.sair = true,
+                Pendente::FecharMapa => {
                     self.fechar_mapa();
                     self.aviso = "Mapa fechado.".into();
                 }
-                Some(Pendente::Abrir(caminho)) => self.abrir(ctx, caminho),
-                None => {}
+                Pendente::FecharRelatorio => {
+                    self.fechar_relatorio();
+                    self.aviso = "Relatório fechado.".into();
+                }
+                Pendente::Abrir(caminho) => self.abrir(ctx, caminho),
             }
         }
         if self.sair {
@@ -1433,6 +1528,83 @@ mod testes {
         h.get_by_label("Fechar").click();
         h.run_steps(3);
         assert!(h.state().as_ref().unwrap().erro.is_none());
+    }
+
+    fn clicar_em(h: &mut Harness<'static, Option<Janela>>, painel: &str, desvio: Vec2) {
+        let pos = h.get_by_role_and_label(egui::accesskit::Role::Image, painel).rect().center() + desvio;
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn os_erros_assinalam_se_descrevem_se_e_apagam_se() {
+        let mut h = harness();
+        com_imagem(&mut h);
+        assert!(h.get_by_label("Assinalar erro").accesskit_node().is_disabled());
+        abrir_dados(&mut h, "a.omap", MAPA.as_bytes());
+        clicar_em(&mut h, "Mapa", egui::vec2(20.0, 20.0));
+        assert!(h.state().as_ref().unwrap().relatorio.pontos.is_empty(), "sem a ferramenta, um clique não assinala");
+        h.key_press(Key::E);
+        h.run_steps(3);
+        clicar_em(&mut h, "Mapa", egui::vec2(20.0, 30.0));
+        // O campo da descrição já está pronto a escrever, e as letras não são atalhos.
+        h.event(egui::Event::Text("Falta aqui uma escada".into()));
+        h.key_press(Key::E);
+        h.run_steps(3);
+        std::thread::sleep(Duration::from_millis(400));
+        clicar_em(&mut h, "Imagem", egui::vec2(-60.0, -50.0));
+        let j = h.state().as_ref().unwrap();
+        let p = &j.relatorio.pontos;
+        assert!(j.a_assinalar && p.len() == 2 && p[0].descricao == "Falta aqui uma escada" && j.escolhido == Some(2), "{} {:?}", p.len(), j.escolhido);
+        let espera = j.vista.para_mapa([j.painel[0] / 2.0 - 60.0, j.painel[1] / 2.0 - 50.0], j.painel);
+        assert!((p[1].posicao_px[0] - espera[0]).abs() < 2.0 && (p[1].posicao_px[1] - espera[1]).abs() < 2.0, "{:?} {espera:?}", p[1].posicao_px);
+        h.get_by_label_contains("1  Falta aqui uma escada").click();
+        h.run_steps(3);
+        assert_eq!(h.state().as_ref().unwrap().escolhido, Some(1));
+        h.get_by_label("Apagar ponto").click();
+        h.run_steps(3);
+        assert_eq!(h.state().as_ref().unwrap().relatorio.pontos.iter().map(|p| p.numero).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn um_relatorio_por_exportar_nao_se_perde_sem_perguntar() {
+        let mut h = harness();
+        com_imagem(&mut h);
+        abrir_dados(&mut h, "a.omap", MAPA.as_bytes());
+        h.key_press(Key::E);
+        h.run_steps(3);
+        clicar_em(&mut h, "Mapa", egui::vec2(20.0, 30.0));
+        let ctx = h.ctx.clone();
+        h.state_mut().as_mut().unwrap().abrir(&ctx, "outra.png".into());
+        h.run_steps(3);
+        h.get_by_label("O relatório de erros ainda não foi exportado");
+        h.get_by_label("Voltar").click();
+        h.run_steps(3);
+        assert_eq!(h.state().as_ref().unwrap().relatorio.pontos.len(), 1);
+        let c = std::env::temp_dir().join(format!("rafaires-erros-{}", std::process::id()));
+        let j = h.state_mut().as_mut().unwrap();
+        assert_eq!(j.nome_do_relatorio(), "a-erros.json");
+        j.exportar(&c);
+        assert!(j.erro.is_none() && !j.relatorio.por_exportar);
+        let json = c.with_extension("json");
+        // Fecha-se sem perguntar, porque já está num ficheiro, e volta a abrir-se.
+        j.pendente = Some(Pendente::FecharRelatorio);
+        h.run_steps(3);
+        assert!(h.state().as_ref().unwrap().relatorio.pontos.is_empty());
+        h.state_mut().as_mut().unwrap().abrir(&ctx, json.clone());
+        h.run_steps(3);
+        assert_eq!(h.state().as_ref().unwrap().relatorio.pontos.len(), 1);
+        // Com outra imagem, os pontos ficariam no sítio errado.
+        let texto = std::fs::read_to_string(&json).unwrap().replace("\"nome\": \"a.png\"", "\"nome\": \"b.png\"");
+        std::fs::write(&json, texto).unwrap();
+        h.state_mut().as_mut().unwrap().abrir(&ctx, json.clone());
+        h.run_steps(3);
+        h.get_by_label("Não foi possível abrir o relatório");
+        std::fs::remove_file(json).unwrap();
     }
 
     #[test]

@@ -82,6 +82,7 @@ pub enum Icone {
     Zona,
     Converter,
     Gravar,
+    Erro,
 }
 
 impl Icone {
@@ -96,6 +97,7 @@ impl Icone {
             Icone::Zona => ("zona", "M3 5V3h2M8 3h2M13 3h2v2M15 8v2M15 13v2h-2M10 15H8M5 15H3v-2M3 10V8"),
             Icone::Converter => ("converter", "M3 6h10l-3-3M15 12H5l3 3"),
             Icone::Gravar => ("gravar", "M3 3h9l3 3v9H3zM6 3v4h5V3M6 15v-5h6v5"),
+            Icone::Erro => ("erro", "M4 16V2.500h10l-2.500 3.500 2.500 3.500H4"),
             Icone::Inteiro => ("inteiro", "M3 7V3h4M11 3h4v4M15 11v4h-4M7 15H3v-4"),
         };
         let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18' fill='none' stroke='#dcdcdc' \
