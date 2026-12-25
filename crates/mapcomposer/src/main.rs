@@ -13,7 +13,7 @@ use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
-use mapcomposer_issprom::{completar, fixo};
+use mapcomposer_issprom::completar;
 use mapcomposer_issprom::passos::{dar, PASSOS};
 
 const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
