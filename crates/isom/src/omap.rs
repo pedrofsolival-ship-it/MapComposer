@@ -128,6 +128,7 @@ fn tinta_da_cor(nome: &str) -> Option<Tinta> {
         n if n.starts_with("Green 30%") => Verde30,
         "Blue 100%" | "Blue 100% for area features" => Azul,
         "Blue 70%" => Azul70,
+        "Black 25% (Grey)" => Cinza,
         "Brown 100%" => Castanho,
         "Upper brown 50%" | "Lower brown 50%" => Castanho50,
         "Yellow" | "Yellow 100% for area features" | "Yellow 100% for narrow ride" => Amarelo,

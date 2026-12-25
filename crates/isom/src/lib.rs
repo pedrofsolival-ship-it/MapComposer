@@ -14,6 +14,7 @@ pub mod areas;
 pub mod converter;
 pub mod curvas;
 pub mod desenho;
+pub mod discos;
 pub mod grafo;
 pub mod imagem;
 pub mod linhas;

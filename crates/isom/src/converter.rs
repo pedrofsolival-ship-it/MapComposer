@@ -3,6 +3,7 @@
 use crate::areas::{self, cobertura, fundo, vetorizar};
 use crate::curvas::*;
 use crate::desenho::Desenho;
+use crate::discos;
 use crate::imagem::{interpolar, Grelha, Imagem, Mascara};
 use crate::grafo::*;
 use crate::linhas::*;
@@ -126,7 +127,7 @@ fn juntar_marcadas(mut v: Vec<Marcada>) -> Vec<Marcada> {
                 }
                 // Os pontos do muro são iguais dos dois lados; os dentes da vedação não.
                 for virar in [false, true] {
-                    if virar && (j == i || v[i].codigo != "515") {
+                    if virar && (j == i || !matches!(v[i].codigo, "513" | "514" | "515")) {
                         continue;
                     }
                     if virar {
@@ -579,10 +580,16 @@ impl<'a> Conversor<'a> {
     /// Símbolos pontuais: manchas soltas iguais ao desenho do símbolo.
     fn pontuais(&mut self, m: &mut Mascara, tinta: &Grelha<f32>, cor: Tinta, codigos: &[&str]) {
         const LADO: usize = 96;
-        let mut paleta = [[255; 3]; 13];
+        let mut paleta = [[255; 3]; 14];
         paleta[cor as usize] = [0; 3];
         let d = Desenho::novo(self.modelo, &paleta);
-        let desenhar = |c: &str, p: P| d.imagem(&[Objeto::ponto(c, p, 0.0)], LADO, LADO).mapa(|c| 1.0 - c[0] as f64 / 255.0);
+        let desenhar = |c: &str, p: P, g: f64| d.imagem(&[Objeto::ponto(c, p, g)], LADO, LADO).mapa(|c| 1.0 - c[0] as f64 / 255.0);
+        // Os triângulos dos campos de blocos e os edifícios têm qualquer direção.
+        let voltas = |c: &str| match c {
+            "208.1" => 24,
+            "521.1" => 6,
+            _ => 1,
+        };
         let centro = |g: &Grelha<f64>| {
             let (mut s, mut x, mut y) = (0.0, 0.0, 0.0);
             for (i, &c) in g.v.iter().enumerate() {
@@ -593,11 +600,12 @@ impl<'a> Conversor<'a> {
             (s, [x / s, y / s])
         };
         let meio = [LADO as f64 / 2.0; 2];
-        let modelos: Vec<(&str, f64, P)> = codigos
+        let modelos: Vec<(&str, f64, P, f64)> = codigos
             .iter()
-            .map(|&c| {
-                let (s, p) = centro(&desenhar(c, meio));
-                (c, s, sub(p, meio))
+            .flat_map(|&c| (0..voltas(c)).map(move |i| (c, i as f64 * if c == "521.1" { 15f64 } else { 360.0 / voltas(c) as f64 }.to_radians())))
+            .map(|(c, g)| {
+                let (s, p) = centro(&desenhar(c, meio, g));
+                (c, s, sub(p, meio), g)
             })
             .filter(|x| x.1 > 0.0)
             .collect();
@@ -626,13 +634,20 @@ impl<'a> Conversor<'a> {
                 .filter(|x| (s / x.1 - 1.0).abs() < 0.2)
                 .map(|x| {
                     let p = sub(c, x.2);
-                    let e: f64 = desenhar(x.0, p).v.iter().zip(&g.v).map(|(a, b)| (a - b).abs()).sum::<f64>() / s;
-                    (e, x.0, p)
+                    let e: f64 = desenhar(x.0, p, x.3).v.iter().zip(&g.v).map(|(a, b)| (a - b).abs()).sum::<f64>() / s;
+                    (e, x.0, p, x.3)
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((e, codigo, p)) = melhor {
+            if let Some((e, mut codigo, p, giro)) = melhor {
+                // Em tamanhos pequenos, um disco mal se distingue de um quadrado: decide a orla.
+                if codigo == "521.1" {
+                    let em = [p[0] + x0 as f64, p[1] + y0 as f64];
+                    if let Some(d) = discos::ajustar_disco(tinta, em, (0.17 * self.u, 0.36 * self.u)).filter(|d| d.visto > 0.7) {
+                        codigo = if d.r > 0.25 * self.u { "205" } else { "204" };
+                    }
+                }
                 if e < 0.3 {
-                    novos.push(Objeto::ponto(codigo, [p[0] + x0 as f64, p[1] + y0 as f64], 0.0));
+                    novos.push(Objeto::ponto(codigo, [p[0] + x0 as f64, p[1] + y0 as f64], giro));
                     pixeis().for_each(|&p| m.v[p as usize] = false);
                 }
             }
@@ -809,7 +824,14 @@ impl<'a> Conversor<'a> {
         let tudo = m.clone();
         let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));
-        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "203.1", "203.2"]);
+        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "521.1", "207", "208.1", "203.1", "203.2"]);
+        // Pedras e pontos dos muros que tocam noutras coisas.
+        let mut tinta = tinta;
+        let bolas = discos::discos(&m, &tinta, (0.17 * u, 0.34 * u));
+        for d in &bolas {
+            discos::tirar_disco(&mut m, &mut tinta, d, 0.2 * u);
+        }
+        m = sem_pequenas(&m, 6, true);
         // Edifícios pequenos: retângulos soltos, mais largos do que um caminho.
         for k in manchas(&m, true).0 {
             let (_, a, b, _, cheio) = elipse(&k, &tinta);
@@ -861,8 +883,8 @@ impl<'a> Conversor<'a> {
             .filter(|e| (e.1 / (0.3 * u) - 1.0).abs() < 0.35 && (e.2 / (0.3 * u) - 1.0).abs() < 0.3)
             .map(|e| e.0)
             .collect();
+        let grandes: Vec<P> = pontos.iter().copied().chain(bolas.iter().filter(|d| d.r > 0.25 * u).map(|d| d.c)).collect();
         // Sem os pontos, o traço do muro segue com a largura que tem.
-        let mut tinta = tinta;
         for &c in &pontos {
             let r = 0.3 * u + 2.0;
             let n = 72;
@@ -920,13 +942,24 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             Farpa { base: a, direcao: unit(sub(b, a)), comprimento: dist(a, b), largura: l.largura }
         }));
         let mut marcadas: Vec<Marcada> = vec![];
+        // Bolas que são de um muro.
+        let mut de_muro = vec![false; bolas.len()];
         for mut l in v {
             let w = l.largura / u;
             let n = l.tracos.len();
             let meu = |p: P, d: f64| a_linha(p, &l.l) < d;
             let dentes: Vec<Farpa> = farpas.iter().copied().filter(|f| meu(f.base, 5.0)).collect();
-            if w > 0.2 && w < 0.32 && pontos.iter().filter(|&&p| meu(p, 4.0)).count() >= 4 {
-                let meus: Vec<P> = pontos.iter().copied().filter(|&p| meu(p, 4.0)).collect();
+            // Muro: um ponto a cada dois milímetros, num traço fino.
+            let minhas: Vec<usize> = (0..bolas.len()).filter(|&i| !de_muro[i] && meu(bolas[i].c, 0.07 * u + 1.0)).collect();
+            if w < 0.2 && minhas.len() as f64 >= (0.6 * l.comprimento() / (2.0 * u)).max(2.0) && l.comprimento() > 2.5 * u {
+                let meus: Vec<P> = minhas.iter().map(|&i| bolas[i].c).collect();
+                minhas.iter().for_each(|&i| de_muro[i] = true);
+                marcadas.push(Marcada::nova(if n > 1 { "514" } else { "513" }, &l, meus));
+                continue;
+            }
+            if w > 0.2 && w < 0.32 && grandes.iter().filter(|&&p| meu(p, 4.0)).count() >= 4 {
+                let meus: Vec<P> = grandes.iter().copied().filter(|&p| meu(p, 4.0)).collect();
+                minhas.iter().for_each(|&i| de_muro[i] = true);
                 marcadas.push(Marcada::nova("515", &l, meus));
                 continue;
             }
@@ -964,6 +997,9 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                 .min_by(|a, b| a.3.total_cmp(&b.3))
                 .unwrap();
             self.tracejada(c, &l, t * u, f * u, 1.2);
+        }
+        for (d, _) in bolas.iter().zip(&de_muro).filter(|(_, &muro)| !muro) {
+            self.objetos.push(Objeto::ponto(if d.r > 0.25 * u { "205" } else { "204" }, d.c, 0.0));
         }
         for l in juntar_marcadas(marcadas) {
             self.com_marcas(l.codigo, l.l, l.fechada, &l.marcas);
@@ -1157,6 +1193,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             (Verde30, "406"),
             (Verde60, "408"),
             (Verde, "410"),
+            (Cinza, "214"),
             (Interdita, "520"),
             (Azul70, "301.3"),
             (Castanho50, "501.1"),
