@@ -119,8 +119,9 @@ struct Troca {
 }
 
 impl Mapa {
-    /// As zonas em que o desenho mais se afasta da imagem, das piores para as melhores.
-    pub fn zonas_problematicas(&self, ciclo: &Ciclo) -> Vec<Janela> {
+    /// As zonas em que o desenho mais se afasta da imagem, com os píxeis errados de cada uma, das piores para as
+    /// melhores. Depois do ciclo, são as que uma pessoa deve ver.
+    pub fn zonas_problematicas(&self, ciclo: &Ciclo) -> Vec<(usize, Janela)> {
         let (l, a) = (self.imagem.largura, self.imagem.altura);
         let desenho = self.desenhar();
         let mau: Vec<bool> = desenho.rgb.par_iter().zip(&self.imagem.rgb).zip(&self.conta)
@@ -163,7 +164,7 @@ impl Mapa {
             }
         }
         juntas.sort_by_key(|z| (std::cmp::Reverse(z.0), z.1.y0, z.1.x0));
-        juntas.into_iter().map(|z| z.1).collect()
+        juntas
     }
 
     /// Lê de novo as zonas problemáticas, como diz o ciclo, e fica com o que melhorar. Os objetos que a função
@@ -177,7 +178,7 @@ impl Mapa {
             if medir(self, &self.desenhar()).erro <= ciclo.meta {
                 break;
             }
-            let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
+            let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().map(|z| z.1).filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
             let zonas = &zonas[..zonas.len().min(ciclo.zonas)];
             contas.zonas += zonas.len();
             let trocas: Vec<Troca> = zonas.par_iter().filter_map(|&z| self.reler_zona(z, ler, ciclo, fixo)).collect();

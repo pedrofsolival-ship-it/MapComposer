@@ -50,6 +50,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
+  --zonas FICHEIRO       JSON com as zonas que o ciclo não resolveu, das piores para as melhores, em píxeis da imagem
   --relatorio N          os N símbolos com mais erro";
 
 /// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
@@ -216,6 +217,13 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
         for (codigo, erro, objetos) in por_simbolo(&mapa, &desenho).into_iter().take(n) {
             println!("{codigo:8} {erro:.3} %  {objetos} objetos");
         }
+    }
+    if let Some(saida) = o.opcional("zonas") {
+        let zonas: Vec<String> = mapa.zonas_problematicas(&ciclo).iter().map(|(pixeis, j)| {
+            format!(r#"  {{"x": {}, "y": {}, "largura": {}, "altura": {}, "pixeis": {pixeis}}}"#, j.x0, j.y0, j.largura(), j.altura())
+        }).collect();
+        println!("{} zonas a ver", zonas.len());
+        std::fs::write(saida, format!("[\n{}\n]\n", zonas.join(",\n"))).map_err(|e| format!("{saida}: {e}"))?;
     }
     if let Some(saida) = o.opcional("comparacao") {
         comparacao(&mapa, &desenho).gravar(saida)?;
