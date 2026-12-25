@@ -27,6 +27,8 @@ const PRECO: f64 = 4.0;
 const EM_CIMA: f64 = 0.15;
 /// Um bocado de linha por cima de outra que não faça descer o erro disto, em píxeis, está a mais.
 const SOBRA: f64 = 5.0;
+/// Até onde uma linha curta de mais procura a linha a que pertence, em píxeis.
+const ALCANCE: f64 = 6.0;
 
 /// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
 struct Ponta {
@@ -186,7 +188,39 @@ impl Mapa {
         }
     }
 
+    /// Uma linha curta que sai de outra é um traço de declive: devolve-a a começar no eixo da outra, se assim chegar ao
+    /// comprimento mínimo e a imagem a mostrar.
+    fn encostada(&self, i: usize, codigos: &[&str], minimo: f64, curtas: &[usize]) -> Option<Peca> {
+        let p = self.pecas[i].as_deref()?;
+        let anel = &p.aneis[0];
+        let (a, b) = (anel[0].p(), anel[anel.len() - 1].p());
+        let perto = Caixa::de([a, b]).alargar(ALCANCE);
+        let mut melhor: Option<(f64, [Ponto; 2])> = None;
+        for (k, q) in self.pecas.iter().enumerate().filter_map(|(k, q)| Some((k, q.as_deref()?))) {
+            if curtas.contains(&k) || q.tipo != Tipo::Linha || !codigos.contains(&&*q.codigo) || !q.caixa.toca(&perto) {
+                continue;
+            }
+            for s in achatar(&q.aneis[0]).windows(2) {
+                let d = menos(s[1], s[0]);
+                for (junto, longe) in [(a, b), (b, a)] {
+                    let t = (escalar(menos(junto, s[0]), d) / escalar(d, d).max(1e-9)).clamp(0.0, 1.0);
+                    let pe = soma(s[0], vezes(d, t));
+                    let falta = norma(menos(pe, junto));
+                    // Tem de sair da outra: um traço ao lado dela não é de declive.
+                    let sai = escalar(menos(longe, pe), menos(junto, pe)) >= 0.0 && norma(menos(longe, pe)) >= minimo;
+                    if falta < ALCANCE && sai && ao_segmento(longe, s[0], s[1]) >= 0.8 * minimo && melhor.as_ref().is_none_or(|m| falta < m.0) {
+                        melhor = Some((falta, [pe, longe]));
+                    }
+                }
+            }
+        }
+        let nova = p.com_aneis(&self.desenhador, vec![melhor?.1.map(|p| Vertice::em(p, 0)).to_vec()]);
+        let ganho = -Comparador::novo(&self.vista(), Some(i), None).custo(&nova).0;
+        (ganho > SOBRA).then_some(nova)
+    }
+
     /// Tira as linhas destes símbolos mais curtas do que `minimo`, em milímetros: ninguém desenha uma curva desse tamanho.
+    /// Um traço de declive lido só em parte fica, a partir do eixo da curva de onde sai.
     /// Se continuava outra e a imagem a mostra, a outra é que se prolonga. Devolve quantas tirou e quantas prolongou.
     pub fn tirar_curtas(&mut self, codigos: &[&str], minimo: f64) -> (usize, usize) {
         let (mut tiradas, mut prolongadas) = (0, 0);
@@ -197,7 +231,7 @@ impl Mapa {
         for &i in &curtas {
             let Some(p) = self.pecas[i].clone() else { continue };
             let (a, b) = (p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p());
-            let perto = Caixa::de([a, b]).alargar(ENCOSTADAS);
+            let perto = Caixa::de([a, b]).alargar(ALCANCE);
             let melhor = {
                 let mut vista = self.vista();
                 vista.mudadas.insert(i, None);
@@ -210,7 +244,7 @@ impl Mapa {
                     let fim = anel.len() - 1;
                     for (inicio, ponta) in [(true, anel[0]), (false, anel[fim])] {
                         for (junto, longe) in [(a, b), (b, a)] {
-                            if norma(menos(ponta.p(), junto)) > ENCOSTADAS || norma(menos(longe, ponta.p())) < 1.0 {
+                            if norma(menos(ponta.p(), junto)) > ALCANCE || norma(menos(longe, ponta.p())) < 1.0 {
                                 continue;
                             }
                             let mut novo = anel.clone();
@@ -226,6 +260,12 @@ impl Mapa {
                 }
                 melhor
             };
+            if melhor.is_none() {
+                if let Some(nova) = self.encostada(i, codigos, minimo * self.mm, &curtas) {
+                    self.trocar(i, Some(nova));
+                    continue;
+                }
+            }
             self.trocar(i, None);
             tiradas += 1;
             if let Some((_, k, nova)) = melhor {
