@@ -9,7 +9,7 @@ use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
 use mapcomposer_comum::reler::{Ciclo, Leitor};
 use mapcomposer_comum::{geometria::Vertice, omap};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use xmltree::Element;
 
 /// O que a conferência sabe da ISOM: símbolos parecidos e com que se desenha o que falta.
@@ -23,6 +23,7 @@ fn norma() -> Norma {
         areas: vec!["410", "408", "406", "401", "403"],
         linhas: vec!["101", "103", "102"],
         pontos: vec!["109"],
+        contornados: vec![],
     }
 }
 
@@ -72,10 +73,20 @@ fn nome(passo: char) -> &'static str {
         'a' => "Tirar vértices a mais",
         'j' => "Ligar as linhas",
         'p' => "Afinar as posições",
+        'f' => "Acrescentar o que falta",
         'z' => "Reler as zonas problemáticas",
         'n' | 'N' => "Escolher como se desenha",
         'g' | 'G' => "Pôr os vértices na grelha",
         _ => "Aproximar da imagem",
+    }
+}
+
+/// O que se pode acrescentar onde a imagem mostra alguma coisa que o mapa não tem.
+fn norma_do_que_falta() -> Norma {
+    Norma {
+        linhas: vec!["101", "103", "102", "504", "505", "506", "501.2", "305", "306"],
+        pontos: vec!["109", "204", "205", "210.1", "112"],
+        ..norma()
     }
 }
 
@@ -147,6 +158,12 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 let (contas, novos) = m.reler(ler_zona, ciclo, &das_tramas);
                 eprintln!("  zonas relidas: {}, melhoradas: {}, {:.0} píxeis; {} objetos novos", contas.zonas, contas.melhoradas, contas.ganho, novos.len());
                 m.refinar(1, Some(novos), &fixo);
+            }
+            'f' => {
+                let mexidos = m.completar(&norma_do_que_falta(), ciclo);
+                let mut conta: BTreeMap<&str, usize> = BTreeMap::new();
+                mexidos.iter().filter_map(|&i| m.pecas[i].as_ref()).for_each(|p| *conta.entry(&*p.codigo).or_default() += 1);
+                eprintln!("  acrescentados ou abertos: {conta:?}");
             }
             'n' | 'N' => m.por_nos_nos(p == 'n'),
             'g' => {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use mapcomposer_comum::reler::Ciclo;
 use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
@@ -35,8 +36,15 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          c: conferência e acerto do que mudou;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
+                         n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
+                         G: procurar para cada vértice o melhor nó da grelha, depois de n; g: o mesmo, por aproximação;
                          1 a 8: subdivisões do píxel
-                         (por omissão: rrdtrscrcrpep em converter, rrdtrrccr em acertar)
+                         f: acrescentar o que falta onde a imagem e o mapa não coincidem;
+                         z: reler essas zonas com cada píxel dividido;
+                         a: o remate que serve à imagem, sGfG ou rpepfr;
+                         (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
+  --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
+                         niveis (divisões do píxel, 1,2,3,4), diferenca, minimo, lado, margem, ganho, objeto
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
@@ -96,19 +104,26 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
 }
 
 /// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
+///
+/// Sem passos pedidos, `passos` faz-se sempre; o resto depende de se saber, ou não, como a imagem foi desenhada.
 fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp = o.ppp()?;
     let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), objetos, ppp)?;
     mapa.aprender_cores();
+    let ciclo = Ciclo::default().com(o.opcional("ciclo").unwrap_or(""))?;
     let mostrar = |mapa: &Mapa, passo: &str| {
         let m = medir(mapa, &mapa.desenhar());
         println!("{passo:8} erro {:.3} % (falta {:.3}, sobra {:.3}, sem folga {:.3}), {} objetos, {:.1} s", m.erro,
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or(passos).chars() {
-        dar(passo, &mut mapa, &mut ficheiro, &|linha| println!("         {linha}"))?;
+    let mut passos: Vec<char> = o.opcional("passos").unwrap_or(passos).chars().rev().collect();
+    while let Some(passo) = passos.pop() {
+        passos.extend(dar(passo, &mut mapa, &mut ficheiro, &ciclo, &|linha| println!("         {linha}"))?.chars().rev());
+        if passo == 'a' {
+            continue;
+        }
         mostrar(&mapa, &passo.to_string());
     }
     if let Some(saida) = o.opcional("saida") {

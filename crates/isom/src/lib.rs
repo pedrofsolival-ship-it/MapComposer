@@ -38,9 +38,9 @@ fn ampliacao(u: f64) -> f64 {
 }
 
 /// Os passos do acerto de uma conversão completa.
-pub const PASSOS: &str = "rrdrzjscapzjcap";
+pub const PASSOS: &str = "rrdrzjscapfzjcapf";
 /// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
-const TEMPOS: [f64; 16] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 40.0, 0.7, 9.7, 7.2, 20.0];
+const TEMPOS: [f64; 18] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0];
 
 /// Uma imagem convertida.
 pub struct Convertido {

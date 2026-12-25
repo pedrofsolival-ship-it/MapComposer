@@ -33,7 +33,12 @@ const VOLTA: [Ponto; 12] = [
 
 impl Mapa {
     /// Uma passagem por todos os objetos. Devolve quantos vértices saíram a mais do que entraram, e os objetos mudados.
+    ///
+    /// Só faz sentido quando a imagem foi desenhada em meios píxeis (`por_nos_nos`); nas outras, não muda nada.
     pub fn procurar_nos(&mut self, fixo: &Fixo) -> (usize, HashSet<usize>) {
+        if !self.desenhador.inteiro || self.fino != PARTES {
+            return Default::default();
+        }
         self.um_a_um(true, fixo, |vista, i| vista.na_grelha(i).map(|p| {
             let antes = vista.peca(i).map_or(0, |p| p.aneis.iter().map(Vec::len).sum::<usize>());
             let depois = p.aneis.iter().map(Vec::len).sum::<usize>();
@@ -45,14 +50,14 @@ impl Mapa {
 /// O mapa sem um dos objetos, desenhado em azulejos à medida que faz falta.
 struct Fundo<'a> {
     vista: &'a Vista<'a>,
-    fora: usize,
+    fora: Option<usize>,
     azulejos: RefCell<HashMap<(i32, i32), Tela>>,
 }
 
 const AZULEJO: i32 = 48;
 
 impl<'a> Fundo<'a> {
-    fn novo(vista: &'a Vista<'a>, fora: usize) -> Self {
+    fn novo(vista: &'a Vista<'a>, fora: Option<usize>) -> Self {
         Fundo { vista, fora, azulejos: RefCell::new(HashMap::new()) }
     }
 
@@ -67,7 +72,7 @@ impl<'a> Fundo<'a> {
                     x1: ((x + 1) * AZULEJO).min(mapa.imagem.largura as i32), y1: ((y + 1) * AZULEJO).min(mapa.imagem.altura as i32),
                 };
                 let Some(c) = inteiro.comum(&j) else { continue };
-                let t = azulejos.entry((x, y)).or_insert_with(|| self.vista.desenhar(inteiro, Some(self.fora)));
+                let t = azulejos.entry((x, y)).or_insert_with(|| self.vista.desenhar(inteiro, self.fora));
                 let n = c.largura() * PARTES;
                 let (de, para) = (t.largura(), saida.largura());
                 for l in 0..c.altura() * PARTES {
@@ -359,14 +364,18 @@ fn deslocar(nos: &mut [No], v: usize, d: Ponto, volta: bool, area: bool) {
 impl Vista<'_> {
     /// O objeto com os vértices nos nós que explicam a imagem, sem os que não fazem falta.
     fn na_grelha(&self, i: usize) -> Option<Peca> {
+        self.na_grelha_de(self.peca(i)?, Some(i))
+    }
+
+    /// O mesmo, com um objeto que ainda pode não estar no mapa. `fora`: índice do objeto que ele substitui.
+    pub(crate) fn na_grelha_de(&self, original: &Peca, fora: Option<usize>) -> Option<Peca> {
         let mapa = self.mapa;
-        let original = self.peca(i)?;
         if original.formas.is_empty() || mapa.janela(original.caixa).is_none() {
             return None;
         }
-        let quarto = self.quarto(i, original)?;
-        let fundo = Fundo::novo(self, i);
-        let mut peca = (**original).clone();
+        let quarto = self.quarto(fora, original)?;
+        let fundo = Fundo::novo(self, fora);
+        let mut peca = original.clone();
         let area = peca.tipo == Tipo::Area;
         for k in 0..peca.aneis.len() {
             let mut nos = abrir(&peca.aneis[k]);
@@ -384,7 +393,7 @@ impl Vista<'_> {
             let tirados = (original.aneis.iter().map(Vec::len).sum::<usize>() as f64 - peca.aneis.iter().map(Vec::len).sum::<usize>() as f64).max(0.0);
             let caixa = original.caixa.unir(peca.caixa).alargar(1.0);
             let janela = mapa.janela(caixa)?;
-            let mut zona = Zona::nova(self, Some(i), Vec::new(), janela, original);
+            let mut zona = Zona::nova(self, fora, Vec::new(), janela, original);
             let novo = zona.pintar(&peca, janela);
             let mudanca = zona.mudanca(&zona.atual, &novo, 1.0);
             if zona.ganho(&mudanca) < -TIRAR * quarto * tirados {
@@ -395,10 +404,10 @@ impl Vista<'_> {
     }
 
     /// O erro que dá um quarto de píxel com a tinta errada, para a cor deste objeto e o que está à volta dele.
-    fn quarto(&self, i: usize, peca: &Peca) -> Option<f64> {
+    fn quarto(&self, fora: Option<usize>, peca: &Peca) -> Option<f64> {
         let mapa = self.mapa;
         let fundo = |caixa: Caixa| {
-            let t = self.desenhar(mapa.janela(Caixa::de([caixa.centro()]).alargar(1.5))?, Some(i));
+            let t = self.desenhar(mapa.janela(Caixa::de([caixa.centro()]).alargar(1.5))?, fora);
             let cores = mapa.colorir(&t);
             Some([0, 1, 2].map(|e| cores.iter().map(|c| c[e]).sum::<f32>() / cores.len() as f32))
         };

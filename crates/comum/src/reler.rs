@@ -14,6 +14,7 @@ use crate::conferir::GANHO;
 use crate::desenho::{Janela, Tela};
 use crate::geometria::Caixa;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
+use crate::medida::medir;
 use crate::omap::{Objeto, Tipo};
 use crate::refino::Fixo;
 
@@ -24,6 +25,10 @@ pub struct Ciclo {
     pub niveis: Vec<usize>,
     /// Quantas vezes, no máximo, se procuram e releem as zonas problemáticas; para antes, se nada melhorar.
     pub voltas: usize,
+    /// Quantas zonas se releem, no máximo, em cada volta: primeiro as piores.
+    pub zonas: usize,
+    /// Erro do mapa, em percentagem, a partir do qual já não vale a pena continuar.
+    pub meta: f64,
     /// Diferença de cor, de 0 a 255, de um píxel claramente errado. As orlas mal acertadas ficam abaixo de 90.
     pub diferenca: i32,
     /// Píxeis errados e seguidos que fazem uma zona.
@@ -40,7 +45,7 @@ pub struct Ciclo {
 
 impl Default for Ciclo {
     fn default() -> Self {
-        Ciclo { niveis: vec![1, 2, 3, 4], voltas: 4, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5 }
+        Ciclo { niveis: vec![1, 2, 3, 4], voltas: 4, zonas: 400, meta: 0.05, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5 }
     }
 }
 
@@ -56,6 +61,8 @@ impl Ciclo {
                     self.niveis = valor.split(',').map(|v| v.parse().ok().filter(|n| (1..=8).contains(n)).ok_or_else(mau)).collect::<Result<_, _>>()?;
                 }
                 "voltas" => self.voltas = numero()? as usize,
+                "zonas" => self.zonas = numero()? as usize,
+                "meta" => self.meta = numero()?,
                 "diferenca" => self.diferenca = numero()? as i32,
                 "minimo" => self.minimo = numero()? as usize,
                 "lado" => self.lado = numero()? as i32,
@@ -149,7 +156,11 @@ impl Mapa {
         // Zonas em que já não se encontrou nada melhor.
         let mut vistas: HashSet<[i32; 4]> = HashSet::new();
         for _ in 0..ciclo.voltas {
+            if medir(self, &self.desenhar()).erro <= ciclo.meta {
+                break;
+            }
             let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
+            let zonas = &zonas[..zonas.len().min(ciclo.zonas)];
             contas.zonas += zonas.len();
             let trocas: Vec<Troca> = zonas.par_iter().filter_map(|&z| self.reler_zona(z, ler, ciclo, fixo)).collect();
             let mut feitas: Vec<Janela> = Vec::new();

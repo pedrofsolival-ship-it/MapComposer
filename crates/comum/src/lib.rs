@@ -5,6 +5,7 @@
 pub mod aliviar;
 pub mod calibrar;
 pub mod caneta;
+mod completar;
 pub mod conferir;
 pub mod cores;
 pub mod desenho;
