@@ -29,6 +29,11 @@ pub fn pixeis_por_unidade(ppp: f64, escala: f64) -> f64 {
     ppp / 25.4 * ESCALA_BASE / escala
 }
 
+/// Quanto se amplia a imagem antes de a reconhecer.
+fn ampliacao(u: f64) -> f64 {
+    std::env::var("AMPLIAR").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(if u < 20.0 { 2.0 } else { 1.0 })
+}
+
 /// Os passos do acerto de uma conversão completa.
 pub const PASSOS: &str = "rrdrjscapjcap";
 /// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
@@ -64,12 +69,26 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
     progresso::etapa("Reconhecer os símbolos", 0.0, ate(1));
     let k = imagem::avivamento(original);
     let i = imagem::desavivar(original, k);
-    let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp)?;
+    let mut u = pixeis_por_unidade(ppp, escala);
+    // As regras do reconhecimento são para símbolos com um certo tamanho: os mais pequenos ampliam-se.
+    let f = ampliacao(u);
+    u *= f;
+    let grande = if f == 1.0 { i.clone() } else { imagem::ampliar(&i, f) };
+    let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp * f)?;
     let (mut objetos, paleta, tramas, pontos, na_orla, limpa) = {
-        let mut c = converter::Conversor::novo(&i, pixeis_por_unidade(ppp, escala), &mut modelo);
+        let mut c = converter::Conversor::novo(&grande, u, &mut modelo);
         c.converter();
-        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&c.tramas, 2.0), dilatar(&c.pontos, 2.0), c.na_orla, c.limpa)
+        let reduzir = |m: &imagem::Mascara| imagem::reduzir(m, f, i.w, i.h);
+        // Só muda onde se tiraram pontos.
+        let limpa = if f == 1.0 { c.limpa } else {
+            let mudou = reduzir(&c.limpa.com(&grande, |a, b| a != b));
+            let em = |p: usize| c.limpa.em(((p % i.w) as f64 * f).round() as usize, ((p / i.w) as f64 * f).round() as usize);
+            imagem::Grelha { w: i.w, h: i.h, v: (0..i.v.len()).map(|p| if mudou.v[p] { em(p) } else { i.v[p] }).collect() }
+        };
+        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa)
     };
+    modelo.reduzir(f);
+    objetos.iter_mut().for_each(|o| o.reduzir(f));
     let mut igual = modelo.como_na_imagem();
     if !passos.is_empty() {
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.

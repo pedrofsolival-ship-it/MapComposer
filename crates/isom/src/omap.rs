@@ -36,6 +36,16 @@ pub struct Objeto {
 }
 
 impl Objeto {
+    /// Passa o objeto para píxeis f vezes maiores.
+    pub fn reduzir(&mut self, f: f64) {
+        let anel = |a: &mut Anel| a.iter_mut().for_each(|n| n.p = n.p.map(|v| v / f));
+        match &mut self.forma {
+            Forma::Ponto(p, _) => *p = p.map(|v| v / f),
+            Forma::Linha(a) => anel(a),
+            Forma::Area(a) => a.iter_mut().for_each(anel),
+        }
+    }
+
     pub fn area(c: &str, a: Vec<Anel>) -> Self {
         Objeto { codigo: c.into(), forma: Forma::Area(a) }
     }
@@ -180,6 +190,16 @@ impl Modelo {
     /// Passa a usar os símbolos de outro documento com as mesmas unidades.
     pub fn trocar(&mut self, raiz: Element) {
         self.raiz = raiz;
+    }
+
+    /// Passa as posições das tramas para píxeis f vezes maiores.
+    pub fn reduzir(&mut self, f: f64) {
+        self.um *= f;
+        for (_, _, l) in &mut self.tramas {
+            for v in [&mut l.linha, &mut l.passo, &mut l.ao_longo, &mut l.distancia] {
+                *v /= f;
+            }
+        }
     }
 
     pub fn simbolo(&mut self, codigo: &str) -> Option<&mut Element> {

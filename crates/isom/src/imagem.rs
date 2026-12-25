@@ -1,5 +1,6 @@
 //! Grelhas de píxeis e leitura de imagens.
 
+use rayon::prelude::*;
 use std::path::Path;
 
 pub type Cor = [u8; 3];
@@ -176,6 +177,56 @@ pub fn desavivar(i: &Imagem, k: f32) -> Imagem {
         s = Grelha { w: s.w, h: s.h, v };
     }
     s.mapa(|c| c.map(|v| v.round() as u8))
+}
+
+/// Amplia uma imagem f vezes; o píxel (0, 0) fica no mesmo sítio.
+pub fn ampliar(i: &Imagem, f: f64) -> Imagem {
+    let (w, h) = ((i.w as f64 * f) as usize, (i.h as f64 * f) as usize);
+    // Peso dos quatro píxeis vizinhos (Catmull-Rom).
+    let pesos = |x: usize| {
+        let x = x as f64 / f;
+        let (k, t) = (x.floor(), (x - x.floor()) as f32);
+        let (q, c) = (t * t, t * t * t);
+        (k as i64 - 1, [-t + 2.0 * q - c, 2.0 - 5.0 * q + 3.0 * c, t + 4.0 * q - 3.0 * c, c - q].map(|v| v / 2.0))
+    };
+    let colunas: Vec<_> = (0..w).map(pesos).collect();
+    let lim = |v: i64, n: usize| v.clamp(0, n as i64 - 1) as usize;
+    let v = (0..h).into_par_iter().flat_map_iter(|y| {
+        let (l, p) = pesos(y);
+        let linha: Vec<[f32; 3]> = (0..i.w).map(|x| {
+            let mut s = [0.0; 3];
+            for (b, p) in p.iter().enumerate() {
+                let c = i.em(x, lim(l + b as i64, i.h));
+                (0..3).for_each(|e| s[e] += p * c[e] as f32);
+            }
+            s
+        }).collect();
+        colunas.iter().map(|(k, p)| {
+            let mut s = [0.0; 3];
+            for (a, p) in p.iter().enumerate() {
+                let c = linha[lim(k + a as i64, i.w)];
+                (0..3).for_each(|e| s[e] += p * c[e]);
+            }
+            s.map(|v| v.round().clamp(0.0, 255.0) as u8)
+        }).collect::<Vec<_>>()
+    }).collect();
+    Grelha { w, h, v }
+}
+
+/// Uma máscara da imagem ampliada nos píxeis da original.
+pub fn reduzir(m: &Mascara, f: f64, w: usize, h: usize) -> Mascara {
+    if f == 1.0 {
+        return m.clone();
+    }
+    let mut s = Grelha::nova(w, h, false);
+    for y in 0..m.h {
+        for x in 0..m.w {
+            if m.em(x, y) {
+                s.por(((x as f64 / f).round() as usize).min(w - 1), ((y as f64 / f).round() as usize).min(h - 1), true);
+            }
+        }
+    }
+    s
 }
 
 #[cfg(test)]
