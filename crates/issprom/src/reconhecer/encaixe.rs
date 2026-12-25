@@ -189,7 +189,10 @@ impl Observada {
         // 417: aro verde com o centro branco.
         let (aro, centro, fora) = (Setor::aro(mm, 0.35, 0.51, 12), Setor::disco(mm, 0.18), Setor::aro(mm, 0.63, 0.73, 8));
         let onde = volta.com(&verde, |p, v| p > 0.12 && v < 0.5);
-        let grandes = procurar(&onde, &livre, margem, 0.6 * mm, 0.66, |s| {
+        // As coberturas roxas imprimem-se por cima destas árvores, e o que se apagou já não as mostra bem.
+        let roxo = self.cores.de(|c| c == Cor::Roxo).abrir(0.1 * mm).dilatar(1.5).ou(&self.apagado);
+        let a_vista = livre.com(&roxo, |l, r| if r { 0.0 } else { l });
+        let grandes = procurar(&onde, &a_vista, margem, 0.6 * mm, 0.66, |s| {
             let p = s.pintados(&verde, &aro, 0.28, 0.5, 1)?;
             let (c, visto) = s.media(&branco, &centro);
             // Com o centro branco todo à vista, basta ver uma parte menor do aro.
