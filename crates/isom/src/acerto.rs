@@ -8,6 +8,7 @@ use mapcomposer_comum::mapa::{self, Mapa, Peca};
 use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
 use mapcomposer_comum::reler::{Ciclo, Leitor};
+use mapcomposer_comum::rochas::Rochas;
 use mapcomposer_comum::{geometria::Vertice, omap};
 use std::collections::{BTreeMap, HashMap};
 use xmltree::Element;
@@ -73,6 +74,7 @@ fn nome(passo: char) -> &'static str {
         'a' => "Tirar vértices a mais",
         'j' => "Ligar as linhas",
         'p' => "Afinar as posições",
+        'k' => "Rever as rochas",
         'l' => "Tirar as linhas curtas de mais",
         'm' => "Sair dos patamares",
         'f' => "Acrescentar o que falta",
@@ -100,7 +102,8 @@ fn norma_do_que_falta() -> Norma {
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações, p é polimento e m desarruma os vértices e volta a acertá-los, para sair de
-/// posições de que o acerto não sai sozinho, e l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
+/// posições de que o acerto não sai sozinho, k explica de novo as rochas que se tocam e
+/// l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
 /// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
 pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
@@ -158,6 +161,20 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
                 m.esticar_pontos("108", 0.03 * unidade / m.mm);
                 eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
+            }
+            'k' => {
+                let mm = |v: f64| v * unidade / m.mm;
+                // O preto vê-se bem por cima das tramas: aqui conta tudo.
+                m.conta.fill(true);
+                let contas = m.rever_rochas(&Rochas {
+                    girar: &["208.1", "208.2"],
+                    direitas: &["204", "205", "207"],
+                    falesias: &["201.3", "202"],
+                    caminhos: &[("503", mm(3.0)), ("504", mm(3.0)), ("505", mm(2.0)), ("506", mm(1.0))],
+                    continuam: &["501.2", "503", "504", "505", "506", "507", "508", "520.1", "513", "514", "515", "516", "518"],
+                    gigante: ("521", "206"),
+                });
+                eprintln!("  rochas: {contas:?}");
             }
             'm' => {
                 eprintln!("  objetos mudados: {}", m.agitar(&fixo));
