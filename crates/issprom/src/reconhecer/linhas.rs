@@ -5,7 +5,7 @@ use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca, Rgb};
-use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado, Tipo};
+use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Objeto, Resultado, Tipo};
 use mapcomposer_comum::simbolos::Simbolo;
 use mapcomposer_comum::vetor::{vetorizar, Ajuste};
 use rayon::prelude::*;
@@ -91,7 +91,7 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara
     p.campos_de_blocos(&preto, passagens, mapa);
     p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
-    p.roxos(contornos_roxos, mapa);
+    p.roxos(contornos_roxos, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
     p.sebes(superficies, mapa);
@@ -117,13 +117,30 @@ pub fn contornos_roxos(o: &Observada) -> Mascara {
 
 impl Procura<'_> {
     /// Os contornos grossos das zonas proibidas e das construções temporárias.
-    fn roxos(&self, contornos: &Mascara, mapa: &mut Mapa) {
+    fn roxos(&self, contornos: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
         if !contornos.v.contains(&true) {
             return;
         }
-        let tracos = tracar(contornos, &contornos.de(|c| if c { 1.0 } else { 0.0 }), self.mm);
-        let lista = tracos.into_iter().filter(|t| t.comprimento() > 0.6 * self.mm)
-            .map(|t| (if t.largura() > 0.65 { vec!["708", "709.1"] } else { vec!["709.1"] }, t)).collect();
+        let tracos: Vec<Traco> = tracar(contornos, &contornos.de(|c| if c { 1.0 } else { 0.0 }), self.mm).into_iter()
+            .filter(|t| t.comprimento() > 0.6 * self.mm).collect();
+        // Há mapas em que o contorno 709.1 é mais grosso do que na norma. O acerto não o descobre sozinho, porque
+        // primeiro encosta a linha fina a um dos lados.
+        let mut finos: Vec<(f64, f64)> = tracos.iter().map(|t| (t.largura(), t.comprimento())).filter(|t| t.0 <= 0.65).collect();
+        finos.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let meio = finos.iter().map(|t| t.1).sum::<f64>() / 2.0;
+        let mut soma = 0.0;
+        let larga = finos.iter().find(|t| { soma += t.1; soma >= meio }).map(|t| t.0);
+        if let Some(larga) = larga.filter(|l| *l > 0.31) {
+            ficheiro.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
+                if s.attributes.get("code").is_some_and(|c| c == "709.1") {
+                    com_filhos_mut(s, "line_symbol", &mut |l| {
+                        l.attributes.insert("line_width".into(), format!("{:.0}", larga * 1000.0));
+                    });
+                }
+            }));
+            mapa.trocar_conjunto(ficheiro.conjunto.clone());
+        }
+        let lista = tracos.into_iter().map(|t| (if t.largura() > 0.65 { vec!["708", "709.1"] } else { vec!["709.1"] }, t)).collect();
         self.escolher(mapa, lista);
     }
 
