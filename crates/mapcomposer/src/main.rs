@@ -40,19 +40,20 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          G: procurar para cada vértice o melhor nó da grelha, depois de n; q: o mesmo, mais depressa; g: por aproximação;
                          1 a 8: subdivisões do píxel
                          f: acrescentar o que falta onde a imagem e o mapa não coincidem;
-                         z: reler essas zonas com cada píxel dividido;
-                         a: o remate que serve à imagem, sGfG ou rpepfr;
+                         z: reler as piores zonas com cada píxel dividido e experimentar nelas outras soluções;
+                         a: o remate que serve à imagem, sqfzGz ou rpepfzr;
                          (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
   --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
-                         niveis (divisões do píxel, 1,2,3,4), diferenca, minimo, lado, margem, ganho, objeto
+                         niveis (divisões do píxel em cada leitura, 1,2; 0 para não reler), hipoteses (soluções a
+                         experimentar por objeto, 4), diferenca, minimo, lado, margem, ganho, objeto
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
   --relatorio N          os N símbolos com mais erro";
 
 /// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
-const EXATO: &str = "sGfG";
-const APROXIMADO: &str = "rpepfr";
+const EXATO: &str = "sqfzGz";
+const APROXIMADO: &str = "rpepfzr";
 
 struct Opcoes(HashMap<String, String>);
 

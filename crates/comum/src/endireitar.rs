@@ -365,7 +365,7 @@ fn desatada(c: &Comparador, mut peca: Peca, k: usize, mut nos: Vec<No>) -> (Vec<
 }
 
 /// A mesma linha, do fim para o princípio.
-fn invertida(nos: &[No]) -> Vec<No> {
+pub(crate) fn invertida(nos: &[No]) -> Vec<No> {
     (0..nos.len()).rev().map(|i| No { curva: i.checked_sub(1).and_then(|a| nos[a].curva).map(|[c, d]| [d, c]), ..nos[i] }).collect()
 }
 
