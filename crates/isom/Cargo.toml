@@ -1,0 +1,11 @@
+[package]
+name = "mapcomposer-isom"
+description = "Conversão de mapas de floresta (ISOM 2017-2)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mapcomposer-comum = { path = "../comum" }
+image.workspace = true
+rayon.workspace = true
+xmltree.workspace = true

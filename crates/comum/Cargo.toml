@@ -1,0 +1,10 @@
+[package]
+name = "mapcomposer-comum"
+description = "Partes do conversor que servem a qualquer norma: formato OMAP, desenho, medida do erro e acerto fino"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+image.workspace = true
+rayon.workspace = true
+xmltree.workspace = true

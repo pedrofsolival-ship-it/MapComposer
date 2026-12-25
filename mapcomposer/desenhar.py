@@ -10,13 +10,16 @@ import xml.etree.ElementTree as ET
 import cv2
 import numpy as np
 
-from .ajuste import _traco_em_bico
 from .cores import PALETA
 from .formas import achatar
 from .omap import NS, ler_coordenadas
 from .significado import TRACO, posicoes
 
 FINO = 4  # subdivisões de cada píxel
+# O preenchimento do OpenCV inclui a orla: alarga cada forma cerca de meia subdivisão para cada lado.
+ORLA = 0.445
+VAZIO = 255  # prioridade onde não há nada desenhado
+CIRCULO = np.column_stack([f(np.linspace(0, 2 * np.pi, 48, endpoint=False)) for f in (np.cos, np.sin)])
 
 # Cores do conjunto ISSprOM do Mapper que têm correspondência medida na imagem.
 CORES = {
@@ -40,7 +43,13 @@ def _num(elemento, nome, omissao=0):
 
 
 class Desenho:
-    def __init__(self, ficheiro, ppp, tamanho, padroes=True):
+    """Regista as formas de cada objeto, em subdivisões de píxel, e pinta-as por janelas.
+
+    Uma forma é (prioridade da cor, conteúdo): uma matriz de polígonos convexos (n, lados, 2), uma
+    lista de anéis em que os segundos são buracos, ou um `Padrao`.
+    """
+
+    def __init__(self, ficheiro, ppp, tamanho=(1, 1), padroes=True):
         self.padroes = padroes
         self.raiz = ET.parse(ficheiro).getroot()
         self.k = ppp / 25400 * FINO
@@ -55,30 +64,16 @@ class Desenho:
                 rgb = [round(255 * (1 - min(1, x + tinta[3]))) for x in tinta[:3]]
             self.cores[int(c.get("priority"))] = tuple(int(v) for v in rgb)
         self.simbolos = {s.get("id"): s for s in self.raiz.iter(_n("symbol")) if s.get("id") is not None}
-        self.camadas = {}  # prioridade da cor -> máscara
+        self.formas = []
 
-    def camada(self, cor):
-        if cor not in self.camadas:
-            self.camadas[cor] = np.zeros((self.altura * FINO, self.largura * FINO), np.uint8)
-        return self.camadas[cor]
+    def _na_tela(self, aneis):
+        """Passa os anéis para subdivisões, sem a orla que o preenchimento acrescenta."""
+        aneis = [np.asarray(a, float) * self.k + (FINO - 1) / 2 for a in aneis]
+        return [encolher(a, -ORLA if i else ORLA) for i, a in enumerate(aneis)]
 
     def poligono(self, cor, aneis):
-        if cor < 0 or not aneis:
-            return
-        tela = self.camada(cor)
-        todos = [np.round((np.asarray(a, float) * self.k + (FINO - 1) / 2) * 16).astype(np.int32) for a in aneis]
-        if len(todos) == 1:
-            cv2.fillPoly(tela, todos, 255, shift=4)
-            return
-        # Os buracos não podem apagar o que outros objetos já desenharam na camada.
-        tudo = np.vstack(todos) // 16
-        x0, y0 = np.maximum(tudo.min(0) - 2, 0)
-        x1, y1 = np.minimum(tudo.max(0) + 3, (tela.shape[1], tela.shape[0]))
-        if x1 <= x0 or y1 <= y0:
-            return
-        local = np.zeros((y1 - y0, x1 - x0), np.uint8)
-        cv2.fillPoly(local, [a - np.array([x0, y0]) * 16 for a in todos], 255, shift=4)
-        tela[y0:y1, x0:x1] |= local
+        if cor >= 0 and aneis:
+            self.formas.append((cor, self._na_tela(aneis)))
 
     def tracejar(self, pontos, simbolo):
         """Divide a linha nos traços do símbolo."""
@@ -106,30 +101,28 @@ class Desenho:
         if cor < 0 or largura <= 0:
             return
         pontos = np.asarray(pontos, float)
-        pontos = pontos[np.concatenate([[True], np.linalg.norm(np.diff(pontos, axis=0), axis=1) > 0.5])]
+        pontos = pontos[np.concatenate([[True], np.linalg.norm(np.diff(pontos, axis=0), axis=1) > 0.5])].copy()
         if len(pontos) < 2:
             return
         if fechado and np.linalg.norm(pontos[0] - pontos[-1]) < 1:
             pontos = pontos[:-1]
-        lista = list(pontos)
-        n = len(lista)
-        for i in range(n if fechado else n - 1):
-            a, b = lista[i], lista[(i + 1) % n]
-            self.poligono(cor, _traco_em_bico(a, b, 2 * b - a, largura)[:1])
-        for i in range(n) if fechado else range(1, n - 1):
-            a, p, b = lista[i - 1], lista[i], lista[(i + 1) % n]
-            if uniao == 2:
-                self.circulo(cor, p, largura / 2)
-            else:
-                for q in _traco_em_bico(a, p, b, largura)[2:]:
-                    self.poligono(cor, [q])
+        quadros = poligonos_do_traco(pontos, largura, fechado, ponta, uniao, ORLA / self.k)
+        self.formas.append((cor, quadros * self.k + (FINO - 1) / 2))
+        if uniao == 2:
+            u = np.diff(np.vstack([pontos[-1:], pontos, pontos[:1]]) if fechado else pontos, axis=0)
+            u /= np.maximum(np.linalg.norm(u, axis=1), 1e-9)[:, None]
+            # Entre dois segmentos quase alinhados, a falha não chega a uma subdivisão.
+            abre = np.linalg.norm(np.diff(u, axis=0), axis=1) * largura / 2 * self.k > 0.3
+            self.circulo(cor, (pontos if fechado else pontos[1:-1])[abre], largura / 2)
         if ponta == 1 and not fechado:
-            for p in (lista[0], lista[-1]):
-                self.circulo(cor, p, largura / 2)
+            self.circulo(cor, pontos[[0, -1]], largura / 2)
 
-    def circulo(self, cor, centro, raio):
-        t = np.linspace(0, 2 * np.pi, 48, endpoint=False)
-        self.poligono(cor, [np.column_stack([centro[0] + raio * np.cos(t), centro[1] + raio * np.sin(t)])])
+    def circulo(self, cor, centros, raio):
+        """Um ou mais círculos cheios, já sem a orla."""
+        raio = raio * self.k - ORLA
+        centros = np.atleast_2d(centros)
+        if cor >= 0 and raio > 0 and len(centros):
+            self.formas.append((cor, centros[:, None] * self.k + (FINO - 1) / 2 + raio * CIRCULO))
 
     def linha(self, simbolo, pontos, fechado, divisoes=()):
         s = simbolo.find(_n("line_symbol"))
@@ -190,26 +183,10 @@ class Desenho:
         passo, entre = _num(padrao, "line_spacing"), _num(padrao, "point_distance")
         if cor < 0 or not passo:
             return
-        todos = [np.round((np.asarray(a, float) * self.k + (FINO - 1) / 2) * 16).astype(np.int32) for a in partes]
-        tudo = np.vstack(todos) // 16
-        tela = self.camada(cor)
-        x0, y0 = np.maximum(tudo.min(0) - 2, 0)
-        x1, y1 = np.minimum(tudo.max(0) + 3, tela.shape[::-1])
-        if x1 <= x0 or y1 <= y0:
-            return
-        area = np.zeros((y1 - y0, x1 - x0), np.uint8)
-        cv2.fillPoly(area, [a - np.array([x0, y0]) * 16 for a in todos], 255, shift=4)
-        angulo = -float(padrao.get("angle", 0))
-        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32) / self.k
-        u = xx * np.cos(angulo) + yy * np.sin(angulo)
-        v = -xx * np.sin(angulo) + yy * np.cos(angulo) - _num(padrao, "line_offset")
-        dv = np.abs(np.mod(v + passo / 2, passo) - passo / 2)
-        if s is None:
-            tinta = dv <= _num(padrao, "line_width") / 2
-        else:
-            du = np.mod(u - _num(padrao, "offset_along_line") + entre / 2, entre) - entre / 2
-            tinta = np.hypot(du, dv) <= _num(s, "inner_radius")
-        tela[y0:y1, x0:x1] |= np.where(tinta, area, 0).astype(np.uint8)
+        self.formas.append((cor, Padrao(
+            self._na_tela(partes), self.k, -float(padrao.get("angle", 0)), passo, _num(padrao, "line_offset"),
+            _num(padrao, "line_width") if s is None else 2 * _num(s, "inner_radius"),
+            None if s is None else entre, _num(padrao, "offset_along_line"))))
 
     def objeto(self, simbolo, partes, angulo=0.0, divisoes=()):
         tipo = simbolo.get("type")
@@ -228,7 +205,9 @@ class Desenho:
                 if sub is not None:
                     self.objeto(sub, partes, angulo)
 
-    def imagem(self, fundo=(255, 255, 255)):
+    def listar(self):
+        """Regista as formas de todos os objetos do ficheiro."""
+        self.formas = []
         for grupo in self.raiz.iter(_n("objects")):
             for o in grupo.findall(_n("object")):
                 simbolo = self.simbolos.get(o.get("symbol"))
@@ -237,11 +216,139 @@ class Desenho:
                 aneis = ler_coordenadas(o.find(_n("coords")).text, 1 | TRACO)
                 partes = [np.array(achatar(p), float) for p in aneis]
                 self.objeto(simbolo, partes, -float(o.get("rotation", 0)), _divisoes(aneis[0]))
-        tela = np.empty((self.altura * FINO, self.largura * FINO, 3), np.uint8)
-        tela[:] = fundo
-        for cor in sorted(self.camadas, reverse=True):
-            tela[self.camadas[cor] > 0] = self.cores[cor]
-        return cv2.resize(tela, (self.largura, self.altura), interpolation=cv2.INTER_AREA)
+        return self.formas
+
+    def imagem(self, fundo=(255, 255, 255), lado=1024):
+        """Desenha o mapa inteiro, por blocos."""
+        formas = self.listar()
+        caixas = [caixas_das_formas(f) for _, f in formas]
+        cores = np.full((256, 3), fundo, np.uint8)
+        for prioridade, cor in self.cores.items():
+            cores[prioridade] = cor
+        saida = np.empty((self.altura, self.largura, 3), np.uint8)
+        for y in range(0, self.altura, lado):
+            for x in range(0, self.largura, lado):
+                janela = (x, y, min(x + lado, self.largura), min(y + lado, self.altura))
+                tela = pintar(formas, janela, caixas)
+                saida[y:janela[3], x:janela[2]] = cv2.resize(cores[tela], (janela[2] - x, janela[3] - y),
+                                                             interpolation=cv2.INTER_AREA)
+        return saida
+
+
+class Padrao:
+    """Riscas ou pontos repetidos dentro de uma área; medidas em milésimos de milímetro."""
+
+    def __init__(self, aneis, k, angulo, passo, desvio, largura, entre=None, avanco=0):
+        self.aneis, self.k, self.angulo, self.passo, self.desvio = aneis, k, angulo, passo, desvio
+        self.largura, self.entre, self.avanco = largura, entre, avanco
+
+    def pintar(self, tela, canto, cor):
+        aneis = [np.round((a - canto) * 16).astype(np.int32) for a in self.aneis]
+        tudo = np.vstack(aneis) // 16
+        x0, y0 = np.maximum(tudo.min(0) - 2, 0)
+        x1, y1 = np.minimum(tudo.max(0) + 3, tela.shape[::-1])
+        if x1 <= x0 or y1 <= y0:
+            return
+        area = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(area, [a - np.array([x0, y0]) * 16 for a in aneis], 1, shift=4)
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        xx, yy = (xx + np.float32(canto[0])) / self.k, (yy + np.float32(canto[1])) / self.k
+        u = xx * np.cos(self.angulo) + yy * np.sin(self.angulo)
+        v = -xx * np.sin(self.angulo) + yy * np.cos(self.angulo) - self.desvio
+        dv = np.abs(np.mod(v + self.passo / 2, self.passo) - self.passo / 2)
+        if self.entre is not None:
+            dv = np.hypot(np.mod(u - self.avanco + self.entre / 2, self.entre) - self.entre / 2, dv)
+        tela[y0:y1, x0:x1][(dv <= self.largura / 2) & (area > 0)] = cor
+
+
+def caixas_das_formas(f):
+    """Caixa de cada polígono convexo, ou a do polígono inteiro: (n, 4)."""
+    if isinstance(f, np.ndarray):
+        return np.hstack([f.min(axis=1), f.max(axis=1)])
+    anel = (f.aneis if isinstance(f, Padrao) else f)[0]
+    return np.array([[*anel.min(axis=0), *anel.max(axis=0)]])
+
+
+def pintar(formas, janela, caixas=None):
+    """Prioridade da cor que fica por cima em cada subdivisão; janela em píxeis (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = (v * FINO for v in janela)
+    tela = np.full((y1 - y0, x1 - x0), VAZIO, np.uint8)
+    canto = np.array([x0, y0], float)
+    partes = []
+    for i, (cor, f) in enumerate(formas):
+        c = caixas[i] if caixas else caixas_das_formas(f)
+        dentro = (c[:, 0] < x1) & (c[:, 1] < y1) & (c[:, 2] >= x0) & (c[:, 3] >= y0)
+        if not dentro.any():
+            continue
+        if isinstance(f, np.ndarray):
+            f = np.round((f[dentro] - canto) * 16).astype(np.int32)
+        elif isinstance(f, list):  # os buracos longe da janela não contam
+            f = [np.round((a - canto) * 16).astype(np.int32) for j, a in enumerate(f) if not j or len(f) < 4
+                 or ((a.min(0) < (x1, y1)).all() and (a.max(0) >= (x0, y0)).all())]
+        partes.append((cor, f))
+    for cor, f in sorted(partes, key=lambda p: -p[0]):
+        if isinstance(f, np.ndarray):
+            for q in f:
+                cv2.fillConvexPoly(tela, q, cor, shift=4)
+        elif isinstance(f, list):
+            cv2.fillPoly(tela, f, cor, shift=4)
+        else:
+            f.pintar(tela, canto, cor)
+    return tela
+
+
+def poligonos_do_traco(pontos, largura, fechado, ponta, uniao, orla=0.0):
+    """Quadriláteros de um traço, já sem a orla: um por segmento e, nas uniões em bico, um por vértice."""
+    pontos = np.asarray(pontos, float)
+    meia = max(largura / 2 - orla, 0.1 * orla)
+    if fechado:
+        a, b = pontos, np.roll(pontos, -1, axis=0)
+    else:
+        a, b = pontos[:-1].copy(), pontos[1:].copy()
+    v = b - a
+    n = np.maximum(np.linalg.norm(v, axis=1), 1e-9)
+    u = v / n[:, None]
+    if not fechado and ponta != 1:  # a orla também alonga as pontas
+        a[0] += u[0] * min(orla, 0.4 * n[0])
+        b[-1] -= u[-1] * min(orla, 0.4 * n[-1])
+    lado = np.column_stack([-u[:, 1], u[:, 0]]) * meia
+    quadros = np.stack([a + lado, b + lado, b - lado, a - lado], axis=1)
+    if uniao == 2 or len(u) < 2 and not fechado:
+        return quadros
+    # Bico entre cada segmento e o seguinte.
+    u1, l1, p = (u, lado, b) if fechado else (u[:-1], lado[:-1], pontos[1:-1])
+    u2, l2 = (np.roll(q, -1, axis=0) if fechado else q[1:] for q in (u, lado))
+    cruz, ponto = u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0], (u1 * u2).sum(1)
+    certos = (ponto > -0.7) & (np.abs(cruz) > 1e-4)  # nos ângulos muito agudos, o bico é cortado
+    p, l1, l2 = p[certos], l1[certos], l2[certos]
+    fora = np.where(cruz[certos] > 0, -1, 1)[:, None]
+    soma = l1 + l2
+    bico = soma * (2 * meia ** 2 / np.maximum((soma ** 2).sum(1), 1e-9))[:, None]
+    return np.concatenate([quadros, np.stack([p, p + fora * l1, p + fora * bico, p + fora * l2], axis=1)])
+
+
+def encolher(anel, d):
+    """Recua o contorno d para dentro da forma (para fora, se d for negativo)."""
+    if len(anel) < 3:
+        return anel
+    lado = np.empty(anel.shape)
+    lado[:-1], lado[-1] = anel[1:] - anel[:-1], anel[0] - anel[-1]
+    n = np.sqrt(lado[:, 0] ** 2 + lado[:, 1] ** 2)
+    certos = n > 1e-6
+    if not certos.all():
+        if certos.sum() < 3:
+            return anel
+        anel, lado, n = anel[certos], lado[certos], n[certos]
+    x, y = (anel - anel[0]).T
+    if (x * lado[:, 1] - lado[:, 0] * y).sum() < 0:
+        d = -d
+    normal = np.empty(anel.shape)
+    normal[:, 0], normal[:, 1] = -lado[:, 1] / n, lado[:, 0] / n
+    soma = normal.copy()
+    soma[1:] += normal[:-1]
+    soma[0] += normal[-1]
+    # O vértice fica à distância d dos dois lados; nos bicos muito agudos, limita-se o recuo.
+    return anel + soma * (2 * d / np.maximum((soma ** 2).sum(1), 0.5))[:, None]
 
 
 def _divisoes(anel):

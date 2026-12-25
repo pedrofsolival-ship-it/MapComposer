@@ -1,0 +1,10 @@
+[package]
+name = "mapcomposer-issprom"
+description = "Regras dos mapas de sprint (ISSprOM 2019)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rayon.workspace = true
+mapcomposer-comum = { path = "../comum" }
+xmltree.workspace = true
