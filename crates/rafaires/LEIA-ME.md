@@ -1,4 +1,4 @@
-# Rafaires, versão 0.2 (fase 2: converter)
+# Rafaires, versão 0.2.1 (fase 2: converter)
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado.
 
@@ -34,7 +34,7 @@ Enquanto converte, a barra mostra a etapa, a percentagem, o tempo decorrido e um
 | Mostrar ou esconder um símbolo | Caixa ao lado do símbolo |
 | Abrir imagem, abrir mapa | Ctrl+O, Ctrl+M |
 
-Se a janela não aparecer ou ficar em branco, experimente abrir com a opção `--opengl`.
+Ao abrir, o programa experimenta até três modos de desenho e escreve o que acontece em `rafaires-registo.txt`, na mesma pasta. Se a janela ficar em branco, experimente a opção `--opengl` ou `--sem-placa`.
 
 ## A saber
 

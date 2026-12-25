@@ -3,6 +3,7 @@
 
 mod abrir;
 mod alinhar;
+mod arranque;
 mod conversao;
 mod desenhar;
 mod janela;
@@ -16,10 +17,20 @@ use janela::{titulo, Janela, Tipo};
 struct Programa {
     janela: Janela,
     titulo: String,
+    /// Quantas vezes a janela já se desenhou, até duas.
+    vezes: u8,
 }
 
 impl eframe::App for Programa {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // À segunda vez, o primeiro desenho já chegou ao ecrã.
+        if self.vezes < 2 {
+            self.vezes += 1;
+            if self.vezes == 2 {
+                arranque::aberta();
+            }
+            ui.ctx().request_repaint();
+        }
         self.janela.mostrar(ui);
         let novo = titulo(&self.janela);
         if novo != self.titulo {
@@ -51,30 +62,19 @@ fn main() -> std::process::ExitCode {
     if argumentos.next().as_deref() == Some("--converter") {
         return conversao::processo(argumentos.collect());
     }
-    if janela_do_programa().is_err() {
-        return std::process::ExitCode::FAILURE;
-    }
-    std::process::ExitCode::SUCCESS
+    arranque::abrir(std::env::args_os().skip(1).collect(), janela_do_programa)
 }
 
-fn janela_do_programa() -> eframe::Result {
-    let (opcoes, ficheiros): (Vec<_>, Vec<_>) = std::env::args_os().skip(1).partition(|a| a.to_string_lossy().starts_with("--"));
-    // Em Windows, o Direct3D funciona mesmo sem controlador da placa gráfica; --opengl serve de alternativa.
-    let opengl = !cfg!(windows) || opcoes.iter().any(|o| o == "--opengl");
+fn janela_do_programa(opcoes: eframe::NativeOptions, ficheiros: Vec<std::ffi::OsString>) -> eframe::Result {
     let icone = image::load_from_memory_with_format(include_bytes!("../icone-64.png"), image::ImageFormat::Png).map(|i| i.into_rgba8()).ok();
     let mut ecra = egui::ViewportBuilder::default().with_title("Rafaires").with_app_id("rafaires")
         .with_inner_size([1280.0, 800.0]).with_min_inner_size([560.0, 360.0]);
     if let Some(i) = icone {
         ecra = ecra.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
-    let opcoes = eframe::NativeOptions {
-        viewport: ecra,
-        renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
-        ..Default::default()
-    };
-    eframe::run_native("Rafaires", opcoes, Box::new(move |cc| {
+    eframe::run_native("Rafaires", eframe::NativeOptions { viewport: ecra, ..opcoes }, Box::new(move |cc| {
         let mut janela = Janela::nova(&cc.egui_ctx);
         ficheiros.into_iter().for_each(|f| janela.abrir(&cc.egui_ctx, f.into()));
-        Ok(Box::new(Programa { janela, titulo: String::new() }))
+        Ok(Box::new(Programa { janela, titulo: String::new(), vezes: 0 }))
     }))
 }
