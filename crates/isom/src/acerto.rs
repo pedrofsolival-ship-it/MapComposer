@@ -29,7 +29,7 @@ const COM_MARCAS: [&str; 4] = ["515", "518", "108", "416"];
 
 /// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
-    matches!(&*p.codigo, "407" | "409" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
+    matches!(&*p.codigo, "407" | "409" | "307.1" | "308" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
 }
 
 /// Os muros de terra arruinados só se deslocam: os traços já estão bem contados.

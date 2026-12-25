@@ -30,9 +30,9 @@ fn ponte(k: &Mancha, w: usize, u: f64) -> Option<[P; 2]> {
         .filter(|&(x, y)| !meus.contains(&((y * w + x) as u32)))
         .map(|(x, y)| [x as f64, y as f64])
         .collect();
-    let experimentar = |b: P| {
+    let experimentar = |b: P, fins: &[P]| {
         let mut melhor = ([[0.0; 2]; 2], 0.0);
-        for &c in &p {
+        for &c in fins {
             let l = dist(b, c);
             if !(0.35 * u..0.8 * u).contains(&l) {
                 continue;
@@ -52,8 +52,31 @@ fn ponte(k: &Mancha, w: usize, u: f64) -> Option<[P; 2]> {
         }
         melhor
     };
-    let (eixo, acerto) = p.par_iter().map(|&b| experimentar(b)).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    // Primeiro um píxel em cada quatro; depois todos, à volta do melhor.
+    let poucos: Vec<P> = p.iter().copied().filter(|q| q[0] % 2.0 == 0.0 && q[1] % 2.0 == 0.0).collect();
+    let (eixo, acerto) = poucos.par_iter().map(|&b| experimentar(b, &poucos)).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if acerto < 0.6 {
+        return None;
+    }
+    let [de, ate] = eixo.map(|e| p.iter().copied().filter(|&q| dist(e, q) < 2.0).collect::<Vec<P>>());
+    let (eixo, acerto) = de.iter().map(|&b| experimentar(b, &ate)).max_by(|a, b| a.1.total_cmp(&b.1))?;
     (acerto > 0.8).then_some(eixo)
+}
+
+/// A que distância do início da linha fica o ponto dela mais próximo deste.
+fn onde_na_linha(l: &[P], p: P) -> f64 {
+    let (mut melhor, mut ate) = ((f64::MAX, 0.0), 0.0);
+    for v in l.windows(2) {
+        let (d, c) = (sub(v[1], v[0]), dist(v[0], v[1]).max(1e-9));
+        let t = ((p[0] - v[0][0]) * d[0] + (p[1] - v[0][1]) * d[1]) / (c * c);
+        let t = t.clamp(0.0, 1.0);
+        let longe = dist(p, som(v[0], vezes(d, t)));
+        if longe < melhor.0 {
+            melhor = (longe, ate + t * c);
+        }
+        ate += c;
+    }
+    melhor.1
 }
 
 /// Média móvel, três vezes em cada direção: quase uma gaussiana.
@@ -332,7 +355,7 @@ impl<'a> Conversor<'a> {
         let verde = verde.menos(&discos);
 
         // Riscas verdes.
-        if let Some((largas, densas)) = tramas::verticais(&verde, &por_cima.ou_tambem(&discos), 0.84 * u, 0.13 * u, self.modelo.um, &CONTORNO) {
+        if let Some((largas, densas)) = tramas::verticais(&verde, &por_cima.ou_tambem(&discos), 0.84 * u, 0.13 * u, self.modelo.um, 0.6, &CONTORNO) {
             self.tramas = largas.mascara.ou_tambem(&densas.mascara);
             tapado = tapado.ou_tambem(&dilatar(&largas.mascara.ou_tambem(&densas.mascara), 1.0));
             self.modelo.acertar_trama("407", &[Lugar { linha: largas.fase, passo: largas.passo, ..Lugar::default() }]);
@@ -348,6 +371,19 @@ impl<'a> Conversor<'a> {
         let sobre_azul = self.t.mascara(&[Preto, Roxo]).ou_tambem(&discos);
         let filas = self.tirar_pontos(&mut azul, &tinta_azul, 0.125 * u, 0.45 * u, &sobre_azul);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("309", a)));
+        for (codigo, passo, largura) in [("308", 0.3, 0.1), ("307.1", 0.5, 0.25)] {
+            if let Some(r) = tramas::horizontais(&azul, &sobre_azul, passo * u, largura * u, 1.3 * u, self.modelo.um, &CONTORNO) {
+                if r.areas.is_empty() {
+                    continue;
+                }
+                self.modelo.acertar_trama(codigo, &[Lugar { linha: r.fase, passo: r.passo, ..Lugar::default() }]);
+                self.objetos.extend(areas::objetos(codigo, r.areas));
+                let cheia = dilatar(&r.mascara, 1.5);
+                self.tramas = self.tramas.ou_tambem(&cheia);
+                pantano = pantano.ou_tambem(&cheia);
+                azul = azul.menos(&cheia);
+            }
+        }
         // Uma linha comprida ou inclinada não é um traço de pântano, mesmo que passe por uma fila.
         let mut tracos = azul.clone();
         for k in manchas(&azul.menos(&corridas_verticais(&azul, 12)), true).0 {
@@ -361,7 +397,7 @@ impl<'a> Conversor<'a> {
             self.modelo.acertar_trama("310", &[0, 1].map(|i| Lugar { linha: p.fila + i as f64 * p.passo, passo: 2.0 * p.passo, ao_longo: p.ao_longo[i], distancia: p.distancia }));
             self.objetos.extend(areas::objetos("310", p.areas));
             self.tramas = self.tramas.ou_tambem(&p.mascara);
-            pantano = p.mascara.clone();
+            pantano = pantano.ou_tambem(&p.mascara);
         }
 
         // Zona de acesso proibido, a roxo.
@@ -454,17 +490,18 @@ impl<'a> Conversor<'a> {
         }
     }
 
-    fn azul(&mut self, pantano: &Mascara, resto: &Mascara) {
-        let u = self.u;
-        let mut tinta = self.t.cobertura(&[Azul]);
+    /// Linhas de norte: finas, a direito, na vertical. Tira-as da tinta.
+    ///
+    /// Na mesma coluna têm de somar um comprimento mínimo, para não se confundirem com outras linhas.
+    fn linhas_de_norte(&mut self, tinta: &mut Grelha<f32>, por_cima: &Mascara, codigo: &str, minimo: f64) {
         let (w, h) = (tinta.w, tinta.h);
-        // Linhas de norte: finas, a direito, na vertical.
         let cheio = tinta.mapa(|c| c > 0.5);
-        let alto = corridas_verticais(&cheio, 16);
-        let por_cima = self.t.mascara(&[Preto, Roxo, Verde]);
+        let visto = if codigo == "601.3" && minimo > 0.0 { tinta.mapa(|c| c > 0.3) } else { cheio.clone() };
+        let alto = corridas_verticais(&visto, 16);
         let mut norte: Vec<(P, P)> = vec![];
         for k in manchas(&alto, true).0 {
-            if k.largura() > 4 || k.altura() < 20 {
+            if std::env::var("VER").is_ok() && k.altura() > 100 { eprintln!("norte? {codigo} {} {} {} {}", k.x0, k.y0, k.largura(), k.altura()); }
+            if k.largura() > if minimo > 0.0 { 5 } else { 4 } || k.altura() < 20 {
                 continue;
             }
             let lados = [k.x0 as i64 - 3, k.x1 as i64 + 3];
@@ -482,6 +519,9 @@ impl<'a> Conversor<'a> {
                     c.push((a..=b).map(|x| v(x) * x as f64).sum::<f64>() / m.max(1e-9));
                 }
             }
+            if c.is_empty() {
+                continue;
+            }
             let x = mediana(&c);
             let xi = (k.x0 + k.x1) / 2;
             let pa = |y: i64| tinta.ou(xi as i64, y, 0.0) as f64;
@@ -492,7 +532,7 @@ impl<'a> Conversor<'a> {
         let mut juntas: Vec<(P, P)> = vec![];
         for n in norte {
             if let Some(a) = juntas.last_mut() {
-                let vao = (a.1[1] as i64 + 1..n.0[1] as i64).all(|y| por_cima.ou(n.0[0] as i64, y, false) || cheio.ou(n.0[0] as i64, y, false));
+                let vao = (a.1[1] as i64 + 1..n.0[1] as i64).all(|y| por_cima.ou(n.0[0] as i64, y, false) || visto.ou(n.0[0] as i64, y, false));
                 if (a.0[0] - n.0[0]).abs() < 1.2 && vao && n.0[1] - a.1[1] < 60.0 {
                     a.1[1] = n.1[1];
                     continue;
@@ -500,8 +540,9 @@ impl<'a> Conversor<'a> {
             }
             juntas.push(n);
         }
-        for (a, b) in &juntas {
-            self.objetos.push(Objeto::linha("601.3", vec![no(*a), no(*b)]));
+        let soma = |x: f64| juntas.iter().filter(|n| (n.0[0] - x).abs() < 1.2).map(|n| n.1[1] - n.0[1]).sum::<f64>();
+        for (a, b) in juntas.iter().filter(|n| soma(n.0[0]) >= minimo) {
+            self.objetos.push(Objeto::linha(codigo, vec![no(*a), no(*b)]));
             for y in a[1].max(0.0) as usize..=(b[1].ceil() as usize).min(h - 1) {
                 for x in a[0].round() as i64 - 2..=a[0].round() as i64 + 2 {
                     // Onde uma linha larga cruza a de norte, fica a larga.
@@ -511,6 +552,38 @@ impl<'a> Conversor<'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn azul(&mut self, pantano: &Mascara, resto: &Mascara) {
+        let u = self.u;
+        let mut tinta = self.t.cobertura(&[Azul]);
+        let (w, h) = (tinta.w, tinta.h);
+        let cheio = tinta.mapa(|c| c > 0.5);
+        let por_cima = self.t.mascara(&[Preto, Roxo, Verde]);
+        let antes = self.objetos.len();
+        self.linhas_de_norte(&mut tinta, &por_cima, "601.3", 0.0);
+        let achadas: Vec<(f64, f64)> = self.objetos[antes..].iter().filter_map(|o| if let Forma::Linha(a) = &o.forma { Some((a[0].p[0], a[1].p[1] - a[0].p[1])) } else { None }).collect();
+        let coluna = |x: f64| achadas.iter().filter(|a| (a.0 - x).abs() < 1.2).map(|a| a.1).sum::<f64>();
+        let soma = achadas.iter().map(|a| coluna(a.0)).fold(0.0, f64::max);
+        if soma < 0.2 * h as f64 {
+            // Bocados de ribeiros, e não linhas de norte.
+            self.objetos.truncate(antes);
+            tinta = self.t.cobertura(&[Azul]);
+            // As mais finas nunca enchem um píxel, e a tinta delas só se vê misturada com a do fundo.
+            let p = self.t.paleta.map(|c| c.map(|v| v as f32));
+            let fundos = [Branco, Amarelo50, Amarelo, Verde30].map(|t| p[t as usize]);
+            let mut fina = self.limpa.mapa(|c| {
+                let c = c.map(|v| v as f32);
+                fundos.iter().map(|f| {
+                    let v = [0, 1, 2].map(|k| p[Azul as usize][k] - f[k]);
+                    let d = [0, 1, 2].map(|k| c[k] - f[k]);
+                    let q = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    let fora = (0..3).map(|k| (d[k] - q * v[k]).abs()).fold(0.0, f32::max);
+                    if fora < 30.0 && q > 0.15 { q.min(1.0) } else { 0.0 }
+                }).fold(0.0, f32::max)
+            });
+            self.linhas_de_norte(&mut fina, &por_cima.ou_tambem(&self.t.mascara(&[Castanho])), "601.3", 0.2 * h as f64);
         }
         for i in 0..w * h {
             if pantano.v[i] || !resto.v[i] && cheio.v[i] {
@@ -819,7 +892,10 @@ impl<'a> Conversor<'a> {
 
     fn preto(&mut self) {
         let u = self.u;
-        let tinta = self.t.cobertura(&[Preto]);
+        let mut tinta = self.t.cobertura(&[Preto]);
+        let por_cima = self.vazia();
+        let minimo = 0.3 * tinta.h as f64;
+        self.linhas_de_norte(&mut tinta, &por_cima, "601.1", minimo);
         let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 6, true);
         let tudo = m.clone();
         let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
@@ -1021,6 +1097,29 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             base.pop();
         }
         let d = Desenho::novo(self.modelo, &self.t.paleta);
+        // Entre duas marcas seguidas a linha pode mudar de objeto, mesmo a direito: a orla do mapa corta-as.
+        let q: Vec<P> = base.iter().map(|v| v.p).collect();
+        let sitios = d.marcas(codigo, &base);
+        let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(f64::MAX, f64::min);
+        let erradas = marcas.iter().filter(|&&p| longe(p, &sitios) > 0.12 * self.u).count();
+        if !volta && matches!(codigo, "513" | "515") && erradas > 0 {
+            let mut s: Vec<f64> = marcas.iter().map(|&p| onde_na_linha(&q, p)).collect();
+            s.sort_by(f64::total_cmp);
+            let total = comprimento(&q);
+            for x in s.windows(2).filter(|x| x[1] - x[0] > 0.8 * self.u).map(|x| (x[0] + x[1]) / 2.0).filter(|&x| x > self.u && x < total - self.u) {
+                let mut ate = 0.0;
+                for i in 1..base.len() {
+                    let passo = dist(base[i - 1].p, base[i].p);
+                    if ate + passo > x {
+                        if x - ate > 3.0 && ate + passo - x > 3.0 {
+                            base.insert(i, no(ponto_em(&q, x)));
+                        }
+                        break;
+                    }
+                    ate += passo;
+                }
+            }
+        }
         // Marcas da imagem mais perto de cada lado.
         let nota = |a: &[No]| {
             let q: Vec<P> = a.iter().map(|v| v.p).collect();
@@ -1068,6 +1167,12 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             melhor = Some((total, v));
         }
         if let Some(m) = &melhor {
+            if std::env::var("VER").is_ok() {
+                let q: Vec<P> = base.iter().map(|v| v.p).collect();
+                let onde = |v: &[P]| { let mut t: Vec<i32> = v.iter().map(|&c| { let r = reamostrar(&q, 1.0); (0..r.len()).min_by(|&i, &j| dist(r[i], c).total_cmp(&dist(r[j], c))).unwrap() as i32 }).collect(); t.sort(); t };
+                let s: Vec<P> = m.1.iter().flat_map(|a| d.marcas(codigo, a)).collect();
+                eprintln!("{:?} compr {:.0} passo {:.1}: {:?} posto {:?}", q[0], comprimento(&q), 2.0 * self.u, onde(marcas), onde(&s));
+            }
             eprintln!("  {codigo}: {} marcas, {:.1} de desvio em {} objetos", marcas.len(), m.0 - OBJETO * m.1.len() as f64, m.1.len());
         }
         for a in melhor.into_iter().flat_map(|m| m.1) {
