@@ -8,6 +8,7 @@ mod conversao;
 mod desenhar;
 mod janela;
 mod nomes;
+mod resolucao;
 mod tema;
 mod vista;
 

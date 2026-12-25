@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Color32, Key, KeyboardShortcut, Layout, Modifier
 use mapcomposer_comum::desenho::Janela as Retangulo;
 use mapcomposer_comum::geometria::{Caixa, Ponto};
 
+use crate::resolucao::{entre_linhas, pontos_por_polegada};
 use crate::abrir::{self, ImagemAberta, MapaAberto};
 use crate::alinhar::{encaixar, Encaixe};
 use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma};
@@ -81,7 +82,12 @@ pub struct Janela {
     pub convertida: Option<Convertida>,
     gravada: bool,
     /// Pediram para fechar o programa com trabalho por gravar.
-    a_sair: bool,
+    /// O que se faz ao mapa por gravar assim que a pessoa decidir.
+    pendente: Option<Pendente>,
+    /// A resolução com que esta imagem foi convertida.
+    usada: Option<f64>,
+    /// Se a resolução proposta vem das linhas de norte.
+    calculada: bool,
     sair: bool,
     enquadrar: bool,
     cursor: Option<Ponto>,
@@ -121,6 +127,14 @@ fn falta(passou: Duration, feito: f64) -> Option<Duration> {
     Some(Duration::from_secs_f64((s / a).ceil() * a))
 }
 
+/// O que faria perder um mapa por gravar.
+#[derive(Clone, Debug, PartialEq)]
+enum Pendente {
+    Sair,
+    FecharMapa,
+    Abrir(PathBuf),
+}
+
 impl Janela {
     pub fn nova(ctx: &egui::Context) -> Self {
         tema::aplicar(ctx);
@@ -149,7 +163,9 @@ impl Janela {
             conversao: None,
             convertida: None,
             gravada: true,
-            a_sair: false,
+            pendente: None,
+            usada: None,
+            calculada: false,
             sair: false,
             enquadrar: false,
             cursor: None,
@@ -179,6 +195,10 @@ impl Janela {
             self.aviso = "Espere que a conversão acabe, ou cancele-a, para abrir outro ficheiro.".into();
             return;
         }
+        if !self.gravada {
+            self.pendente = Some(Pendente::Abrir(caminho));
+            return;
+        }
         self.aviso = format!("A abrir {}", caminho.file_name().unwrap_or_default().to_string_lossy());
         if abrir::e_mapa(&caminho) {
             self.trabalhar(ctx, move || Chegada::Mapa(sem_panico(|| abrir::mapa(&caminho))));
@@ -197,6 +217,13 @@ impl Janela {
         }
     }
 
+    fn fechar_mapa(&mut self) {
+        self.mapa = None;
+        self.convertida = None;
+        self.gravada = true;
+        self.vez += 1;
+    }
+
     pub fn ocupada(&self) -> bool {
         self.trabalhos > 0
     }
@@ -208,7 +235,12 @@ impl Janela {
                 Chegada::Imagem(Ok(i)) => {
                     let n = &i.niveis[0];
                     self.aviso = format!("{} aberta: {} x {} px", i.nome, n.largura, n.altura);
-                    self.encaixe = Encaixe::novo(i.ppp.unwrap_or(if self.mapa.is_some() { self.encaixe.ppp } else { PPP_POR_OMISSAO }));
+                    self.encaixe = Encaixe::novo(i.ppp.unwrap_or(PPP_POR_OMISSAO));
+                    // O mapa convertido era da imagem anterior.
+                    if self.convertida.is_some() {
+                        self.fechar_mapa();
+                    }
+                    self.usada = None;
                     self.imagem = Some(Arc::new(i));
                     self.zona = None;
                     self.a_selecionar = false;
@@ -283,7 +315,7 @@ impl Janela {
     }
 
     fn teclas(&mut self, ctx: &egui::Context) {
-        if self.erro.is_some() || self.sobre || self.opcoes || self.a_sair {
+        if self.erro.is_some() || self.sobre || self.opcoes || self.pendente.is_some() {
             return;
         }
         let [imagem, mapa, gravar] = ctx.input_mut(|i| [Key::O, Key::M, Key::S].map(|t| i.consume_shortcut(&atalho(t))));
@@ -335,7 +367,7 @@ impl Janela {
         Panel::bottom("estado").frame(faixa(tema::BARRA, 10, 3)).show(ui, |ui| self.estado(ui));
         if self.conversao.is_some() {
             Panel::bottom("conversao").frame(faixa(tema::PAINEL, 10, 6)).show(ui, |ui| self.progresso(ui));
-        } else if self.imagem.is_some() && (self.zona.is_some() || self.a_selecionar || !self.gravada) {
+        } else if self.imagem.is_some() && (self.zona.is_some() || self.a_selecionar) || !self.gravada {
             Panel::bottom("zona").frame(faixa(tema::ATIVO, 10, 5)).show(ui, |ui| self.faixa_da_zona(ui));
         }
         // Numa janela estreita, o mapa precisa do espaço todo.
@@ -385,10 +417,8 @@ impl Janela {
                     self.vez += 1;
                     self.enquadrar = true;
                 }
-                if item(ui, self.mapa.is_some() && livre && self.gravada, "Fechar mapa", "") {
-                    self.mapa = None;
-                    self.convertida = None;
-                    self.vez += 1;
+                if item(ui, self.mapa.is_some() && livre, "Fechar mapa", "") {
+                    self.pendente = Some(Pendente::FecharMapa);
                 }
                 ui.separator();
                 if item(ui, true, "Sair", "Alt+F4") {
@@ -782,8 +812,12 @@ impl Janela {
     pub fn pedir_opcoes(&mut self) {
         let Some(i) = &self.imagem else { return };
         self.a_selecionar = false;
-        // Um mapa já acertado sabe a resolução, mesmo que a imagem não a diga.
-        self.definicoes.ppp = if self.mapa.is_some() || i.ppp.is_none() { self.encaixe.ppp } else { i.ppp.unwrap_or(PPP_POR_OMISSAO) };
+        self.definicoes.ppp = i.ppp.or(self.usada).unwrap_or(PPP_POR_OMISSAO);
+        self.calculada = false;
+        if let (None, None, Some(passo)) = (i.ppp, self.usada, i.passo) {
+            self.definicoes.ppp = pontos_por_polegada(passo, self.definicoes.norma, self.definicoes.escala);
+            self.calculada = true;
+        }
         self.opcoes = true;
     }
 
@@ -800,6 +834,7 @@ impl Janela {
             Ok(c) => {
                 self.aviso = if zona.is_some() { "A converter a zona escolhida".into() } else { format!("A converter {}", i.nome) };
                 self.conversao = Some(c);
+                self.usada = Some(self.definicoes.ppp);
             }
             Err(e) => self.erro = Some(("A conversão não começou", e)),
         }
@@ -847,11 +882,10 @@ impl Janela {
         match std::fs::copy(conversao::ficheiro(&c.pasta.0, extensao.as_deref().unwrap_or("ocd")), &destino) {
             Ok(_) => {
                 self.gravada = true;
-                self.sair |= self.a_sair;
                 self.aviso = format!("Mapa gravado em {}", destino.display());
             }
             Err(e) => {
-                self.a_sair = false;
+                self.pendente = None;
                 self.erro = Some(("O mapa não foi gravado", format!("{}\n{e}", destino.display())));
             }
         }
@@ -927,6 +961,9 @@ impl Janela {
                         self.pedir_opcoes();
                     }
                 }
+                if !self.gravada && ui.button("Fechar mapa").on_hover_text("Tirar este mapa convertido, para fazer outro").clicked() {
+                    self.pendente = Some(Pendente::FecharMapa);
+                }
                 if !self.gravada && ui.button("Gravar mapa").clicked() {
                     self.escolher = Some(Tipo::Gravar);
                 }
@@ -942,6 +979,7 @@ impl Janela {
             ui.set_width(460.0f32.min(ui.ctx().content_rect().width() - 40.0));
             ui.label(forte("Converter"));
             ui.add_space(8.0);
+            let antes = (self.definicoes.norma, self.definicoes.escala);
             egui::Grid::new("opcoes").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                 ui.label("Imagem");
                 ui.add(egui::Label::new(&i.nome).truncate());
@@ -964,8 +1002,9 @@ impl Janela {
                 }).response.labelled_by(r.id);
                 ui.end_row();
                 let r = ui.label("Resolução");
-                ui.add(egui::DragValue::new(&mut d.ppp).range(50.0..=2400.0).speed(0.5).suffix(" ppp").max_decimals(1)
-                    .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().trim_end_matches("ppp").trim().replace(',', ".").parse().ok())).labelled_by(r.id);
+                let mudou = ui.add(egui::DragValue::new(&mut d.ppp).range(50.0..=2400.0).speed(0.5).suffix(" ppp").max_decimals(1)
+                    .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().trim_end_matches("ppp").trim().replace(',', ".").parse().ok())).labelled_by(r.id).changed();
+                self.calculada &= !mudou;
                 ui.end_row();
                 ui.label("Parte");
                 ui.label(match self.zona {
@@ -975,7 +1014,15 @@ impl Janela {
                 ui.end_row();
             });
             ui.add_space(8.0);
-            if i.ppp.is_none() && self.mapa.is_none() {
+            let d = &mut self.definicoes;
+            if let (true, Some(passo)) = (self.calculada, i.passo) {
+                if antes != (d.norma, d.escala) {
+                    d.ppp = pontos_por_polegada(passo, d.norma, d.escala);
+                }
+                ui.label(egui::RichText::new(format!("O ficheiro da imagem não diz a resolução. O valor foi calculado pelas linhas de norte, que neste tipo de \
+                    mapa e nesta escala ficam a {} mm umas das outras. Confirme o tipo e a escala.", decimal(entre_linhas(d.norma, d.escala), 0))).color(tema::FRACO));
+                ui.add_space(4.0);
+            } else if i.ppp.is_none() {
                 ui.colored_label(tema::ATENCAO, "O ficheiro da imagem não diz a resolução. Confirme o valor: com um valor errado, os símbolos são mal lidos.");
                 ui.add_space(4.0);
             }
@@ -1002,22 +1049,33 @@ impl Janela {
         let por_acabar = self.conversao.is_some() || !self.gravada;
         if ctx.input(|i| i.viewport().close_requested()) && por_acabar && !self.sair {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.a_sair = true;
+            self.pendente = Some(Pendente::Sair);
         }
-        if self.a_sair && !self.sair {
+        if let (Some(p), true) = (self.pendente.clone(), por_acabar) {
             let r = egui::Modal::new(egui::Id::unique("sair")).show(ctx, |ui| {
                 ui.set_width(400.0f32.min(ui.ctx().content_rect().width() - 40.0));
                 let a_meio = self.conversao.is_some();
                 ui.label(forte(if a_meio { "Há uma conversão em curso" } else { "O mapa convertido ainda não foi gravado" }));
                 ui.add_space(6.0);
-                ui.label(if a_meio { "Se sair agora, a conversão perde-se." } else { "Se sair agora, o mapa convertido perde-se." });
+                ui.label(match p {
+                    _ if a_meio => "Se sair agora, a conversão perde-se.",
+                    Pendente::Sair => "Se sair agora, o mapa convertido perde-se.",
+                    Pendente::FecharMapa => "Se o fechar agora, o mapa convertido perde-se. A imagem continua aberta.",
+                    Pendente::Abrir(_) => "Se abrir outro ficheiro agora, o mapa convertido perde-se.",
+                });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Voltar").clicked() {
-                        self.a_sair = false;
+                        self.pendente = None;
                     }
-                    if ui.button("Sair sem gravar").clicked() {
-                        self.sair = true;
+                    let nome = match p {
+                        Pendente::Sair => "Sair sem gravar",
+                        Pendente::FecharMapa => "Fechar sem gravar",
+                        Pendente::Abrir(_) => "Abrir sem gravar",
+                    };
+                    if ui.button(nome).clicked() {
+                        self.conversao = None;
+                        self.gravada = true;
                     }
                     if !a_meio && ui.add(egui::Button::new("Gravar").fill(tema::ATIVO)).clicked() {
                         self.escolher = Some(Tipo::Gravar);
@@ -1025,7 +1083,19 @@ impl Janela {
                 });
             });
             if r.should_close() {
-                self.a_sair = false;
+                self.pendente = None;
+            }
+        }
+        // Já não há nada a perder: gravou-se ou desistiu-se do mapa.
+        if self.conversao.is_none() && self.gravada {
+            match self.pendente.take() {
+                Some(Pendente::Sair) => self.sair = true,
+                Some(Pendente::FecharMapa) => {
+                    self.fechar_mapa();
+                    self.aviso = "Mapa fechado.".into();
+                }
+                Some(Pendente::Abrir(caminho)) => self.abrir(ctx, caminho),
+                None => {}
             }
         }
         if self.sair {
@@ -1169,7 +1239,7 @@ mod testes {
         let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
         let branca = mapcomposer_comum::mapa::Imagem { largura: 4000, altura: 3000, rgb: vec![[255; 3]; 12_000_000] };
         j.trabalhos += 2;
-        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![branca], ppp: Some(300.0) }))).unwrap();
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![branca], ppp: Some(300.0), passo: None }))).unwrap();
         j.enviar.send(Chegada::Mapa(Ok(crate::abrir::testes::mapa_de_ensaio()))).unwrap();
         j.receber(&ctx);
         esperar(&mut h);
@@ -1178,11 +1248,15 @@ mod testes {
     }
 
     fn com_imagem(h: &mut Harness<'static, Option<Janela>>) {
+        com_imagem_e(h, None);
+    }
+
+    fn com_imagem_e(h: &mut Harness<'static, Option<Janela>>, passo: Option<f64>) {
         h.run_steps(2);
         let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
         let branca = mapcomposer_comum::mapa::Imagem { largura: 1000, altura: 800, rgb: vec![[255; 3]; 800_000] };
         j.trabalhos += 1;
-        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: "nada.png".into(), niveis: vec![branca], ppp: None }))).unwrap();
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: "nada.png".into(), niveis: vec![branca], ppp: None, passo }))).unwrap();
         j.receber(&ctx);
         h.run_steps(3);
     }
@@ -1290,6 +1364,62 @@ mod testes {
         j.gravada = false;
         j.gravar(Path::new("/pasta/que/nao/existe/a.ocd"));
         assert!(!j.gravada && j.erro.is_some());
+    }
+
+    #[test]
+    fn a_resolucao_calculada_acompanha_a_escala() {
+        let mut h = harness();
+        com_imagem_e(&mut h, Some(808.0));
+        h.key_press(Key::C);
+        h.run_steps(3);
+        h.get_by_label_contains("linhas de norte");
+        assert!((h.state().as_ref().unwrap().definicoes.ppp - 684.1).abs() < 0.05);
+        h.get_by_label("Tipo de mapa").click();
+        h.run_steps(3);
+        h.get_by_label("Floresta (ISOM 2017-2)").click();
+        h.run_steps(3);
+        let d = h.state().as_ref().unwrap().definicoes;
+        assert!(d.escala == 15000 && (d.ppp - 1026.2).abs() < 0.05, "{d:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn um_mapa_por_gravar_fecha_se_depois_de_perguntar() {
+        let mut h = harness();
+        com_imagem(&mut h);
+        a_converter(&mut h, "F\\t\\n", 0);
+        std::thread::sleep(Duration::from_millis(500));
+        h.run_steps(3);
+        h.get_by_label("Fechar mapa").click();
+        h.run_steps(3);
+        assert!(h.state().as_ref().unwrap().mapa.is_some());
+        h.get_by_label("Voltar").click();
+        h.run_steps(3);
+        assert!(h.state().as_ref().unwrap().mapa.is_some());
+        h.get_by_label("Fechar mapa").click();
+        h.run_steps(3);
+        h.get_by_label("Fechar sem gravar").click();
+        h.run_steps(3);
+        let j = h.state().as_ref().unwrap();
+        assert!(j.mapa.is_none() && j.convertida.is_none() && j.gravada && j.imagem.is_some() && !j.sair);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn abrir_outra_imagem_tira_o_mapa_da_anterior() {
+        let mut h = harness();
+        com_imagem(&mut h);
+        a_converter(&mut h, "F\\t\\n", 0);
+        std::thread::sleep(Duration::from_millis(500));
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().as_mut().unwrap().abrir(&ctx, "outra.png".into());
+        h.run_steps(3);
+        h.get_by_label("Abrir sem gravar").click();
+        h.run_steps(3);
+        com_imagem(&mut h);
+        let j = h.state().as_ref().unwrap();
+        assert!(j.mapa.is_none() && j.convertida.is_none() && j.imagem.is_some());
     }
 
     #[test]

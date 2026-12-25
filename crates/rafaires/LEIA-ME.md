@@ -1,4 +1,4 @@
-# Rafaires, versão 0.2.1 (fase 2: converter)
+# Rafaires, versão 0.2.2 (fase 2: converter)
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado.
 
@@ -14,7 +14,9 @@ Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zon
 
 Enquanto converte, a barra mostra a etapa, a percentagem, o tempo decorrido e uma estimativa do que falta. "Cancelar" para a conversão.
 
-**A resolução tem de estar certa.** Se a imagem não a indicar, o programa avisa. Com um valor errado, os símbolos são mal lidos.
+Para apagar o resultado e fazer outro, carregue em "Fechar mapa" (na faixa azul ou no menu Ficheiro). Ao abrir outra imagem, o mapa da anterior também se fecha. Se ainda não estiver gravado, o programa pergunta primeiro.
+
+**A resolução tem de estar certa**, senão os símbolos são mal lidos. Se a imagem não a indicar, o programa calcula-a pelas linhas de norte: confirme o tipo de mapa e a escala, de que o cálculo depende. Se não encontrar essas linhas, avisa.
 
 | Ensaio | Tipo e escala | Resolução |
 | --- | --- | --- |

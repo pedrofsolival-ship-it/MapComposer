@@ -226,7 +226,7 @@ mod testes {
     #[test]
     fn a_imagem_ampliada_mostra_os_pixeis() {
         let rgb = (0..100 * 90).map(|i| if i == 10 * 100 + 10 { [255, 0, 0] } else { [9; 3] }).collect();
-        let imagem = ImagemAberta { caminho: Default::default(), nome: String::new(), niveis: vec![Imagem { largura: 100, altura: 90, rgb }], ppp: None };
+        let imagem = ImagemAberta { caminho: Default::default(), nome: String::new(), niveis: vec![Imagem { largura: 100, altura: 90, rgb }], ppp: None, passo: None };
         let p = Pedido { imagem: Some(Arc::new(imagem)), mapa: None, origem: [8.0, 8.0], ..pedido(10.0) };
         let c = desenhar(&p).imagem.unwrap();
         assert_eq!([c[(20, 20)], c[(29, 29)]], [Color32::RED; 2]);

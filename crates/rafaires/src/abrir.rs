@@ -25,6 +25,8 @@ pub struct ImagemAberta {
     pub niveis: Vec<Imagem>,
     /// Pontos por polegada, se o ficheiro os disser.
     pub ppp: Option<f64>,
+    /// Se não os disser, a distância em píxeis entre as linhas de norte.
+    pub passo: Option<f64>,
 }
 
 pub struct ObjetoPronto {
@@ -71,7 +73,8 @@ pub fn e_mapa(caminho: &Path) -> bool {
 
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
     let (inteira, ppp) = ler_imagem(caminho)?;
-    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp })
+    let passo = if ppp.is_none() { crate::resolucao::passo(&inteira) } else { None };
+    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp, passo })
 }
 
 /// A imagem e a resolução dela, se o ficheiro a disser.
