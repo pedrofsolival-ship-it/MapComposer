@@ -34,6 +34,8 @@ const CURTA: f64 = 1.5;
 pub(crate) const AINDA_FALTA: f64 = 0.1;
 /// O mesmo para uma linha que acaba onde começa.
 const FECHADA: f64 = 4.0;
+/// Área, em mm², da maior zona que se compara por causa de uma emenda.
+const MAIOR: f64 = 11000.0;
 /// Afastamentos com que se experimenta desenhar a linha com lados direitos, em mm.
 const AFASTAMENTOS: [f64; 3] = [0.12, 0.06, 0.03];
 
@@ -234,7 +236,7 @@ impl Vista<'_> {
         let pecas = fila.iter().map(|&(i, _)| self.peca(i).cloned()).collect::<Option<Vec<_>>>()?;
         let (lisa, soltos) = self.tirar(fila, &simbolos.first()?.1)?;
         let zona = pecas.iter().chain(soltos.iter().map(|s| &s.1)).fold(lisa.caixa, |c, p| c.unir(p.caixa)).alargar(self.mapa.mm);
-        let janela = self.mapa.janela(zona).filter(|_| zona.tamanho() < 1.5e6)?;
+        let janela = self.mapa.janela(zona).filter(|_| zona.tamanho() < MAIOR * self.mapa.mm.powi(2))?;
         let total = |v: &Vista| v.erro(janela).iter().map(|&e| f64::from(e)).sum::<f64>();
         let antes = total(&self.mapa.vista());
         let pesavam = pecas.iter().map(|p| peso(p)).sum::<f64>() + OBJETO * soltos.len() as f64;

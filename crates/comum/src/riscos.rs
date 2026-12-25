@@ -22,6 +22,8 @@ const FORA_DE_VERTICE: f64 = 0.8;
 const SEM_RISCOS: f64 = 0.7;
 /// Até que distância, em mm, o centro de um traço solto é o de um risco.
 const NO_LUGAR: f64 = 0.3;
+/// Até que diferença, em relação à do muro liso, a largura de uma vedação é a mesma: cada uma mede-se à parte na imagem.
+const MESMA_LARGURA: f64 = 0.1;
 /// Sítios que se experimentam numa linha: a partir daí ficam a mais de um píxel uns dos outros.
 const SITIOS: f64 = 2500.0;
 /// Acertos de cada limite, em píxeis, depois de escolhida a divisão.
@@ -77,11 +79,11 @@ struct Sitio {
     t: f64,
 }
 
-/// O símbolo repetido de uma linha que, sem ele, é igual à lisa.
+/// O símbolo repetido de uma linha que, sem ele, é como a lisa.
 pub(crate) fn meio_sobre<'a>(simbolo: &'a Simbolo, liso: &SimboloLinha) -> Option<(&'a SimboloLinha, &'a Meio)> {
     let Simbolo::Linha(l) = simbolo else { return None };
     let meio = l.meio.as_ref()?;
-    let igual = l.cor == liso.cor && l.largura == liso.largura && l.bordas.is_empty() && l.tracejado.is_none();
+    let igual = l.cor == liso.cor && (l.largura - liso.largura).abs() <= MESMA_LARGURA * liso.largura && l.bordas.is_empty() && l.tracejado.is_none();
     (igual && meio.fim > 0.0).then_some((l, meio))
 }
 
@@ -326,6 +328,15 @@ mod testes {
         let total = vertices[vertices.len() - 1];
         let modos = [modo(None), modo(Some(riscos(certos, total, fim)))];
         melhor_divisao(&sitios(&anel, total as usize, 1.0), &modos, 5.0).1.into_iter().map(|(s, m)| (s.s, m)).collect()
+    }
+
+    #[test]
+    fn a_vedacao_pode_ter_uma_largura_medida_um_pouco_diferente_da_do_muro() {
+        let meio = || Some(Meio { ponto: Default::default(), passo: 3750.0, fim: 1875.0, sempre: true });
+        let vedacao = |largura| Simbolo::Linha(SimboloLinha { cor: Some(0), largura, meio: meio(), ..Default::default() });
+        let muro = SimboloLinha { cor: Some(0), largura: 400.0, ..Default::default() };
+        assert!(meio_sobre(&vedacao(402.0), &muro).is_some());
+        assert!(meio_sobre(&vedacao(300.0), &muro).is_none());
     }
 
     #[test]
