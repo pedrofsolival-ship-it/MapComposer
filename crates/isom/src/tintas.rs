@@ -103,7 +103,38 @@ pub fn ajustar_paleta(i: &Imagem) -> (Paleta, Vec<(Cor, Tinta)>) {
         }
     }
     let sobram = procurar_longe(&mut p, &mut achada, &frequentes);
+    if !achada[Castanho as usize] {
+        if let Some(c) = cor_das_linhas(i, &p, Castanho) {
+            p[Castanho as usize] = c;
+        }
+    }
     (p, sobram)
+}
+
+/// Nos mapas pequenos só há linhas finas de uma tinta, sem nenhuma zona lisa: a cor dela é a que mais se repete ao meio
+/// das linhas mais largas, em píxeis que têm a mesma cor de dois lados opostos.
+fn cor_das_linhas(i: &Imagem, p: &Paleta, tinta: Tinta) -> Option<Cor> {
+    let minha = p[tinta as usize];
+    let mut conta: HashMap<[u8; 3], (usize, [usize; 3])> = HashMap::new();
+    for y in 1..i.h - 1 {
+        for x in 1..i.w - 1 {
+            let c = i.em(x, y);
+            let d = desvio(c, minha);
+            if d > 50 || (0..14).any(|k| k != tinta as usize && desvio(c, p[k]) < d) {
+                continue;
+            }
+            let igual = |a: usize, b: usize| desvio(i.em(a, b), c) <= 8;
+            let ao_longo = [((x - 1, y), (x + 1, y)), ((x, y - 1), (x, y + 1)), ((x - 1, y - 1), (x + 1, y + 1)), ((x + 1, y - 1), (x - 1, y + 1))];
+            if ao_longo.iter().filter(|(a, b)| igual(a.0, a.1) && igual(b.0, b.1)).count() > 0 {
+                let n = conta.entry(c.map(|v| v / 8)).or_default();
+                n.0 += 1;
+                (0..3).for_each(|k| n.1[k] += c[k] as usize);
+            }
+        }
+    }
+    let (n, soma) = conta.into_iter().max_by_key(|(chave, v)| (v.0, *chave))?.1;
+    if std::env::var("VER").is_ok() { eprintln!("cor das linhas: {n} {:?}", soma.map(|s| s / n)); }
+    (n > 50).then(|| soma.map(|s| (s / n) as u8))
 }
 
 /// Outros programas imprimem as mesmas tintas com cores bem diferentes. As tintas por achar ficam com as cores

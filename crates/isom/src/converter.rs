@@ -102,6 +102,16 @@ fn separar_vizinhas(tinta: &Grelha<f32>, meia_largura: f64) -> Mascara {
     m
 }
 
+/// Colunas à mesma distância umas das outras: a primeira que cabe na imagem e a distância, se três ou mais o confirmarem.
+fn colunas_iguais(xs: &[f64], largura: f64) -> Option<(f64, f64)> {
+    let bate = |x0: f64, d: f64| xs.iter().filter(|&&x| ((x - x0) / d - ((x - x0) / d).round()).abs() * d < 2.5).count();
+    let melhor = xs.iter().enumerate().flat_map(|(i, &a)| xs[i + 1..].iter().flat_map(move |&b| (1..=3).map(move |k| (a, (b - a) / k as f64))))
+        .filter(|&(_, d)| d > largura / 40.0 && d > 40.0)
+        .max_by(|a, b| bate(a.0, a.1).cmp(&bate(b.0, b.1)).then(a.1.total_cmp(&b.1)))?;
+    let n = bate(melhor.0, melhor.1);
+    (n >= 3 && n + 1 >= xs.len()).then(|| (melhor.0.rem_euclid(melhor.1), melhor.1))
+}
+
 /// Média móvel, três vezes em cada direção: quase uma gaussiana.
 fn esbater(g: &Grelha<f32>, meio: usize) -> Grelha<f32> {
     let (w, h) = (g.w, g.h);
@@ -601,17 +611,38 @@ impl<'a> Conversor<'a> {
             // As mais finas nunca enchem um píxel, e a tinta delas só se vê misturada com a do fundo.
             let p = self.t.paleta.map(|c| c.map(|v| v as f32));
             let fundos = [Branco, Amarelo50, Amarelo, Verde30].map(|t| p[t as usize]);
-            let mut fina = self.limpa.mapa(|c| {
+            let fina = self.limpa.mapa(|c| {
                 let c = c.map(|v| v as f32);
                 fundos.iter().map(|f| {
                     let v = [0, 1, 2].map(|k| p[Azul as usize][k] - f[k]);
                     let d = [0, 1, 2].map(|k| c[k] - f[k]);
                     let q = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
                     let fora = (0..3).map(|k| (d[k] - q * v[k]).abs()).fold(0.0, f32::max);
-                    if fora < 30.0 && q > 0.15 { q.min(1.0) } else { 0.0 }
+                    if fora < 30.0 && q > 0.06 { q.min(1.0) } else { 0.0 }
                 }).fold(0.0, f32::max)
             });
-            self.linhas_de_norte(&mut fina, &por_cima.ou_tambem(&self.t.mascara(&[Castanho])), "601.3", 0.2 * h as f64);
+            let por_cima = por_cima.ou_tambem(&self.t.mascara(&[Castanho]));
+            let mut nitida = fina.mapa(|q| if q > 0.15 { q } else { 0.0 });
+            self.linhas_de_norte(&mut nitida, &por_cima, "601.3", 0.2 * h as f64);
+            // As linhas de norte são todas à mesma distância. As que calham entre duas colunas de píxeis ainda se veem
+            // menos, mas já se sabe onde têm de estar.
+            let mut xs: Vec<f64> = self.objetos[antes..].iter().filter_map(|o| if let Forma::Linha(a) = &o.forma { Some(a[0].p[0]) } else { None }).collect();
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|a, b| (*a - *b).abs() < 3.0);
+            if let Some((x0, d)) = colunas_iguais(&xs, w as f64) {
+                let faltam: Vec<f64> = (0..).map(|k| x0 + k as f64 * d).take_while(|&x| x < w as f64 - 3.0)
+                    .filter(|&x| x > 3.0 && xs.iter().all(|a| (a - x).abs() > 6.0)).collect();
+                let mut larga = Grelha::nova(w, h, 0f32);
+                for &x in &faltam {
+                    let soma = |k: i64, y: usize| (-1..=1).map(|j| fina.ou(x.round() as i64 + k + j, y as i64, 0.0)).sum::<f32>();
+                    let total = |k: i64| (0..h).map(|y| soma(k, y).min(0.5)).sum::<f32>();
+                    let meio = (-2..=2).max_by(|&a, &b| total(a).total_cmp(&total(b))).unwrap_or(0);
+                    for y in 0..h {
+                        larga.por((x.round() as i64 + meio) as usize, y, if soma(meio, y) > 0.25 { 1.0 } else { 0.0 });
+                    }
+                }
+                self.linhas_de_norte(&mut larga, &por_cima, "601.3", 0.15 * h as f64);
+            }
         }
         for i in 0..w * h {
             if pantano.v[i] || !resto.v[i] && cheio.v[i] {
