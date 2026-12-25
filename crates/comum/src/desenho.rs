@@ -2,6 +2,7 @@
 //!
 //! Cada parte fica com a tinta que está por cima; as cores só entram no fim.
 
+use crate::caneta;
 use crate::geometria::*;
 use crate::omap::Tipo;
 use crate::simbolos::{Cor, Meio, Ponta, Simbolo, SimboloLinha, SimboloPonto};
@@ -162,8 +163,8 @@ impl Tela {
                             b = b.max(x);
                         }
                     }
-                    if a <= b {
-                        self.risca(y, a, b, forma.cor);
+                    if a < b {
+                        self.risca(y, a, b.ceil() - 1.0, forma.cor); // a margem direita já não conta
                     }
                 }
             }
@@ -254,13 +255,23 @@ pub struct Desenhador {
     /// Alguns programas desenham com o dobro da resolução, com penas de largura inteira, e reduzem
     /// depois a imagem a metade.
     pub grao: f64,
+    /// Se verdadeiro, os pontos ficam em nós dessa grelha e os traços têm as margens que a pena do Windows lhes dá.
+    pub inteiro: bool,
     /// Prioridades das tintas transparentes, a partir do primeiro bit; VAZIO nas que não se usam.
     pub transparentes: [u8; 8],
 }
 
 impl Desenhador {
     pub fn novo(ppp: f64) -> Self {
-        Desenhador { k: ppp / 25400.0, grao: 0.0, transparentes: [VAZIO as u8; 8] }
+        Desenhador { k: ppp / 25400.0, grao: 0.0, inteiro: false, transparentes: [VAZIO as u8; 8] }
+    }
+
+    /// O nó da grelha mais próximo: as coordenadas inteiras do desenho com que a imagem foi feita.
+    pub fn no(&self, p: Ponto) -> Ponto {
+        if !self.inteiro {
+            return p;
+        }
+        p.map(|v| (((v + 0.5) / self.grao - 0.5 + 0.5).floor() + 0.5) * self.grao - 0.5)
     }
 
     pub fn tinta(&self, prioridade: u8) -> Tinta {
@@ -305,7 +316,7 @@ impl Desenhador {
             Simbolo::Linha(l) => partes.iter().for_each(|p| self.linha(l, p, saida)),
             Simbolo::Area(a) => {
                 if let Some(cor) = a.cor {
-                    let aneis: Vec<_> = partes.iter().map(|p| p.pontos.clone()).collect();
+                    let aneis: Vec<Vec<Ponto>> = partes.iter().map(|p| p.pontos.iter().map(|&p| self.no(p)).collect()).collect();
                     if !aneis.is_empty() {
                         saida.push(Forma::nova(self.tinta(cor), Figura::Poligono(aneis)));
                     }
@@ -399,6 +410,9 @@ impl Desenhador {
     fn traco(&self, cor: Cor, pontos: &[Ponto], largura: f64, fechado: bool, ponta: Ponta, redonda: bool, saida: &mut Vec<Forma>) {
         let Some(cor) = cor.filter(|_| largura > 0.0) else { return };
         let largura = if self.grao > 0.0 { (largura / self.grao).round().max(1.0) * self.grao } else { largura };
+        if self.inteiro {
+            return self.traco_inteiro(self.tinta(cor), pontos, largura, fechado, ponta, redonda, saida);
+        }
         let mut p: Vec<Ponto> = Vec::with_capacity(pontos.len());
         for &q in pontos {
             if p.last().is_none_or(|a| norma(menos(q, *a)) > 0.5 * self.k) {
@@ -452,6 +466,75 @@ impl Desenhador {
         if ponta == Ponta::Redonda && !fechado {
             saida.push(Forma::nova(self.tinta(cor), Figura::Disco(p[0], meia)));
             saida.push(Forma::nova(self.tinta(cor), Figura::Disco(p[n - 1], meia)));
+        }
+    }
+
+    /// Um traço com os pontos nos nós da grelha e as margens que a pena do Windows lhe dá.
+    #[allow(clippy::too_many_arguments)]
+    fn traco_inteiro(&self, cor: Tinta, pontos: &[Ponto], largura: f64, fechado: bool, ponta: Ponta, redonda: bool, saida: &mut Vec<Forma>) {
+        let mut p: Vec<Ponto> = Vec::with_capacity(pontos.len());
+        for q in pontos.iter().map(|&q| self.no(q)) {
+            if p.last().is_none_or(|a| norma(menos(q, *a)) > 0.1 * self.grao) {
+                p.push(q);
+            }
+        }
+        if p.len() < 2 {
+            return;
+        }
+        let fechado = fechado && p.len() > 2 && norma(menos(p[0], p[p.len() - 1])) < 0.1 * self.grao;
+        if fechado {
+            p.pop();
+        }
+        let pena = (largura / self.grao).round() as i32;
+        let meio = |v: [i32; 2]| v.map(|v| v as f64 * self.grao / 2.0);
+        let n = p.len();
+        let segmentos = if fechado { n } else { n - 1 };
+        let u: Vec<Ponto> = (0..segmentos).map(|i| unitario(menos(p[(i + 1) % n], p[i]))).collect();
+        let l: Vec<Ponto> = u.iter().map(|&u| meio(caneta::vetor(pena, u))).collect();
+        for i in 0..segmentos {
+            let (mut a, mut b) = (p[i], p[(i + 1) % n]);
+            if ponta == Ponta::Quadrada && !fechado {
+                if i == 0 {
+                    a = self.no(menos(a, vezes(u[i], largura / 2.0)));
+                }
+                if i == segmentos - 1 {
+                    b = self.no(soma(b, vezes(u[i], largura / 2.0)));
+                }
+            }
+            saida.push(Forma::nova(cor, Figura::Quadrilatero([soma(a, l[i]), soma(b, l[i]), menos(b, l[i]), menos(a, l[i])])));
+        }
+        let roda = || caneta::roda(pena).into_iter().map(meio).collect::<Vec<Ponto>>();
+        let pena_em = |q: Ponto, roda: &[Ponto]| Forma::nova(cor, Figura::Poligono(vec![roda.iter().map(|&v| soma(q, v)).collect()]));
+        let mut feita = None;
+        for i in 0..segmentos {
+            let j = if i + 1 < segmentos { i + 1 } else if fechado { 0 } else { break };
+            let (q, a, b) = (p[(i + 1) % n], u[i], u[j]);
+            if l[i] == l[j] && escalar(a, b) > 0.0 {
+                continue;
+            }
+            if redonda {
+                saida.push(pena_em(q, feita.get_or_insert_with(roda)));
+                continue;
+            }
+            let lado = if a[0] * b[1] - a[1] * b[0] > 0.0 { -1.0 } else { 1.0 };
+            let (l1, l2) = (vezes(l[i], lado), vezes(l[j], lado));
+            // O bico é onde se cruzam as margens de fora dos dois segmentos.
+            let cruz = a[0] * b[1] - a[1] * b[0];
+            let mut volta = vec![q, soma(q, l1)];
+            if escalar(a, b) >= -0.7 && cruz.abs() > 1e-6 {
+                let d = menos(l2, l1);
+                let t = (d[0] * b[1] - d[1] * b[0]) / cruz;
+                if t > 0.0 {
+                    volta.push(soma(soma(q, l1), vezes(a, t.min(2.0 * largura))));
+                }
+            }
+            volta.push(soma(q, l2));
+            saida.push(Forma::nova(cor, Figura::Poligono(vec![volta])));
+        }
+        if ponta == Ponta::Redonda && !fechado {
+            let roda = feita.unwrap_or_else(roda);
+            saida.push(pena_em(p[0], &roda));
+            saida.push(pena_em(p[n - 1], &roda));
         }
     }
 }
