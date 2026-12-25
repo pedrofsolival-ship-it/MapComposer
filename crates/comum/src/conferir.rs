@@ -40,6 +40,8 @@ pub struct Norma {
     pub areas: Vec<&'static str>,
     pub linhas: Vec<&'static str>,
     pub pontos: Vec<&'static str>,
+    /// Áreas com contorno: o símbolo completo, a área sem ele e a linha do contorno.
+    pub contornados: Vec<[&'static str; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -133,7 +135,7 @@ impl Mapa {
     }
 
     /// Erro de cada píxel do mapa inteiro.
-    fn mapa_do_erro(&self) -> Vec<f32> {
+    pub(crate) fn mapa_do_erro(&self) -> Vec<f32> {
         let vista = self.vista();
         let partes: Vec<(Janela, Vec<f32>)> = self.janelas(500).par_iter().map(|&j| (j, vista.erro(j))).collect();
         let mut saida = vec![0.0; self.imagem.rgb.len()];
@@ -224,7 +226,7 @@ impl Vista<'_> {
         self.erro_das_cores(j, &cores, Mapa::erro)
     }
 
-    fn erro_das_cores(&self, j: Janela, cores: &[Rgb], medida: Medida) -> Vec<f32> {
+    pub(crate) fn erro_das_cores(&self, j: Janela, cores: &[Rgb], medida: Medida) -> Vec<f32> {
         cores.iter().enumerate().map(|(i, &c)| {
             let (x, y) = (j.x0 + (i % j.largura()) as i32, j.y0 + (i / j.largura()) as i32);
             medida(self.mapa, x, y, c)

@@ -31,6 +31,7 @@ pub struct Objeto {
     pub angulo: f64,
 }
 
+#[derive(Clone)]
 pub struct Ficheiro {
     raiz: Element,
     pub conjunto: Arc<Conjunto>,
@@ -112,6 +113,13 @@ impl Ficheiro {
 
     pub fn raiz(&self) -> &Element {
         &self.raiz
+    }
+
+    /// Uma cópia só com as cores e os símbolos.
+    pub fn so_simbolos(&self) -> Self {
+        let mut copia = self.clone();
+        com_filhos_mut(&mut copia.raiz, "objects", &mut |o| o.children.clear());
+        copia
     }
 
     /// Altera cores ou símbolos do ficheiro.

@@ -153,6 +153,11 @@ impl Mapa {
         self.preparar();
     }
 
+    /// Se está a desenhar com os pontos nos nós da grelha.
+    pub fn nos_nos(&self) -> bool {
+        self.desenhador.inteiro
+    }
+
     /// Refaz as formas de todos os objetos, depois de mudar o modo de desenhar ou os símbolos.
     pub(crate) fn preparar(&mut self) {
         let d = self.desenhador;

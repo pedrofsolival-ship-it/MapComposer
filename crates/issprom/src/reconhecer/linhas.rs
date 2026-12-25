@@ -81,7 +81,7 @@ fn escuro(c: &Rgb) -> bool {
 }
 
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
-pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
+pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, contornos_roxos: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false, eixo: true } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
@@ -91,13 +91,36 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara
     p.campos_de_blocos(&preto, passagens, mapa);
     p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
+    p.roxos(contornos_roxos, mapa);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
     p.sebes(superficies, mapa);
     Ok(())
 }
 
+/// O roxo-escuro mais largo do que as riscas da zona proibida e do que o contorno fino das áreas roxas.
+pub fn contornos_roxos(o: &Observada) -> Mascara {
+    let mm = o.mm;
+    let roxo = o.cores.de(|c| c == Cor::RoxoEscuro);
+    if (roxo.conta() as f64) < 0.3 * mm * mm {
+        return Mascara::nova(o.largura(), o.altura(), false);
+    }
+    // Onde duas riscas se cruzam também cabe um círculo destes, mas a mancha é pequena.
+    roxo.abrir(0.12 * mm).so_manchas(true, |m| m.area as f64 > 0.3 * mm * mm)
+}
+
 impl Procura<'_> {
+    /// Os contornos grossos das zonas proibidas e das construções temporárias.
+    fn roxos(&self, contornos: &Mascara, mapa: &mut Mapa) {
+        if !contornos.v.contains(&true) {
+            return;
+        }
+        let tracos = tracar(contornos, &contornos.de(|c| if c { 1.0 } else { 0.0 }), self.mm);
+        let lista = tracos.into_iter().filter(|t| t.comprimento() > 0.6 * self.mm)
+            .map(|t| (if t.largura() > 0.65 { vec!["708", "709.1"] } else { vec!["709.1"] }, t)).collect();
+        self.escolher(mapa, lista);
+    }
+
     fn linha(&self, t: &Traco) -> Anel {
         let mut anel = vetorizar(&t.pontos, t.fechado, &self.ajuste);
         if !t.divisoes.is_empty() {
