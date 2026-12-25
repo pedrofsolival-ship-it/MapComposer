@@ -96,6 +96,60 @@ impl Janela {
     }
 }
 
+/// Passa um ponto para subdivisões de uma janela: os centros ficam nos números inteiros.
+#[inline]
+pub(crate) fn fina(janela: &Janela, fino: usize, p: Ponto) -> Ponto {
+    let f = fino as f64;
+    [(p[0] - janela.x0 as f64 + 0.5) * f - 0.5, (p[1] - janela.y0 as f64 + 0.5) * f - 0.5]
+}
+
+/// O que uma figura, que não seja um polígono, cobre em cada linha: de onde até onde, em subdivisões.
+pub(crate) fn faixas(figura: &Figura, fina: impl Fn(Ponto) -> Ponto, fino: f64, altura: usize, risca: &mut impl FnMut(usize, f64, f64)) {
+    let linhas = |de: f64, ate: f64| (de.ceil().max(0.0) as usize)..((ate.floor() + 1.0).clamp(0.0, altura as f64) as usize);
+    match figura {
+        Figura::Quadrilatero(p) => {
+            let q = p.map(&fina);
+            let (de, ate) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+            for y in linhas(de, ate) {
+                let (mut a, mut b, v) = (f64::MAX, f64::MIN, y as f64);
+                for i in 0..4 {
+                    let (p, r) = (q[i], q[(i + 1) % 4]);
+                    if (p[1] <= v) != (r[1] <= v) {
+                        let x = p[0] + (r[0] - p[0]) * (v - p[1]) / (r[1] - p[1]);
+                        a = a.min(x);
+                        b = b.max(x);
+                    }
+                }
+                if a < b {
+                    risca(y, a, b.ceil() - 1.0); // a margem direita já não conta
+                }
+            }
+        }
+        Figura::Disco(c, r) => {
+            let (c, r) = (fina(*c), r * fino);
+            for y in linhas(c[1] - r, c[1] + r) {
+                let m = (r * r - (y as f64 - c[1]).powi(2)).max(0.0).sqrt();
+                risca(y, c[0] - m, c[0] + m);
+            }
+        }
+        Figura::Coroa(c, fora, dentro) => {
+            let (c, r, d) = (fina(*c), fora * fino, dentro * fino);
+            for y in linhas(c[1] - r, c[1] + r) {
+                let dy = (y as f64 - c[1]).powi(2);
+                let m = (r * r - dy).max(0.0).sqrt();
+                if dy >= d * d {
+                    risca(y, c[0] - m, c[0] + m);
+                } else {
+                    let n = (d * d - dy).sqrt();
+                    risca(y, c[0] - m, c[0] - n);
+                    risca(y, c[0] + n, c[0] + m);
+                }
+            }
+        }
+        Figura::Poligono(_) => {}
+    }
+}
+
 /// Tintas numa janela, por subdivisões de píxel.
 #[derive(Clone)]
 pub struct Tela {
@@ -124,10 +178,10 @@ impl Tela {
 
     /// Passa um ponto para subdivisões: os centros ficam nos números inteiros.
     fn fina(&self, p: Ponto) -> Ponto {
-        let f = self.fino as f64;
-        [(p[0] - self.janela.x0 as f64 + 0.5) * f - 0.5, (p[1] - self.janela.y0 as f64 + 0.5) * f - 0.5]
+        fina(&self.janela, self.fino, p)
     }
 
+    #[inline]
     fn risca(&mut self, linha: usize, de: f64, ate: f64, cor: Tinta) {
         let largura = self.largura();
         let a = de.ceil().max(0.0) as usize;
@@ -147,49 +201,12 @@ impl Tela {
         if !forma.caixa.toca(&self.janela.caixa()) {
             return;
         }
-        let altura = self.altura() as f64;
-        let linhas = |de: f64, ate: f64| (de.ceil().max(0.0) as usize)..((ate.floor() + 1.0).clamp(0.0, altura) as usize);
         match &forma.figura {
-            Figura::Quadrilatero(p) => {
-                let q = p.map(|p| self.fina(p));
-                let (de, ate) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-                for y in linhas(de, ate) {
-                    let (mut a, mut b, v) = (f64::MAX, f64::MIN, y as f64);
-                    for i in 0..4 {
-                        let (p, r) = (q[i], q[(i + 1) % 4]);
-                        if (p[1] <= v) != (r[1] <= v) {
-                            let x = p[0] + (r[0] - p[0]) * (v - p[1]) / (r[1] - p[1]);
-                            a = a.min(x);
-                            b = b.max(x);
-                        }
-                    }
-                    if a < b {
-                        self.risca(y, a, b.ceil() - 1.0, forma.cor); // a margem direita já não conta
-                    }
-                }
-            }
-            Figura::Disco(c, r) => {
-                let (c, r) = (self.fina(*c), r * self.fino as f64);
-                for y in linhas(c[1] - r, c[1] + r) {
-                    let m = (r * r - (y as f64 - c[1]).powi(2)).max(0.0).sqrt();
-                    self.risca(y, c[0] - m, c[0] + m, forma.cor);
-                }
-            }
-            Figura::Coroa(c, fora, dentro) => {
-                let (c, r, d) = (self.fina(*c), fora * self.fino as f64, dentro * self.fino as f64);
-                for y in linhas(c[1] - r, c[1] + r) {
-                    let dy = (y as f64 - c[1]).powi(2);
-                    let m = (r * r - dy).max(0.0).sqrt();
-                    if dy >= d * d {
-                        self.risca(y, c[0] - m, c[0] + m, forma.cor);
-                    } else {
-                        let n = (d * d - dy).sqrt();
-                        self.risca(y, c[0] - m, c[0] - n, forma.cor);
-                        self.risca(y, c[0] + n, c[0] + m, forma.cor);
-                    }
-                }
-            }
             Figura::Poligono(aneis) => self.poligono(aneis, forma.cor, forma.caixa),
+            figura => {
+                let (janela, fino, altura) = (self.janela, self.fino, self.altura());
+                faixas(figura, |p| fina(&janela, fino, p), fino as f64, altura, &mut |y, a, b| self.risca(y, a, b, forma.cor));
+            }
         }
     }
 
@@ -277,6 +294,14 @@ impl Desenhador {
         p.map(|v| (((v + 0.5) / self.grao - 0.5 + 0.5).floor() + 0.5) * self.grao - 0.5)
     }
 
+    /// O centro de um círculo: na grelha fica entre quatro partes do píxel, porque o diâmetro é um número par delas.
+    fn centro(&self, p: Ponto) -> Ponto {
+        if !self.inteiro {
+            return p;
+        }
+        p.map(|v| ((v + 0.5) / self.grao).floor() * self.grao - 0.5)
+    }
+
     pub fn tinta(&self, prioridade: u8) -> Tinta {
         match self.transparentes.iter().position(|&t| t == prioridade) {
             Some(i) if prioridade as Tinta != VAZIO => VAZIO | 256 << i,
@@ -297,6 +322,14 @@ impl Desenhador {
             }
             return saida;
         }
+        // Os vértices e as pegas das curvas vão para os nós antes de as curvas se dividirem em segmentos.
+        let nos: Vec<Anel>;
+        let aneis = if self.inteiro {
+            nos = aneis.iter().map(|a| a.iter().map(|v| Vertice::em(self.no(v.p()), v.marca)).collect()).collect();
+            &nos[..]
+        } else {
+            aneis
+        };
         let partes: Vec<Parte> = aneis.iter().filter(|a| !a.is_empty()).map(|a| {
             let mut pontos = achatar(a);
             let fechado = tipo == Tipo::Area || volta_ao_inicio(a);
@@ -319,7 +352,7 @@ impl Desenhador {
             Simbolo::Linha(l) => partes.iter().for_each(|p| self.linha(l, p, saida)),
             Simbolo::Area(a) => {
                 if let Some(cor) = a.cor {
-                    let aneis: Vec<Vec<Ponto>> = partes.iter().map(|p| p.pontos.iter().map(|&p| self.no(p)).collect()).collect();
+                    let aneis: Vec<Vec<Ponto>> = partes.iter().map(|p| p.pontos.clone()).collect();
                     if !aneis.is_empty() {
                         saida.push(Forma::nova(self.tinta(cor), Figura::Poligono(aneis)));
                     }
@@ -332,10 +365,10 @@ impl Desenhador {
 
     fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
         if let Some(cor) = s.cor.filter(|_| s.raio > 0.0) {
-            saida.push(Forma::nova(self.tinta(cor), Figura::Disco(centro, s.raio * self.k)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Disco(self.centro(centro), s.raio * self.k)));
         }
         if let Some(cor) = s.cor_da_borda.filter(|_| s.borda > 0.0) {
-            saida.push(Forma::nova(self.tinta(cor), Figura::Coroa(centro, (s.raio + s.borda) * self.k, s.raio * self.k)));
+            saida.push(Forma::nova(self.tinta(cor), Figura::Coroa(self.centro(centro), (s.raio + s.borda) * self.k, s.raio * self.k)));
         }
         let (seno, cosseno) = angulo.sin_cos();
         for (simbolo, tracos) in &s.elementos {
@@ -365,7 +398,14 @@ impl Desenhador {
             }
         };
         if s.tracejado.is_some() {
-            tracos.iter().for_each(|t| desenhar(t, false, saida));
+            tracos.iter().for_each(|t| {
+                let mut t = t.clone();
+                let n = t.len();
+                if n > 0 {
+                    (t[0], t[n - 1]) = (self.no(t[0]), self.no(t[n - 1]));
+                }
+                desenhar(&t, false, saida)
+            });
         } else {
             desenhar(&parte.pontos, parte.fechado, saida);
         }
@@ -497,7 +537,7 @@ impl Desenhador {
     #[allow(clippy::too_many_arguments)]
     fn traco_inteiro(&self, cor: Tinta, pontos: &[Ponto], largura: f64, fechado: bool, ponta: Ponta, redonda: bool, saida: &mut Vec<Forma>) {
         let mut p: Vec<Ponto> = Vec::with_capacity(pontos.len());
-        for q in pontos.iter().map(|&q| self.no(q)) {
+        for &q in pontos {
             if p.last().is_none_or(|a| norma(menos(q, *a)) > 0.1 * self.grao) {
                 p.push(q);
             }

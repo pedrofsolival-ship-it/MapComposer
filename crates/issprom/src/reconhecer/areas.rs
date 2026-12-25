@@ -9,14 +9,14 @@ use rayon::prelude::*;
 use super::cores::Cor::{self, *};
 use super::tramas::{encostar, Manchas, Trama};
 use super::vedacoes::Linha;
-use crate::simbolos::{CONTORNO_DA_AGUA, MURO_LISO};
+use crate::simbolos::{ABERTO_CLARO, CONTORNO_DA_AGUA, MURO_LISO};
 
 /// Da cor impressa por cima para a de baixo, com o símbolo da área.
-const ORDEM: [(Cor, &str); 22] = [
+const ORDEM: [(Cor, &str); 23] = [
     (Roxo, "714"), (Edificio, "521"), (Cobertura, "522"), (Transito, "501.11"),
     (PavimentoComArvores, "501.3"), (PavimentoComPontos, "501.30"), (Pavimento, "501.5"), (Agua, "301.3"),
     (Azul, "301.1"), (AguaPouca, "302.1"), (Rocha, "214"), (Interdita, "520"), (VerdeEscuro, "411"), (Verde, "410"),
-    (Verde60, "408"), (Verde30, "406"), (AbertoComArvores, "402"), (TerrenoAberto, "401"),
+    (Verde60, "408"), (Verde30, "406"), (AbertoComArvores, "402"), (TerrenoAberto, "401"), (TerrenoClaro, ABERTO_CLARO),
     (IrregularComArvores, "404"), (Areia, "213"), (TerrenoIrregular, "403"), (Branco, "405"),
 ];
 

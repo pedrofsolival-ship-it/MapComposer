@@ -227,7 +227,10 @@ impl Observada {
         let (aro, centro) = (Setor::aro(mm, 0.16, 0.34, 8), Setor::disco(mm, 0.07));
         let (fora, cantos) = (Setor::aro(mm, 0.50, 0.58, 8), Setor::aro(mm, 0.42, 0.48, 8));
         // O ponto do meio é uma mistura de verde e branco, nunca a cor do terreno.
-        let frio = self.rgb.de(|c| if c[2] - c[0] > -20.0 { 1.0 } else { 0.0 });
+        // Se o próprio verde tender para o amarelo, como no OpenOrienteering Mapper, a mistura também tende.
+        let verde_puro = self.paleta.de(Cor::Verde);
+        let limite = (verde_puro[2] - verde_puro[0] - 15.0).min(-20.0);
+        let frio = self.rgb.de(|c| if c[2] - c[0] > limite { 1.0 } else { 0.0 });
         let pequenas = procurar(&volta.de(|p| p > 0.1), &livre, margem, 0.45 * mm, 0.75, |s| {
             let p = s.pintados(&verde, &aro, 0.2, 0.55, 0)?;
             let (cheio, visto) = s.media(&verde, &centro);
