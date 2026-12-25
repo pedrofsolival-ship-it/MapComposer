@@ -35,7 +35,7 @@ pub(crate) const AINDA_FALTA: f64 = 0.1;
 /// O mesmo para uma linha que acaba onde começa.
 const FECHADA: f64 = 4.0;
 /// Área, em mm², da maior zona que se compara por causa de uma emenda.
-const MAIOR: f64 = 8000.0;
+const MAIOR: f64 = 11000.0;
 /// Afastamentos com que se experimenta desenhar a linha com lados direitos, em mm.
 const AFASTAMENTOS: [f64; 3] = [0.12, 0.06, 0.03];
 
