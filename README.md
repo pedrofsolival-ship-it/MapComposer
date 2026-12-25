@@ -78,6 +78,19 @@ Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vér
 
 A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 
+### Uma pasta inteira
+
+```
+cargo run --release -- pasta --pasta "mapas recebidos" --modo rapido
+```
+
+Converte, uma a uma, todas as imagens PNG e JPEG da pasta em `.ocd`, na subpasta `convertidos`, com um `resumo.csv` (erro, objetos, tempo e avisos). Só para mapas de sprint (ISSprOM). Uma imagem que falhe não para as outras, e o trabalho pode ser interrompido e retomado: os mapas já convertidos no mesmo modo não se repetem. Um `.ocd` substituído fica guardado em `convertidos/detalhes`.
+
+- `--modo rapido`: rascunho, em cerca de metade do tempo (passos `rrdtrscrcA`, sem a última procura vértice a vértice).
+- `--modo final`: o melhor resultado (por omissão).
+
+A resolução vem do ficheiro ou, se ele não a disser, da distância entre as linhas de norte (30 ou 50 mm), confirmada pelos símbolos. Sem três linhas de norte é preciso indicá-la com `--ppp`. No Windows basta largar a pasta em cima do programa.
+
 ## Mapas de floresta (Rust)
 
 O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:

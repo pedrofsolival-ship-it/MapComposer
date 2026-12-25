@@ -4,5 +4,7 @@ __pycache__/
 *.ocd
 *.omap
 *.png
+# Exceção: o conjunto de símbolos do OpenOrienteering Mapper, que não é um mapa
+!crates/issprom/simbolos/issprom-2019-4000.omap
 saida/
 /target/

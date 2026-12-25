@@ -15,6 +15,9 @@ pub const PASSOS: &str = "rrdtrscrca";
 /// O remate, o passo a: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
 const EXATO: &str = "usqfzGzu";
 const APROXIMADO: &str = "urpepfzru";
+/// Os mesmos, no passo A, sem o que mais demora para o pouco que melhora: a última procura e os polimentos.
+const EXATO_RAPIDO: &str = "usqfzu";
+const APROXIMADO_RAPIDO: &str = "urefu";
 /// Quanto demora cada um, e antes deles o reconhecimento, em segundos: medido numa zona de 1200 x 675 píxeis.
 const TEMPOS: [f64; 11] = [2.0, 2.2, 1.7, 0.5, 0.4, 1.6, 0.6, 9.8, 1.8, 6.2, 45.0];
 
@@ -26,9 +29,14 @@ fn natural(codigo: &str) -> bool {
 /// Dá um passo. `dizer` recebe o que há a contar sobre ele. Devolve os passos que ele pede a seguir.
 pub fn dar(passo: char, mapa: &mut Mapa, ficheiro: &mut Ficheiro, ciclo: &Ciclo, dizer: &dyn Fn(String)) -> Resultado<&'static str> {
     match passo {
-        'a' => {
+        'a' | 'A' => {
             mapa.por_nos_nos(true);
-            return Ok(if mapa.nos_nos() { EXATO } else { APROXIMADO });
+            return Ok(match (mapa.nos_nos(), passo == 'A') {
+                (true, false) => EXATO,
+                (false, false) => APROXIMADO,
+                (true, true) => EXATO_RAPIDO,
+                (false, true) => APROXIMADO_RAPIDO,
+            });
         }
         'z' => {
             let ler = reconhecer::leitor(&mapa.imagem, mapa.mm * 25.4, ficheiro);
@@ -115,7 +123,7 @@ fn nome(passo: char) -> &'static str {
         'c' => "Conferir os símbolos",
         'u' => "Unir as curvas de nível",
         'e' => "Endireitar as linhas",
-        'a' => "Rematar",
+        'a' | 'A' => "Rematar",
         'p' => "Afinar as posições",
         _ => "Aproximar da imagem",
     }

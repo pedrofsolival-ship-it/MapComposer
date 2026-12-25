@@ -105,9 +105,13 @@ impl Ficheiro {
         let caminho = caminho.as_ref();
         let erro = |e: &dyn std::fmt::Display| format!("Não foi possível ler {}: {e}", caminho.display());
         let ficheiro = File::open(caminho).map_err(|e| erro(&e))?;
-        let raiz = Element::parse(BufReader::new(ficheiro)).map_err(|e| erro(&e))?;
-        let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok())
-            .ok_or_else(|| erro(&"falta a escala"))?;
+        Self::ler(BufReader::new(ficheiro)).map_err(|e| erro(&e))
+    }
+
+    /// O mesmo, de um mapa que já está em memória.
+    pub fn ler(dados: impl std::io::Read) -> Resultado<Self> {
+        let raiz = Element::parse(dados).map_err(|e| e.to_string())?;
+        let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok()).ok_or("falta a escala")?;
         Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala, acrescentados: Vec::new() })
     }
 
