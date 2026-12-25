@@ -1128,6 +1128,32 @@ mod testes {
         assert_eq!(interrupcoes(&perfil, 7.5), 3);
     }
 
+    /// Uma linha contínua atravessada por linhas pretas não é um tracejado; com falhas de verdade, é.
+    #[test]
+    fn uma_linha_preta_por_cima_nao_e_uma_falha() {
+        use crate::{omap::Objeto, simbolos::{Conjunto, SimboloLinha}};
+        let linha = |cor, largura, tracejado| Arc::new(Simbolo::Linha(SimboloLinha { cor, largura, tracejado, ..Default::default() }));
+        let falhas = Tracejado { traco: 3000.0, falha: 300.0, meias_pontas: false };
+        let conjunto = Arc::new(Conjunto {
+            por_codigo: [("101".into(), linha(Some(1), 210.0, None)), ("103".into(), linha(Some(1), 210.0, Some(falhas))), ("p".into(), linha(Some(0), 250.0, None))].into(),
+            cores: [(0, [0; 3]), (1, [199, 104, 38])].into(), nomes_das_cores: HashMap::new(),
+        });
+        let em = |codigo: &str, a: Ponto, b: Ponto| Objeto {
+            codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![vec![Vertice::em(a, 0), Vertice::em(b, 0)]], angulo: 0.0,
+        };
+        let ve_falhas = |desenhados: &[Objeto]| {
+            let branco = crate::mapa::Imagem { largura: 260, altura: 80, rgb: vec![[255; 3]; 260 * 80] };
+            let imagem = Mapa::novo(branco, None, conjunto.clone(), desenhados, 300.0).unwrap().desenhar_simples();
+            let mapa = Mapa::novo(imagem, None, conjunto.clone(), &[em("103", [10.0, 40.0], [240.0, 40.0])], 300.0).unwrap();
+            mapa.falhas_a_vista(mapa.pecas[0].as_ref().unwrap())
+        };
+        assert!(ve_falhas(&[em("103", [10.0, 40.0], [240.0, 40.0])]));
+        let mut tapada = vec![em("101", [10.0, 40.0], [240.0, 40.0])];
+        assert!(!ve_falhas(&tapada));
+        tapada.extend((0..6).map(|k| em("p", [40.0 + 35.0 * k as f64, 10.0], [44.0 + 35.0 * k as f64, 70.0])));
+        assert!(!ve_falhas(&tapada));
+    }
+
     #[test]
     fn um_troco_fica_sobre_a_linha() {
         let anel = vec![
