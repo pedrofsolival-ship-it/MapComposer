@@ -16,6 +16,7 @@ mod emendar;
 mod juntar;
 pub mod manchas;
 pub mod mapa;
+mod mascara;
 pub mod medida;
 pub mod nitidez;
 pub mod ocd;
