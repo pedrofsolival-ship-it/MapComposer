@@ -12,17 +12,22 @@ use rayon::prelude::*;
 
 use crate::conferir::GANHO;
 use crate::desenho::{Janela, Tela};
-use crate::geometria::Caixa;
+use crate::endireitar::{abrir, fechar, invertida, No};
+use crate::geometria::{menos, norma, Caixa};
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::medir;
 use crate::omap::{Objeto, Tipo};
 use crate::refino::Fixo;
+use crate::regras::{absurdos, cruzamentos};
 
 /// O que se pode ajustar no ciclo. Os valores por omissão são os que melhor serviram nos mapas de ensaio.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ciclo {
     /// Em quantas partes de lado se divide cada píxel, em cada leitura.
     pub niveis: Vec<usize>,
+    /// Quantas soluções diferentes se experimentam para cada objeto de uma zona: outros símbolos, linhas unidas ou
+    /// partidas. Com zero, só contam as leituras.
+    pub hipoteses: usize,
     /// Quantas vezes, no máximo, se procuram e releem as zonas problemáticas; para antes, se nada melhorar.
     pub voltas: usize,
     /// Quantas zonas se releem, no máximo, em cada volta: primeiro as piores.
@@ -41,11 +46,13 @@ pub struct Ciclo {
     pub ganho: f64,
     /// Quanto custa cada objeto, em píxeis errados: entre dois desenhos quase iguais, fica o mais simples.
     pub objeto: f64,
+    /// Quanto custa cada coisa sem sentido num mapa (`regras.rs`), em píxeis errados. Com zero, não contam.
+    pub regra: f64,
 }
 
 impl Default for Ciclo {
     fn default() -> Self {
-        Ciclo { niveis: vec![1, 2, 3, 4], voltas: 4, zonas: 400, meta: 0.05, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5 }
+        Ciclo { niveis: vec![1, 2], hipoteses: 4, voltas: 4, zonas: 400, meta: 0.05, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5, regra: 4.0 }
     }
 }
 
@@ -57,9 +64,11 @@ impl Ciclo {
             let (nome, valor) = parte.split_once('=').ok_or_else(mau)?;
             let numero = || valor.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(mau);
             match nome {
+                "niveis" if valor == "0" => self.niveis.clear(),
                 "niveis" => {
                     self.niveis = valor.split(',').map(|v| v.parse().ok().filter(|n| (1..=8).contains(n)).ok_or_else(mau)).collect::<Result<_, _>>()?;
                 }
+                "hipoteses" => self.hipoteses = numero()? as usize,
                 "voltas" => self.voltas = numero()? as usize,
                 "zonas" => self.zonas = numero()? as usize,
                 "meta" => self.meta = numero()?,
@@ -69,6 +78,7 @@ impl Ciclo {
                 "margem" => self.margem = numero()?,
                 "ganho" => self.ganho = numero()?,
                 "objeto" => self.objeto = numero()?,
+                "regra" => self.regra = numero()?,
                 _ => return Err(mau()),
             }
         }
@@ -93,6 +103,14 @@ pub struct Releitura {
     pub ganho: f64,
 }
 
+/// Hipóteses que passam à escolha final de cada zona.
+const PROVAS: usize = 24;
+/// Distância, em milímetros, a que duas linhas iguais podem ser uma só.
+const UNIR: f64 = 1.0;
+
+/// Os objetos que saem, pelo lugar na lista dos que lá estavam, e os que entram.
+type Hipotese = (Vec<usize>, Vec<Arc<Peca>>);
+
 struct Troca {
     tirados: Vec<usize>,
     novos: Vec<Peca>,
@@ -101,8 +119,9 @@ struct Troca {
 }
 
 impl Mapa {
-    /// As zonas em que o desenho mais se afasta da imagem, das piores para as melhores.
-    pub fn zonas_problematicas(&self, ciclo: &Ciclo) -> Vec<Janela> {
+    /// As zonas em que o desenho mais se afasta da imagem, com os píxeis errados de cada uma, das piores para as
+    /// melhores. Depois do ciclo, são as que uma pessoa deve ver.
+    pub fn zonas_problematicas(&self, ciclo: &Ciclo) -> Vec<(usize, Janela)> {
         let (l, a) = (self.imagem.largura, self.imagem.altura);
         let desenho = self.desenhar();
         let mau: Vec<bool> = desenho.rgb.par_iter().zip(&self.imagem.rgb).zip(&self.conta)
@@ -145,7 +164,7 @@ impl Mapa {
             }
         }
         juntas.sort_by_key(|z| (std::cmp::Reverse(z.0), z.1.y0, z.1.x0));
-        juntas.into_iter().map(|z| z.1).collect()
+        juntas
     }
 
     /// Lê de novo as zonas problemáticas, como diz o ciclo, e fica com o que melhorar. Os objetos que a função
@@ -159,7 +178,7 @@ impl Mapa {
             if medir(self, &self.desenhar()).erro <= ciclo.meta {
                 break;
             }
-            let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
+            let zonas: Vec<Janela> = self.zonas_problematicas(ciclo).into_iter().map(|z| z.1).filter(|j| vistas.insert([j.x0, j.y0, j.x1, j.y1])).collect();
             let zonas = &zonas[..zonas.len().min(ciclo.zonas)];
             contas.zonas += zonas.len();
             let trocas: Vec<Troca> = zonas.par_iter().filter_map(|&z| self.reler_zona(z, ler, ciclo, fixo)).collect();
@@ -210,12 +229,14 @@ impl Mapa {
             }).collect();
             self.acertar_leitura(lidas, &antigos)
         }).collect();
-        let total = antigos.len() + leituras.iter().map(Vec::len).sum::<usize>();
+        let hipoteses = self.melhores_hipoteses(zona, &antigos, ciclo);
+        let total = antigos.len() + leituras.iter().map(Vec::len).sum::<usize>() + hipoteses.iter().map(|h| h.1.len()).sum::<usize>();
         if total == 0 || total > MUITOS {
             return None;
         }
         // A janela em que se compara tem de conter tudo o que pode mudar.
-        let pecas: Vec<Arc<Peca>> = antigos.iter().map(|&i| self.pecas[i].clone().unwrap()).chain(leituras.iter().flatten().cloned()).collect();
+        let pecas: Vec<Arc<Peca>> = antigos.iter().map(|&i| self.pecas[i].clone().unwrap()).chain(leituras.iter().flatten().cloned())
+            .chain(hipoteses.iter().flat_map(|h| h.1.iter().cloned())).collect();
         let caixa = pecas.iter().fold(perto, |c, p| c.unir(p.caixa)).alargar(2.0);
         let janela = self.janela(caixa)?;
         let mut sem = HashMap::new();
@@ -226,12 +247,22 @@ impl Mapa {
             p.formas.iter().for_each(|f| t.pintar(f));
             t
         }).collect();
+        // O que não faz sentido em cada objeto e com o que fica no mapa, e depois entre cada dois dos que se escolhem.
+        let de_fora: Vec<&Peca> = vista.indices(janela).filter(|i| !antigos.contains(i)).filter_map(|i| self.pecas[i].as_deref()).collect();
+        let (mut sozinhos, mut juntos) = (vec![0.0; total], Vec::new());
+        if ciclo.regra > 0.0 {
+            for (i, p) in pecas.iter().enumerate() {
+                sozinhos[i] = ciclo.regra * (absurdos(p, self.mm) + usize::from(p.tracejada() && !self.falhas_a_vista(p)) + de_fora.iter().map(|q| cruzamentos(p, q)).sum::<usize>()) as f64;
+                juntos.extend(pecas[..i].iter().enumerate().map(|(j, q)| (i, j, ciclo.regra * cruzamentos(p, q) as f64)).filter(|c| c.2 > 0.0));
+            }
+        }
         let custo = |sim: &[bool]| {
             let mut t = resto.clone();
             telas.iter().zip(sim).filter(|t| *t.1).for_each(|x| t.juntar(x.0));
             let cores: Vec<Rgb> = self.colorir(&t);
             vista.erro_das_cores(janela, &cores, Mapa::erro).iter().map(|&v| v as f64).sum::<f64>()
-                + ciclo.objeto * sim.iter().filter(|&&s| s).count() as f64
+                + sim.iter().zip(&sozinhos).filter(|s| *s.0).map(|s| ciclo.objeto + s.1).sum::<f64>()
+                + juntos.iter().filter(|c| sim[c.0] && sim[c.1]).map(|c| c.2).sum::<f64>()
         };
         let n = antigos.len();
         let antes: Vec<bool> = (0..total).map(|i| i < n).collect();
@@ -243,6 +274,10 @@ impl Mapa {
         let mut partidas = vec![antes.clone()];
         for v in &leituras {
             partidas.push((0..total).map(|i| i >= inicio && i < inicio + v.len()).collect());
+            inicio += v.len();
+        }
+        for (sai, v) in &hipoteses {
+            partidas.push((0..total).map(|i| i < n && !sai.contains(&i) || i >= inicio && i < inicio + v.len()).collect());
             inicio += v.len();
         }
         let mut provadas: HashMap<Vec<bool>, f64> = HashMap::new();
@@ -259,6 +294,106 @@ impl Mapa {
         let tirados = (0..n).filter(|&i| !melhor.1[i]).map(|i| antigos[i]).collect();
         let novos = (n..total).filter(|&i| melhor.1[i]).map(|i| (*pecas[i]).clone()).collect();
         Some(Troca { tirados, novos, ganho, janela })
+    }
+
+    /// As hipóteses que, sozinhas, mais descem o erro ou menos o sobem.
+    fn melhores_hipoteses(&self, zona: Janela, antigos: &[usize], ciclo: &Ciclo) -> Vec<Hipotese> {
+        let todas = self.hipoteses(zona, antigos, ciclo.hipoteses);
+        if todas.len() <= PROVAS {
+            return todas;
+        }
+        let caixa = |i: usize| self.pecas[i].as_ref().map_or(zona.caixa(), |p| p.caixa);
+        let mut provas: Vec<(f64, Hipotese)> = todas.into_iter().filter_map(|h| {
+            let j = h.0.iter().map(|&k| caixa(antigos[k])).chain(h.1.iter().map(|p| p.caixa)).fold(zona.caixa(), Caixa::unir);
+            let janela = self.janela(j.alargar(2.0))?;
+            let erro = |vista: Vista| {
+                let cores = self.colorir(&vista.desenhar(janela, None));
+                vista.erro_das_cores(janela, &cores, Mapa::erro).iter().map(|&v| v as f64).sum::<f64>()
+            };
+            let depois = erro(Vista { mapa: self, mudadas: h.0.iter().map(|&k| (antigos[k], None)).collect(), novas: h.1.clone() });
+            Some((depois - erro(self.vista()), h))
+        }).collect();
+        provas.sort_by(|a, b| a.0.total_cmp(&b.0));
+        provas.into_iter().take(PROVAS).map(|p| p.1).collect()
+    }
+
+    /// Outras soluções completas para os objetos que passam numa zona, a partir dos que lá estão: cada uma diz os que
+    /// saem (pelo lugar na lista) e os que entram.
+    fn hipoteses(&self, zona: Janela, antigos: &[usize], quantas: usize) -> Vec<Hipotese> {
+        let perto = zona.caixa().alargar(1.0);
+        let mut saida: Vec<Hipotese> = Vec::new();
+        if quantas == 0 || antigos.len() > MUITOS / 2 {
+            return saida;
+        }
+        let na_zona: Vec<(usize, &Arc<Peca>)> = antigos.iter().enumerate().filter_map(|(k, &i)| Some((k, self.pecas[i].as_ref()?)))
+            .filter(|(_, p)| p.formas.iter().any(|f| f.caixa.toca(&perto))).collect();
+        // Outro símbolo, com a mesma forma.
+        let mut usados: Vec<(&Arc<str>, Tipo)> = self.pecas.iter().flatten().map(|p| (&p.codigo, p.tipo)).collect();
+        usados.sort_by(|a, b| a.0.cmp(b.0));
+        usados.dedup();
+        // As tramas ficam fora da medida: ganhar ou perder uma não muda o erro, e a imagem não diria que está mal.
+        let tramas_fora = self.conta.iter().any(|c| !c);
+        for &(k, p) in &na_zona {
+            let Some(janela) = self.janela(p.caixa.alargar(4.0)).filter(|j| j.pixeis() < 60_000) else { continue };
+            let vista = Vista { mapa: self, mudadas: [(antigos[k], None)].into(), novas: Vec::new() };
+            let fundo = vista.desenhar(janela, None);
+            let erro_com = |p: &Peca| {
+                let mut t = fundo.clone();
+                p.formas.iter().for_each(|f| t.pintar(f));
+                vista.erro_das_cores(janela, &self.colorir(&t), Mapa::erro).iter().map(|&v| v as f64).sum::<f64>()
+            };
+            let mut provas: Vec<(f64, Arc<Peca>)> = usados.iter().filter(|u| u.1 == p.tipo && *u.0 != p.codigo).filter_map(|(codigo, _)| {
+                let simbolo = self.conjunto.por_codigo.get(&***codigo)?;
+                if tramas_fora && p.tipo == Tipo::Area && (simbolo.tem_padroes() || p.simbolo.tem_padroes()) {
+                    return None;
+                }
+                let nova = Peca::nova(&self.desenhador, (*codigo).clone(), simbolo.clone(), p.tipo, p.aneis.clone(), p.angulo);
+                let cabe = !nova.formas.is_empty() && (!nova.tracejada() || self.falhas_a_vista(&nova)) && janela.caixa().unir(nova.caixa) == janela.caixa();
+                cabe.then(|| (erro_com(&nova), Arc::new(nova)))
+            }).collect();
+            provas.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let limite = erro_com(p) + 0.5 * p.caixa.tamanho();
+            saida.extend(provas.into_iter().take(quantas).filter(|q| q.0 < limite).map(|(_, nova)| {
+                let nova = if self.nos_nos() { vista.na_grelha_de(&nova, None, true) } else { vista.ajustada(&nova, None, ALCANCE) }.map_or(nova, Arc::new);
+                (vec![k], vec![nova])
+            }));
+        }
+        let linhas: Vec<(usize, &Arc<Peca>, Vec<No>)> = na_zona.iter().filter(|(_, p)| p.tipo == Tipo::Linha && p.aneis.len() == 1)
+            .map(|&(k, p)| (k, p, abrir(&p.aneis[0]))).filter(|l| l.2.len() > 1).collect();
+        let feita = |p: &Arc<Peca>, nos: &[No]| Arc::new(p.com_aneis(&self.desenhador, vec![fechar(nos)]));
+        // Uma linha partida no lado que passa pela zona.
+        for (k, p, nos) in &linhas {
+            for a in 0..nos.len() - 1 {
+                if nos[a].curva.is_some() || !Caixa::de([nos[a].p, nos[a + 1].p]).toca(&perto) {
+                    continue;
+                }
+                let partes: Vec<Arc<Peca>> = [&nos[..=a], &nos[a + 1..]].iter().filter(|n| n.len() > 1).map(|n| {
+                    let mut n = n.to_vec();
+                    n.last_mut().unwrap().curva = None;
+                    feita(p, &n)
+                }).collect();
+                saida.push((vec![*k], partes));
+            }
+        }
+        // Duas linhas iguais que passam a ser uma.
+        for (x, (k, p, a)) in linhas.iter().enumerate() {
+            for (l, q, b) in &linhas[x + 1..] {
+                if p.codigo != q.codigo {
+                    continue;
+                }
+                let (pontas_a, pontas_b) = ([a[0].p, a[a.len() - 1].p], [b[0].p, b[b.len() - 1].p]);
+                let pares = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(i, j)| (norma(menos(pontas_a[i], pontas_b[j])), i, j));
+                let (d, i, j) = pares.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                if d > UNIR * self.mm {
+                    continue;
+                }
+                let mut nos = if i == 1 { a.clone() } else { invertida(a) };
+                let resto = if j == 0 { b.clone() } else { invertida(b) };
+                nos.extend(resto.into_iter().skip(usize::from(d < 0.2 * self.mm)));
+                saida.push((vec![*k, *l], vec![feita(p, &nos)]));
+            }
+        }
+        saida
     }
 
     /// Aproxima da imagem os objetos de uma leitura, sem os que vão substituir.
@@ -327,7 +462,7 @@ mod testes {
     fn so_muda_o_que_o_texto_indica() {
         let c = Ciclo::default().com("niveis=2,4 ganho=9").unwrap();
         assert_eq!(c, Ciclo { niveis: vec![2, 4], ganho: 9.0, ..Default::default() });
-        assert!(["niveis=0", "voltas", "outro=1", "margem=-3"].iter().all(|t| Ciclo::default().com(t).is_err()));
+        assert!(["niveis=9", "voltas", "outro=1", "margem=-3"].iter().all(|t| Ciclo::default().com(t).is_err()));
     }
 
     /// Dois discos na imagem; o mapa tem um só, a meio dos dois.

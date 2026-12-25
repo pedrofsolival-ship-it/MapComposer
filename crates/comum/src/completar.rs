@@ -391,7 +391,7 @@ impl Vista<'_> {
         provas.sort_by(|a, b| a.0.total_cmp(&b.0));
         provas.truncate(4);
         for (_, certeza, p) in provas {
-            let p = if mapa.desenhador.inteiro { self.na_grelha_de(&p, None) } else { self.ajustada(&p, None, 0.3) }.unwrap_or(p);
+            let p = if mapa.desenhador.inteiro { self.na_grelha_de(&p, None, false) } else { self.ajustada(&p, None, 0.3) }.unwrap_or(p);
             let ganho = -comparador.custo(&p).0;
             if p.tipo == Tipo::Area && largura_media(&p.aneis[0]) < MUITO_ESTREITA * mapa.mm {
                 continue;
@@ -405,7 +405,7 @@ impl Vista<'_> {
         }
         continuadas.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, i, p) in continuadas.into_iter().take(3) {
-            let p = if mapa.desenhador.inteiro { self.na_grelha_de(&p, Some(i)) } else { self.ajustada(&p, Some(i), 0.3) }.unwrap_or(p);
+            let p = if mapa.desenhador.inteiro { self.na_grelha_de(&p, Some(i), false) } else { self.ajustada(&p, Some(i), 0.3) }.unwrap_or(p);
             let ganho = self.ganho_da_troca(i, &p);
             // Entre continuar uma linha e juntar outra, continuar.
             if ganho > 0.7 * GANHO && 1.4 * ganho > melhor.as_ref().map_or(0.0, |m| m.0) {

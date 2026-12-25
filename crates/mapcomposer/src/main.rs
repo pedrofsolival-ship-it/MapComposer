@@ -37,22 +37,25 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
-                         G: procurar para cada vértice o melhor nó da grelha, depois de n; g: o mesmo, por aproximação;
+                         G: procurar para cada vértice o melhor nó da grelha, depois de n; q: o mesmo, mais depressa; g: por aproximação;
                          1 a 8: subdivisões do píxel
                          f: acrescentar o que falta onde a imagem e o mapa não coincidem;
-                         z: reler essas zonas com cada píxel dividido;
-                         a: o remate que serve à imagem, sGfG ou rpepfr;
+                         z: reler as piores zonas com cada píxel dividido e experimentar nelas outras soluções;
+                         a: o remate que serve à imagem, sqfzGz ou rpepfzr;
                          (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
   --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
-                         niveis (divisões do píxel, 1,2,3,4), diferenca, minimo, lado, margem, ganho, objeto
+                         niveis (divisões do píxel em cada leitura, 1,2; 0 para não reler), hipoteses (soluções a
+                         experimentar por objeto, 4), diferenca, minimo, lado, margem, ganho, objeto,
+                         regra (custo de cada coisa sem sentido num mapa, 4)
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
+  --zonas FICHEIRO       JSON com as zonas que o ciclo não resolveu, das piores para as melhores, em píxeis da imagem
   --relatorio N          os N símbolos com mais erro";
 
 /// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
-const EXATO: &str = "sGfG";
-const APROXIMADO: &str = "rpepfr";
+const EXATO: &str = "sqfzGz";
+const APROXIMADO: &str = "rpepfzr";
 
 struct Opcoes(HashMap<String, String>);
 
@@ -155,8 +158,8 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
             'g' => {
                 mapa.assentar(1, None, &fixo);
             }
-            'G' => {
-                let (tirados, mexidos) = mapa.procurar_nos(&fixo);
+            'q' | 'G' => {
+                let (tirados, mexidos) = mapa.procurar_nos(passo == 'q', &fixo);
                 println!("         {tirados} vértices retirados, {} objetos mudados", mexidos.len());
             }
             'z' => {
@@ -214,6 +217,13 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
         for (codigo, erro, objetos) in por_simbolo(&mapa, &desenho).into_iter().take(n) {
             println!("{codigo:8} {erro:.3} %  {objetos} objetos");
         }
+    }
+    if let Some(saida) = o.opcional("zonas") {
+        let zonas: Vec<String> = mapa.zonas_problematicas(&ciclo).iter().map(|(pixeis, j)| {
+            format!(r#"  {{"x": {}, "y": {}, "largura": {}, "altura": {}, "pixeis": {pixeis}}}"#, j.x0, j.y0, j.largura(), j.altura())
+        }).collect();
+        println!("{} zonas a ver", zonas.len());
+        std::fs::write(saida, format!("[\n{}\n]\n", zonas.join(",\n"))).map_err(|e| format!("{saida}: {e}"))?;
     }
     if let Some(saida) = o.opcional("comparacao") {
         comparacao(&mapa, &desenho).gravar(saida)?;

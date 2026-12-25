@@ -20,6 +20,8 @@ pub(crate) const MARCA: f64 = 0.7;
 const FORA_DE_VERTICE: f64 = 0.8;
 /// O mesmo para um troço de vedação tão curto que não tem riscos: se forem precisos muitos, é um muro liso.
 const SEM_RISCOS: f64 = 0.7;
+/// Até que distância, em mm, o centro de um traço solto é o de um risco.
+const NO_LUGAR: f64 = 0.3;
 /// Sítios que se experimentam numa linha: a partir daí ficam a mais de um píxel uns dos outros.
 const SITIOS: f64 = 2500.0;
 /// Acertos de cada limite, em píxeis, depois de escolhida a divisão.
@@ -85,8 +87,9 @@ pub(crate) fn meio_sobre<'a>(simbolo: &'a Simbolo, liso: &SimboloLinha) -> Optio
 
 impl Vista<'_> {
     /// Desenha uma linha com os símbolos de uma família, no menor número de objetos. O primeiro é a linha lisa; sem código,
-    /// não se pode usar. As linhas que ela substitui já não podem estar no mapa. Devolve também o custo: o erro que muda e o que valem objetos e marcas.
-    pub(crate) fn distribuir_riscos(&mut self, anel: &Anel, familia: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<(f64, Vec<Peca>)> {
+    /// não se pode usar. As linhas que ela substitui já não podem estar no mapa, nem os traços soltos encostados a ela:
+    /// cada um que um risco desenhe é um objeto a menos. Devolve também o custo: o erro que muda e o que valem objetos e marcas.
+    pub(crate) fn distribuir_riscos(&mut self, anel: &Anel, familia: &[(&str, Arc<Simbolo>)], soltos: &[Ponto], minimo: f64) -> Option<(f64, Vec<Peca>)> {
         let desenhador = self.mapa.desenhador;
         let anel: Anel = anel.iter().map(|v| Vertice { marca: v.marca & !TRACO, ..*v }).collect();
         let pontos = achatar(&anel);
@@ -116,7 +119,9 @@ impl Vista<'_> {
                 let sentido = if ao_contrario { -1.0 } else { 1.0 };
                 let custo: Vec<f64> = (0..=n).map(|i| {
                     let (p, u) = caminho.em(i as f64 / escala);
-                    comparador.custo_das_formas(&desenhador.meio_em(meio, p, vezes(u, sentido))).0
+                    let formas = desenhador.meio_em(meio, p, vezes(u, sentido));
+                    let no_lugar = soltos.iter().filter(|&&c| formas.iter().any(|f| norma(menos(f.caixa.centro(), c)) < NO_LUGAR * self.mapa.mm)).count();
+                    comparador.custo_das_formas(&formas).0 - OBJETO * minimo * no_lugar as f64
                 }).collect();
                 if custo.iter().any(|&c| c < -0.5 * minimo) {
                     modos.push(Modo { codigo, simbolo, ao_contrario, riscos: Some(Riscos { custo, escala, passo: meio.passo * desenhador.k, fim: meio.fim * desenhador.k, vazio: SEM_RISCOS * minimo }) });

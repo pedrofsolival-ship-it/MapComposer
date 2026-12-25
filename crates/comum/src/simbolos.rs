@@ -100,6 +100,14 @@ impl Simbolo {
         }
     }
 
+    pub fn tem_padroes(&self) -> bool {
+        match self {
+            Simbolo::Area(a) => a.tem_padroes,
+            Simbolo::Composto(p) => p.iter().any(|s| s.tem_padroes()),
+            _ => false,
+        }
+    }
+
     pub fn e_area(&self) -> bool {
         match self {
             Simbolo::Area(_) => true,
