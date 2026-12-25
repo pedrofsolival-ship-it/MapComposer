@@ -13,8 +13,8 @@ use crate::{escolher_brancos, fixo, norma, reconhecer};
 /// Os passos de uma conversão completa.
 pub const PASSOS: &str = "rrdtrscrca";
 /// O remate, o passo a: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
-const EXATO: &str = "sqfzGz";
-const APROXIMADO: &str = "rpepfzr";
+const EXATO: &str = "usqfzGzu";
+const APROXIMADO: &str = "urpepfzru";
 /// Quanto demora cada um, e antes deles o reconhecimento, em segundos: medido numa zona de 1200 x 675 píxeis.
 const TEMPOS: [f64; 11] = [2.0, 2.2, 1.7, 0.5, 0.4, 1.6, 0.6, 9.8, 1.8, 6.2, 45.0];
 
@@ -71,6 +71,12 @@ pub fn dar(passo: char, mapa: &mut Mapa, ficheiro: &mut Ficheiro, ciclo: &Ciclo,
             dizer(format!("{} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos));
             mapa.refinar(1, Some(mexidos), &fixo);
         }
+        // As partes da mesma curva passam a um só objeto.
+        'u' => {
+            let antes = mapa.pecas.iter().flatten().count();
+            let mexidos = mapa.unir(&norma().lisos);
+            dizer(format!("{} linhas unidas a outras, {} objetos mudados", antes - mapa.pecas.iter().flatten().count(), mexidos.len()));
+        }
         'e' => {
             let (tirados, mut mexidos) = mapa.endireitar(&fixo);
             dizer(format!("{tirados} vértices retirados em {} objetos", mexidos.len()));
@@ -105,6 +111,7 @@ fn nome(passo: char) -> &'static str {
         't' => "Acertar as cores",
         's' => "Medir os símbolos",
         'c' => "Conferir os símbolos",
+        'u' => "Unir as curvas de nível",
         'e' => "Endireitar as linhas",
         'a' => "Rematar",
         'p' => "Afinar as posições",

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::conferir::{distancia, troco, Comparador};
+use crate::emendar::AINDA_FALTA;
 use crate::geometria::*;
 use crate::mapa::{Peca, Vista};
 use crate::omap::Tipo;
@@ -46,7 +47,7 @@ impl Vista<'_> {
             self.por(i, partes);
             // O que os símbolos não desenham era outra coisa.
             for (k, p) in &antigos {
-                if Comparador::novo(self, None, None).custo(p).0 < -0.5 * minimo {
+                if Comparador::novo(self, None, None).custo(p).0 < -AINDA_FALTA * minimo {
                     self.mudadas.insert(*k, Some(p.clone()));
                 }
             }
