@@ -8,6 +8,7 @@ mod conversao;
 mod desenhar;
 mod janela;
 mod nomes;
+mod relatorio;
 mod resolucao;
 mod tema;
 mod vista;
@@ -47,8 +48,17 @@ impl eframe::App for Programa {
                 }
                 return;
             }
+            if tipo == Tipo::Exportar {
+                let dialogo = rfd::FileDialog::new().set_title("Exportar o relatório de erros").set_file_name(self.janela.nome_do_relatorio())
+                    .add_filter("Relatório de erros (.json)", &["json"]);
+                if let Some(caminho) = dialogo.set_parent(frame).save_file() {
+                    self.janela.exportar(&caminho);
+                }
+                return;
+            }
             let dialogo = match tipo {
                 Tipo::Imagem => rfd::FileDialog::new().set_title("Abrir imagem").add_filter("Imagens (PNG, JPEG)", &["png", "jpg", "jpeg"]),
+                Tipo::Relatorio => rfd::FileDialog::new().set_title("Abrir relatório de erros").add_filter("Relatório de erros (.json)", &["json"]),
                 _ => rfd::FileDialog::new().set_title("Abrir mapa").add_filter("Mapas do Mapper (.omap)", &["omap", "xmap"]),
             };
             if let Some(caminho) = dialogo.set_parent(frame).pick_file() {

@@ -1,4 +1,4 @@
-# Rafaires, versão 0.2.2 (fase 2: converter)
+# Rafaires, versão 0.3.0
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado.
 
@@ -23,11 +23,23 @@ Para apagar o resultado e fazer outro, carregue em "Fechar mapa" (na faixa azul 
 | `machico.png` | Sprint, 1:4000 | 495,3 ppp (píxeis por polegada) |
 | `mira-norte.png` | Floresta, 1:7500 | 300 ppp |
 
+## Assinalar erros
+
+1. Com a imagem e o mapa abertos, carregue em "Assinalar erro" (E).
+2. Carregue no sítio do erro, na imagem ou no mapa. O ponto fica com um número nos dois lados.
+3. No painel da direita, escolha o tipo de erro e escreva o que está mal e como devia ficar. Pode assinalar o seguinte logo a seguir; arrastar e ampliar continuam a funcionar.
+4. No fim, carregue em "Exportar relatório". Fica um ficheiro `.json` com todos os pontos.
+
+Cada ponto guarda a posição, os símbolos que lá estão, a norma, a escala, a resolução e a zona com que o mapa foi convertido, a versão do programa e um recorte de 12 x 12 mm da imagem e do mapa. Quem receber o ficheiro fica com esses recortes: tenha-o em conta se o mapa não for seu.
+
+Para continuar mais tarde, abra a imagem e depois o relatório, em "Relatório", "Abrir relatório".
+
 ## Comandos
 
 | Ação | Como |
 | --- | --- |
 | Selecionar zona, converter | Z, C |
+| Assinalar erro | E |
 | Gravar | Ctrl+S |
 | Ampliar e reduzir | Roda do rato, ou + e - |
 | Deslocar | Arrastar com o botão esquerdo |

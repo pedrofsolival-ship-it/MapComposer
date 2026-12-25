@@ -71,6 +71,10 @@ pub fn e_mapa(caminho: &Path) -> bool {
     ["omap", "xmap", "ocd"].contains(&extensao(caminho).as_str())
 }
 
+pub fn e_relatorio(caminho: &Path) -> bool {
+    extensao(caminho) == "json"
+}
+
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
     let (inteira, ppp) = ler_imagem(caminho)?;
     let passo = if ppp.is_none() { crate::resolucao::passo(&inteira) } else { None };
