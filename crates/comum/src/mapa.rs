@@ -146,6 +146,14 @@ impl Mapa {
     pub fn amostrar(&mut self, fino: usize, inteiros: bool) {
         self.fino = fino;
         self.desenhador.grao = if inteiros { 1.0 / fino as f64 } else { 0.0 };
+        self.desenhador.inteiro = false;
+        self.preparar();
+    }
+
+    /// Passa a desenhar com os pontos nos nós da grelha e a pena do Windows, ou deixa de o fazer. Só tem efeito quando
+    /// os traços têm larguras inteiras.
+    pub fn por_nos_nos(&mut self, sim: bool) {
+        self.desenhador.inteiro = sim && self.desenhador.grao > 0.0;
         self.preparar();
     }
 

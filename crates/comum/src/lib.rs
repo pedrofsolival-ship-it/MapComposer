@@ -4,12 +4,14 @@
 
 pub mod aliviar;
 pub mod calibrar;
+pub mod caneta;
 pub mod conferir;
 pub mod cores;
 pub mod desenho;
 pub mod endireitar;
 pub mod escolha;
 pub mod geometria;
+pub mod grelha;
 pub mod icone;
 mod emendar;
 mod juntar;

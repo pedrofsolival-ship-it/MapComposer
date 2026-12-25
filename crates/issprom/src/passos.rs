@@ -34,6 +34,14 @@ pub fn dar(passo: char, mapa: &mut Mapa, ficheiro: &mut Ficheiro, dizer: &dyn Fn
         'p' => {
             mapa.polir(1, None, &fixo);
         }
+        'n' | 'N' => mapa.por_nos_nos(passo == 'n'),
+        'g' => {
+            mapa.assentar(1, None, &fixo);
+        }
+        'G' => {
+            let (tirados, mexidos) = mapa.procurar_nos(&fixo);
+            dizer(format!("{tirados} vértices retirados, {} objetos mudados", mexidos.len()));
+        }
         'c' => {
             let (contas, mexidos) = mapa.conferir(&norma(), &fixo);
             dizer(format!("{} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos));

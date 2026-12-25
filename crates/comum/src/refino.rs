@@ -54,6 +54,11 @@ impl Mapa {
         self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.polida(peca, i))
     }
 
+    /// Procura, na grelha do desenho de origem, os nós em que ficam os vértices. Só faz sentido com o desenho nos nós.
+    pub fn assentar(&mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo) -> usize {
+        self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.assentada(peca, i))
+    }
+
     fn percorrer(
         &mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo,
         acertar: impl Fn(&Vista, &Peca, usize) -> Option<Peca> + Sync,
@@ -118,16 +123,16 @@ pub fn desvio(a: &[Anel], b: &[Anel]) -> f64 {
 }
 
 /// O erro numa janela, em azulejos: só se desenha onde o objeto passa.
-struct Zona<'a> {
+pub(crate) struct Zona<'a> {
     vista: &'a Vista<'a>,
     fora: Option<usize>,
     /// Partes do objeto que não mudam.
     paradas: Vec<Forma>,
-    janela: Janela,
+    pub(crate) janela: Janela,
     lado: i32,
     colunas: i32,
     azulejos: Vec<Option<Azulejo>>,
-    atual: Desenho,
+    pub(crate) atual: Desenho,
 }
 
 struct Azulejo {
@@ -138,12 +143,12 @@ struct Azulejo {
 }
 
 /// Os azulejos em que o objeto pinta alguma coisa, por ordem.
-type Desenho = Vec<(usize, Tela)>;
+pub(crate) type Desenho = Vec<(usize, Tela)>;
 /// Azulejo, píxel nele, e quanto muda a cor.
-type Esparso = Vec<(u32, u32, Rgb)>;
+pub(crate) type Esparso = Vec<(u32, u32, Rgb)>;
 
 impl<'a> Zona<'a> {
-    fn nova(vista: &'a Vista<'a>, fora: Option<usize>, paradas: Vec<Forma>, janela: Janela, peca: &Peca) -> Self {
+    pub(crate) fn nova(vista: &'a Vista<'a>, fora: Option<usize>, paradas: Vec<Forma>, janela: Janela, peca: &Peca) -> Self {
         let lado = 48;
         let colunas = (janela.largura() as i32 + lado - 1) / lado;
         let linhas = (janela.altura() as i32 + lado - 1) / lado;
@@ -161,7 +166,7 @@ impl<'a> Zona<'a> {
         Janela { x0, y0, x1: (x0 + self.lado).min(j.x1), y1: (y0 + self.lado).min(j.y1) }
     }
 
-    fn quadrado(&self) -> f64 {
+    pub(crate) fn quadrado(&self) -> f64 {
         self.azulejos.iter().flatten().flat_map(|a| &a.resto).map(|r| r.iter().map(|v| (v * v) as f64).sum::<f64>()).sum()
     }
 
@@ -170,7 +175,7 @@ impl<'a> Zona<'a> {
     }
 
     /// Quanto desce o erro com uma mudança. Um píxel muito errado conta sempre o mesmo.
-    fn ganho(&self, mudanca: &Esparso) -> f64 {
+    pub(crate) fn ganho(&self, mudanca: &Esparso) -> f64 {
         let quadrado = |v: f32| (v.abs().min(160.0) as f64).powi(2);
         mudanca.iter().map(|(k, i, d)| {
             let r = self.resto(*k, *i);
@@ -178,7 +183,7 @@ impl<'a> Zona<'a> {
         }).sum()
     }
 
-    fn trocar(&mut self, desenho: Desenho, mudanca: &Esparso) {
+    pub(crate) fn trocar(&mut self, desenho: Desenho, mudanca: &Esparso) {
         self.atual = desenho;
         for (k, i, d) in mudanca {
             let r = &mut self.azulejos[*k as usize].as_mut().unwrap().resto[*i as usize];
@@ -189,7 +194,7 @@ impl<'a> Zona<'a> {
     }
 
     /// Pinta um objeto por cima do que está em volta, numa parte da janela.
-    fn pintar(&mut self, peca: &Peca, parte: Janela) -> Desenho {
+    pub(crate) fn pintar(&mut self, peca: &Peca, parte: Janela) -> Desenho {
         let (j, lado) = (self.janela, self.lado);
         let Some(p) = parte.comum(&j) else { return Vec::new() };
         // Azulejos inteiros, para que nenhuma parte do objeto falte neles.
@@ -241,7 +246,7 @@ impl<'a> Zona<'a> {
     }
 
     /// Píxeis cuja cor muda entre dois desenhos da mesma parte, por ordem, e quanto.
-    fn mudanca(&self, antes: &Desenho, depois: &Desenho, peso: f32) -> Esparso {
+    pub(crate) fn mudanca(&self, antes: &Desenho, depois: &Desenho, peso: f32) -> Esparso {
         let mut saida = Vec::new();
         let (mut p, mut q) = (antes.iter().peekable(), depois.iter().peekable());
         while let Some(k) = p.peek().map(|a| a.0).into_iter().chain(q.peek().map(|a| a.0)).min() {
@@ -531,6 +536,70 @@ impl Vista<'_> {
     }
 }
 
+/// Nós vizinhos.
+const VOLTA: [[f64; 2]; 8] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
+
+impl Vista<'_> {
+    /// O objeto com os vértices nos nós que melhor explicam a imagem.
+    fn assentada(&self, peca: &Peca, i: usize) -> Option<Peca> {
+        if peca.formas.is_empty() || self.mapa.janela(peca.caixa).is_none() {
+            return None;
+        }
+        // Os vértices vão primeiro para o nó mais próximo; as pegas das curvas acompanham-nos.
+        let d = &self.mapa.desenhador;
+        let movidas: Vec<(Pega, f64)> = pegas(peca).into_iter().filter(|p| p.juntos[0] == p.v).filter_map(|p| match p.modo {
+            Modo::Mover(e) => {
+                let v = peca.aneis[p.anel][p.v].p();
+                Some((p, d.no(v)[e] - v[e]))
+            }
+            _ => None,
+        }).filter(|(_, d)| d.abs() > 1e-9).collect();
+        let (quais, quanto): (Vec<Pega>, Vec<f64>) = movidas.into_iter().unzip();
+        let peca = peca.com_aneis(d, mover(&peca.aneis, &quais, &quanto));
+        let nova = self.por_partes(&peca, &toques(&peca), 4, |t| &t.pegas, |p, t| self.assentar_lado(p, i, t, &peca.aneis));
+        nova.or_else(|| (!quais.is_empty()).then_some(peca))
+    }
+
+    fn assentar_lado(&self, peca: &Peca, i: usize, lado: &Toque, inicio: &[Anel]) -> Option<(Vec<Anel>, Option<Peca>)> {
+        let mapa = self.mapa;
+        let g = mapa.desenhador.grao;
+        let folga = 2.0 + mapa.mm * if peca.tipo == Tipo::Linha { 0.7 } else { 0.15 };
+        let caixa = lado.pegas.iter().fold(Caixa::VAZIA, |c, p| c.unir(caixa_da_pega(peca, p, folga)));
+        let janela = mapa.janela(caixa).filter(|j| j.pixeis() < 1_000_000)?;
+        let (local, paradas) = Local::novo(peca, &lado.pegas, janela, mapa);
+        let mut trabalho = local.peca(peca, &peca.aneis, mapa);
+        let mut zona = Zona::nova(self, Some(i), paradas, janela, &trabalho);
+        let passos = lado.passos(peca.tipo == Tipo::Ponto);
+        let mut mudou = false;
+        let mut atuais = peca.aneis.clone();
+        for _ in 0..8 {
+            if zona.quadrado() < 2.0 * GANHO_DO_TOQUE {
+                break;
+            }
+            let mut melhor = None;
+            for passo in &passos {
+                let aneis = mover(&atuais, &lado.pegas, &passo.iter().map(|v| v * g).collect::<Vec<_>>());
+                if desvio(&aneis, inicio) > ALCANCE_MM * mapa.mm || self.embaraca(peca, &atuais, &aneis, &lado.pegas) {
+                    continue;
+                }
+                let candidata = local.peca(peca, &aneis, mapa);
+                let tela = zona.pintar(&candidata, janela);
+                let dif = zona.mudanca(&zona.atual, &tela, 1.0);
+                let ganho = zona.ganho(&dif);
+                if ganho > melhor.as_ref().map_or(GANHO_DO_TOQUE, |m: &(f64, _, _, _, _)| m.0) {
+                    melhor = Some((ganho, aneis, candidata, tela, dif));
+                }
+            }
+            let Some((_, aneis, candidata, tela, dif)) = melhor else { break };
+            atuais = aneis;
+            trabalho = candidata;
+            zona.trocar(tela, &dif);
+            mudou = true;
+        }
+        mudou.then(|| (atuais, local.completa().then_some(trabalho)))
+    }
+}
+
 /// Incógnitas que se experimentam em conjunto: as de um lado ou a de uma só pega.
 struct Toque {
     pegas: Vec<Pega>,
@@ -539,6 +608,21 @@ struct Toque {
 }
 
 impl Toque {
+    /// Deslocações a experimentar na grelha, em nós: cada extremo do lado, o lado inteiro e o lado a rodar.
+    fn passos(&self, ponto: bool) -> Vec<Vec<f64>> {
+        let longe = || VOLTA[..4].iter().map(|d| d.map(|v| 2.0 * v));
+        if ponto {
+            return VOLTA.iter().copied().chain(longe()).map(|d| d.to_vec()).collect();
+        }
+        if !self.lado {
+            let n = self.pegas.len();
+            return (0..n).flat_map(|k| [1.0, -1.0, 2.0, -2.0, 0.5, -0.5].map(|d| (0..n).map(|i| if i == k { d } else { 0.0 }).collect())).collect();
+        }
+        VOLTA.iter().copied().chain(longe()).flat_map(|[x, y]| {
+            [vec![x, y, x, y], vec![x, y, 0.0, 0.0], vec![0.0, 0.0, x, y], vec![x, y, -x, -y]]
+        }).collect()
+    }
+
     /// Combinações de incógnitas a experimentar, com deslocação unitária.
     fn direcoes(&self, aneis: &[Anel]) -> Vec<Vec<f64>> {
         if !self.lado {
