@@ -37,7 +37,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
-                         G: procurar para cada vértice o melhor nó da grelha, depois de n; g: o mesmo, por aproximação;
+                         G: procurar para cada vértice o melhor nó da grelha, depois de n; q: o mesmo, mais depressa; g: por aproximação;
                          1 a 8: subdivisões do píxel
                          f: acrescentar o que falta onde a imagem e o mapa não coincidem;
                          z: reler essas zonas com cada píxel dividido;
@@ -155,8 +155,8 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
             'g' => {
                 mapa.assentar(1, None, &fixo);
             }
-            'G' => {
-                let (tirados, mexidos) = mapa.procurar_nos(&fixo);
+            'q' | 'G' => {
+                let (tirados, mexidos) = mapa.procurar_nos(passo == 'q', &fixo);
                 println!("         {tirados} vértices retirados, {} objetos mudados", mexidos.len());
             }
             'z' => {

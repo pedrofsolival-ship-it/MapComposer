@@ -9,13 +9,13 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::desenho::{Janela, Tela, Tinta};
-use crate::endireitar::{abrir, fechar, No};
+use crate::endireitar::{a_passo, abrir, direcoes, fechar, No};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Vista};
 use crate::mascara::{Mascara, Tabela, PARTES};
 use crate::omap::Tipo;
 use crate::refino::{Fixo, Zona};
-use crate::vetor::cruzamento;
+use crate::vetor::{cruzamento, uma_curva};
 
 /// Quartos de píxel errados que valem um vértice: o que se aceita para o tirar e o que se pede para o juntar.
 const TIRAR: f64 = 3.0;
@@ -26,6 +26,8 @@ const MUDAR: f64 = 0.35;
 const MAIOR_TROCO: usize = 9;
 /// Afastamento, em píxeis, entre o que se tira e o lado direito que fica.
 const PERTO: f64 = 1.8;
+/// Graus que uma linha vira num vértice para ele ser uma quina.
+const QUINA: f64 = 40.0;
 const VOLTA: [Ponto; 12] = [
     [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0],
     [2.0, 0.0], [-2.0, 0.0], [0.0, 2.0], [0.0, -2.0],
@@ -35,11 +37,12 @@ impl Mapa {
     /// Uma passagem por todos os objetos. Devolve quantos vértices saíram a mais do que entraram, e os objetos mudados.
     ///
     /// Só faz sentido quando a imagem foi desenhada em meios píxeis (`por_nos_nos`); nas outras, não muda nada.
-    pub fn procurar_nos(&mut self, fixo: &Fixo) -> (usize, HashSet<usize>) {
+    /// Com `rapida`, só se mexem e tiram vértices: chega para preparar o mapa para outro passo.
+    pub fn procurar_nos(&mut self, rapida: bool, fixo: &Fixo) -> (usize, HashSet<usize>) {
         if !self.desenhador.inteiro || self.fino != PARTES {
             return Default::default();
         }
-        self.um_a_um(true, fixo, |vista, i| vista.na_grelha(i).map(|p| {
+        self.um_a_um(true, fixo, |vista, i| vista.na_grelha(i, rapida).map(|p| {
             let antes = vista.peca(i).map_or(0, |p| p.aneis.iter().map(Vec::len).sum::<usize>());
             let depois = p.aneis.iter().map(Vec::len).sum::<usize>();
             (p, antes.saturating_sub(depois))
@@ -269,6 +272,7 @@ impl<'a> Banca<'a> {
                         };
                         self.melhor_passo(nos, &VOLTA_DAS_PEGAS, [g, g], minimo, por);
                     }
+                    self.esticar_pegas(nos, v, minimo);
                 }
             }
             if antes - self.atual <= minimo {
@@ -276,6 +280,26 @@ impl<'a> Banca<'a> {
             }
         }
         inicio - self.atual
+    }
+
+    /// Afasta ou aproxima do vértice as pegas da curva que começa em `v`. Numa curva comprida isso quase não muda o
+    /// desenho, e por isso os passos pequenos para os lados não chegam lá.
+    fn esticar_pegas(&mut self, nos: &mut [No], v: usize, minimo: f64) {
+        let g = self.mapa.desenhador.grao;
+        let fim = nos[(v + 1) % nos.len()].p;
+        let Some(c) = nos[v].curva else { return };
+        let rumos = [menos(c[0], nos[v].p), menos(c[1], fim)].map(|d| if norma(d) < 2.0 * g { [0.0; 2] } else { unitario(d) });
+        for quais in [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, -1.0]] {
+            // O passo vai no primeiro número; cada pega segue o seu rumo e fica num nó da grelha.
+            let por = |nos: &mut [No], d: Ponto| {
+                if let Some(c) = &mut nos[v].curva {
+                    for e in 0..2 {
+                        c[e] = soma(c[e], vezes(rumos[e], d[0] * quais[e]).map(|x| (x / g).round() * g));
+                    }
+                }
+            };
+            self.melhor_passo(nos, &ESTICOES, [g, g], minimo, por);
+        }
     }
 
     /// Dá o passo que mais desce o erro, se algum o descer mais do que o mínimo.
@@ -301,6 +325,15 @@ const VOLTA_DAS_PEGAS: [Ponto; 16] = [
     [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0],
     [2.0, 0.0], [-2.0, 0.0], [0.0, 2.0], [0.0, -2.0], [4.0, 0.0], [-4.0, 0.0], [0.0, 4.0], [0.0, -4.0],
 ];
+
+/// Erro, em quartos de píxel à volta de uma curva, abaixo do qual não vale a pena procurar outra.
+const SACUDIR: f64 = 6.0;
+/// Deslocações das duas pegas, em nós da grelha: ao longo da pega e para o lado.
+const ABANOES: [[Ponto; 2]; 8] = [
+    [[8.0, 2.0], [8.0, -2.0]], [[-8.0, 2.0], [-8.0, -2.0]], [[0.0, 3.0], [0.0, 3.0]], [[0.0, -3.0], [0.0, -3.0]],
+    [[12.0, 0.0], [-12.0, 0.0]], [[-12.0, 0.0], [12.0, 0.0]], [[4.0, -4.0], [4.0, 4.0]], [[-4.0, -4.0], [-4.0, 4.0]],
+];
+const ESTICOES: [Ponto; 8] = [[3.0, 0.0], [-3.0, 0.0], [6.0, 0.0], [-6.0, 0.0], [12.0, 0.0], [-12.0, 0.0], [24.0, 0.0], [-24.0, 0.0]];
 
 /// Numa área com `n` nós, quais são os lados que mudam quando se mexe no troço. O lado `s` começa no nó `s`.
 fn lados_que_mudam((primeiro, de, depois): (bool, usize, usize), n: usize) -> impl Fn(usize) -> bool {
@@ -363,12 +396,12 @@ fn deslocar(nos: &mut [No], v: usize, d: Ponto, volta: bool, area: bool) {
 
 impl Vista<'_> {
     /// O objeto com os vértices nos nós que explicam a imagem, sem os que não fazem falta.
-    fn na_grelha(&self, i: usize) -> Option<Peca> {
-        self.na_grelha_de(self.peca(i)?, Some(i))
+    fn na_grelha(&self, i: usize, rapida: bool) -> Option<Peca> {
+        self.na_grelha_de(self.peca(i)?, Some(i), rapida)
     }
 
     /// O mesmo, com um objeto que ainda pode não estar no mapa. `fora`: índice do objeto que ele substitui.
-    pub(crate) fn na_grelha_de(&self, original: &Peca, fora: Option<usize>) -> Option<Peca> {
+    pub(crate) fn na_grelha_de(&self, original: &Peca, fora: Option<usize>, rapida: bool) -> Option<Peca> {
         let mapa = self.mapa;
         if original.formas.is_empty() || mapa.janela(original.caixa).is_none() {
             return None;
@@ -384,7 +417,7 @@ impl Vista<'_> {
                 no.curva = no.curva.map(|c| c.map(|p| mapa.desenhador.no(p)));
             }
             peca.aneis[k] = fechar(&nos);
-            Percurso { fundo: &fundo, peca: &peca, k, quarto, minimo: if area { 3 } else { 2 } }.fazer(&mut nos);
+            Percurso { fundo: &fundo, peca: &peca, k, quarto, minimo: if area { 3 } else { 2 }, rapida }.fazer(&mut nos);
             peca.aneis[k] = fechar(&nos);
         }
         peca.preparar(&mapa.desenhador);
@@ -430,6 +463,8 @@ struct Percurso<'a> {
     quarto: f64,
     /// Nós que o anel tem de ter.
     minimo: usize,
+    /// Sem juntar vértices nem baralhar curvas.
+    rapida: bool,
 }
 
 impl Percurso<'_> {
@@ -450,11 +485,29 @@ impl Percurso<'_> {
                 a += 1;
             }
         }
+        if self.rapida {
+            return;
+        }
         self.mover_todos(nos);
         let mut a = 0;
         while a + usize::from(self.peca.tipo != Tipo::Area) < nos.len() && nos.len() < 4000 {
             a += if self.mais_um(nos, a) { 2 } else { 1 };
         }
+        (0..nos.len()).for_each(|a| self.sacudir(nos, a));
+    }
+
+    /// As pegas da curva que passa por onde passam estes nós, se nenhum deles for uma quina.
+    fn numa_curva(&self, nos: &[No], pontos: &[Ponto]) -> Option<[Ponto; 2]> {
+        let quina = nos.windows(3).any(|w| viragem(direcoes(&w[0], &w[1])[1], direcoes(&w[1], &w[2])[0]).abs() > QUINA);
+        if quina {
+            return None;
+        }
+        let n = nos.len();
+        let (c, _) = uma_curva(&a_passo(pontos), direcoes(&nos[0], &nos[1])[0], direcoes(&nos[n - 2], &nos[n - 1])[1]);
+        let nova = achatar(&[Vertice::em(c[0], CURVA), Vertice::em(c[1], 0), Vertice::em(c[2], 0), Vertice::em(c[3], 0)]);
+        let longe = |p: &Ponto| nova.windows(2).all(|w| ao_segmento(*p, w[0], w[1]) > PERTO);
+        let no = |p| self.fundo.vista.mapa.desenhador.no(p);
+        (!pontos.iter().any(longe)).then(|| [no(c[1]), no(c[2])])
     }
 
     fn mover_todos(&self, nos: &mut [No]) {
@@ -481,6 +534,15 @@ impl Percurso<'_> {
                 continue;
             }
             let pontos = achatar(&sem_curva_no_fim(&nos[a..=b]));
+            // Várias curvas ou lados curtos seguidos, sem quinas, costumam ser uma só curva no mapa de origem.
+            if menos_ > 1 && b > a + 1 {
+                if let Some(curva) = self.numa_curva(&nos[a..=b], &pontos) {
+                    let mut novos = nos.clone();
+                    novos[a].curva = Some(curva);
+                    novos.drain(a + 1..b);
+                    provas.push((a + 1, novos, menos_ - 1));
+                }
+            }
             if pontos.iter().any(|p| ao_segmento(*p, nos[a].p, nos[b].p) > PERTO) {
                 continue;
             }
@@ -523,15 +585,49 @@ impl Percurso<'_> {
         false
     }
 
+    /// Piora de propósito a curva que começa no nó `a`, em várias direções, e volta a descer a partir de cada uma: é
+    /// assim que se sai de um ponto em que nenhum passo pequeno melhora. Fica a melhor, se for melhor.
+    fn sacudir(&self, nos: &mut Vec<No>, a: usize) {
+        let g = self.fundo.vista.mapa.desenhador.grao;
+        let n = nos.len();
+        let Some(curva) = nos[a].curva else { return };
+        let fim = nos[(a + 1) % n].p;
+        if norma(menos(fim, nos[a].p)) < 6.0 {
+            return;
+        }
+        let troco = (a, (a + 1).min(n - 1));
+        let Some(mut banca) = self.banca(nos, troco) else { return };
+        let inicio = nos.clone();
+        let mut melhor = banca.atual;
+        let rumos = [unitario(menos(curva[0], nos[a].p)), unitario(menos(curva[1], fim))];
+        for abanao in ABANOES {
+            if melhor < SACUDIR * self.quarto {
+                return;
+            }
+            let mut novos = inicio.clone();
+            let nova = [0, 1].map(|e| {
+                let [ao_longo, ao_lado] = abanao[e];
+                let u = rumos[e];
+                let d = soma(vezes(u, ao_longo * g), vezes([-u[1], u[0]], ao_lado * g));
+                self.fundo.vista.mapa.desenhador.no(soma(curva[e], d))
+            });
+            novos[a].curva = Some(nova);
+            let erro = banca.erro(&novos);
+            banca.ficar(&novos, erro);
+            banca.acomodar(&mut novos, troco, MUDAR * self.quarto);
+            if banca.atual < melhor - MUDAR * self.quarto {
+                melhor = banca.atual;
+                *nos = novos;
+            }
+        }
+    }
+
     /// Tenta dividir o lado que começa no nó `a`.
     fn mais_um(&self, nos: &mut Vec<No>, a: usize) -> bool {
         let n = nos.len();
-        if nos[a].curva.is_some() {
-            return false;
-        }
         let (p, q) = (nos[a].p, nos[(a + 1) % n].p);
         let comprido = norma(menos(q, p));
-        if comprido < 3.0 {
+        if comprido < 3.0 || nos[a].curva.is_some() && comprido < 8.0 {
             return false;
         }
         let troco = (a, (a + 1).min(n - 1));
@@ -542,10 +638,37 @@ impl Percurso<'_> {
         }
         let perto = (2.0 / comprido).min(0.4);
         let mut melhor: Option<(f64, Vec<No>)> = None;
-        for t in [0.5, perto, 1.0 - perto, 0.25, 0.75] {
-            let mut novos = nos.clone();
-            novos.insert(a + 1, No { p: self.fundo.vista.mapa.desenhador.no(soma(p, vezes(menos(q, p), t))), marca: 0, curva: None });
-            let ate = (a + 2).min(novos.len() - 1);
+        let no = |p: Ponto| self.fundo.vista.mapa.desenhador.no(p);
+        let mut provas: Vec<Vec<No>> = Vec::new();
+        if let Some([c, d]) = nos[a].curva {
+            for t in [0.5, 0.3, 0.7] {
+                let m = |a: Ponto, b: Ponto| soma(a, vezes(menos(b, a), t));
+                let (e, f, g) = (m(p, c), m(c, d), m(d, q));
+                let (h, i) = (m(e, f), m(f, g));
+                let mut novos = nos.clone();
+                novos[a].curva = Some([no(e), no(h)]);
+                novos.insert(a + 1, No { p: no(m(h, i)), marca: 0, curva: Some([no(i), no(g)]) });
+                provas.push(novos);
+            }
+        } else {
+            for t in [0.5, perto, 1.0 - perto, 0.25, 0.75] {
+                let mut novos = nos.clone();
+                novos.insert(a + 1, No { p: no(soma(p, vezes(menos(q, p), t))), marca: 0, curva: None });
+                provas.push(novos);
+            }
+            // Um lado comprido pode ser uma curva muito aberta.
+            if comprido > 12.0 {
+                let u = vezes(unitario(menos(q, p)), comprido / 3.0);
+                let lado = vezes([-u[1], u[0]], 3.0 * self.fundo.vista.mapa.desenhador.grao / comprido);
+                for sinal in [1.0, -1.0] {
+                    let mut novos = nos.clone();
+                    novos[a].curva = Some([no(soma(soma(p, u), vezes(lado, sinal))), no(soma(menos(q, u), vezes(lado, sinal)))]);
+                    provas.push(novos);
+                }
+            }
+        }
+        for mut novos in provas {
+            let ate = (a + 1 + novos.len() - n).min(novos.len() - 1);
             let erro = banca.erro(&novos);
             banca.ficar(&novos, erro);
             banca.acomodar(&mut novos, (a, ate), MUDAR * self.quarto);
@@ -555,8 +678,9 @@ impl Percurso<'_> {
         }
         match melhor {
             Some((_, novos)) => {
+                let entrou = novos.len() > n;
                 *nos = novos;
-                true
+                entrou
             }
             None => false,
         }

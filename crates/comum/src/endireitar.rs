@@ -64,7 +64,7 @@ pub(crate) fn fechar(nos: &[No]) -> Anel {
 }
 
 /// Direções de saída e de chegada do lado entre dois nós.
-fn direcoes(a: &No, b: &No) -> [Ponto; 2] {
+pub(crate) fn direcoes(a: &No, b: &No) -> [Ponto; 2] {
     let corda = unitario(menos(b.p, a.p));
     let Some([c, d]) = a.curva else { return [corda; 2] };
     let seguro = |v: Ponto| if norma(v) > 0.1 { unitario(v) } else { corda };
@@ -523,7 +523,7 @@ fn refletido(v: Ponto, eixo: Ponto) -> Ponto {
 }
 
 /// Os pontos do caminho, a cerca de um píxel uns dos outros.
-fn a_passo(caminho: &[Ponto]) -> Vec<Ponto> {
+pub(crate) fn a_passo(caminho: &[Ponto]) -> Vec<Ponto> {
     let mut saida = vec![caminho[0]];
     for w in caminho.windows(2) {
         let n = norma(menos(w[1], w[0])).ceil().max(1.0) as usize;
