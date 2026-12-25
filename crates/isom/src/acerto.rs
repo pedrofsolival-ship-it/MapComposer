@@ -73,6 +73,7 @@ fn nome(passo: char) -> &'static str {
         'a' => "Tirar vértices a mais",
         'j' => "Ligar as linhas",
         'p' => "Afinar as posições",
+        'l' => "Tirar as linhas curtas de mais",
         'm' => "Sair dos patamares",
         'f' => "Acrescentar o que falta",
         'z' => "Reler as zonas problemáticas",
@@ -99,9 +100,10 @@ fn norma_do_que_falta() -> Norma {
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações, p é polimento e m desarruma os vértices e volta a acertá-los, para sair de
-/// posições de que o acerto não sai sozinho. Nas imagens feitas no Windows, n desenha como ele (N deixa
+/// posições de que o acerto não sai sozinho, e l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
+/// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -150,6 +152,12 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 let antes = m.endireitar_pontas();
                 m.polir(1, None, &fixo);
                 eprintln!("  pontas viradas: {antes} e {}", m.endireitar_pontas());
+            }
+            'l' => {
+                // O dobro da largura de uma curva de nível (0,14 mm), à escala do mapa.
+                let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
+                m.esticar_pontos("108", 0.03 * unidade / m.mm);
+                eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
             }
             'm' => {
                 eprintln!("  objetos mudados: {}", m.agitar(&fixo));

@@ -83,7 +83,7 @@ A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--
 O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:
 
 ```
-cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrzjscapfzjcapfmpmp
+cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrzjscapfzjcapfmpmpl
 ```
 
 Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapper), os píxeis por polegada, a escala, o nome dos ficheiros de saída e os passos do acerto à imagem:
@@ -98,6 +98,7 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | j | Liga as curvas de nível interrompidas por outros símbolos e endireita as bifurcações de caminhos |
 | p | Afina as posições por frações de píxel |
 | m | Desarruma um pouco os vértices, mesmo que o desenho piore, volta a acertá-los e fica com o melhor: tira-os de posições de que o acerto não sai sozinho |
+| l | Tira as curvas de nível curtas de mais para existirem, ou prolonga com elas a linha que continuavam |
 | f | Acrescenta o que a imagem mostra e o mapa não tem |
 | z | Relê só as zonas problemáticas, com cada píxel dividido, experimenta nelas outras soluções e fica com o que melhor desenha a imagem; repete enquanto melhorar |
 

@@ -38,9 +38,9 @@ fn ampliacao(u: f64) -> f64 {
 }
 
 /// Os passos do acerto de uma conversão completa.
-pub const PASSOS: &str = "rrdrzjscapfzjcapfmpmp";
+pub const PASSOS: &str = "rrdrzjscapfzjcapfmpmpl";
 /// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
-const TEMPOS: [f64; 22] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0, 40.0, 7.0, 40.0, 7.0];
+const TEMPOS: [f64; 23] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0, 40.0, 7.0, 40.0, 7.0, 0.5];
 
 /// Os ajustes do ciclo na ISOM. Sem as hipóteses de outro símbolo: um só traço de um caminho 504 é igual a uma estrada
 /// 503, e a imagem não os distingue.
@@ -138,7 +138,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, passos, (&ler, ciclo), &comecar)?;
+        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
         objetos = novos;
         igual.trocar(medidos);
     }

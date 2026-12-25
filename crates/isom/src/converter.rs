@@ -497,6 +497,7 @@ impl<'a> Conversor<'a> {
         let (r, passo) = (0.125 * u, 0.45 * u);
         let filas = self.tirar_pontos(&mut m, &tinta, r, passo, &por_cima);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("108", a)));
+        self.pontos_soltos(&mut m, &tinta, r, &por_cima);
         self.pontuais(&mut m, &tinta, Castanho, &["111", "112", "115"]);
         self.muros_de_terra(&mut m, &tinta, &por_cima);
         self.colinas(&mut m, &tinta);
@@ -1330,6 +1331,23 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             s.extend(partir_fila(&fila, passo).iter().map(|f| ajustar(&reamostrar(&por_pontos(f), 1.0), false, &EIXO)));
         }
         s
+    }
+
+    /// Um ponto pequeno castanho longe de outros: é o mesmo ponto do 108, e não uma curva de nível minúscula.
+    fn pontos_soltos(&mut self, m: &mut Mascara, tinta: &Grelha<f32>, r: f64, tapa: &Mascara) {
+        // Junto do preto, o que parece castanho costuma ser a mistura dele com o amarelo.
+        let perto = dilatar(tapa, 2.0);
+        for k in manchas(m, true).0 {
+            if k.largura().max(k.altura()) as f64 > 2.0 * r + 3.0 || k.pixeis.iter().any(|&i| perto.v[i as usize]) {
+                continue;
+            }
+            let (c, a, b, _, _) = elipse(&k, tinta);
+            if a < 1.3 * r + 0.4 && b > 0.72 * r - 0.2 && a < 1.45 * b {
+                k.pixeis.iter().for_each(|&i| m.v[i as usize] = false);
+                let d = 0.25 * r;
+                self.objetos.push(Objeto::linha("108", vec![no([c[0] - d, c[1]]), no([c[0] + d, c[1]])]));
+            }
+        }
     }
 
     /// Centros dos anéis verdes de centro branco: grandes (417) e pequenos (418).

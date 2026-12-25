@@ -170,6 +170,72 @@ impl Mapa {
         tirados
     }
 
+    /// Uma linha de pontos que ficou só com um tem comprimento quase nulo, e há programas que não a mostram: passa a ter
+    /// este, em milímetros, com o ponto no mesmo sítio.
+    pub fn esticar_pontos(&mut self, codigo: &str, comprimento: f64) {
+        for i in 0..self.pecas.len() {
+            let Some(p) = self.pecas[i].clone().filter(|p| p.tipo == Tipo::Linha && &*p.codigo == codigo) else { continue };
+            let (a, b) = (p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p());
+            let (d, l) = (menos(b, a), comprimento * self.mm);
+            if p.aneis[0].len() == 2 && norma(d) < l {
+                let u = if norma(d) > 1e-6 { unitario(d) } else { [1.0, 0.0] };
+                let (centro, m) = (vezes(soma(a, b), 0.5), vezes(u, l / 2.0));
+                let nova = p.com_aneis(&self.desenhador, vec![vec![Vertice::em(menos(centro, m), 0), Vertice::em(soma(centro, m), 0)]]);
+                self.trocar(i, Some(nova));
+            }
+        }
+    }
+
+    /// Tira as linhas destes símbolos mais curtas do que `minimo`, em milímetros: ninguém desenha uma curva desse tamanho.
+    /// Se continuava outra e a imagem a mostra, a outra é que se prolonga. Devolve quantas tirou e quantas prolongou.
+    pub fn tirar_curtas(&mut self, codigos: &[&str], minimo: f64) -> (usize, usize) {
+        let (mut tiradas, mut prolongadas) = (0, 0);
+        let comprimento = |p: &Peca| achatar(&p.aneis[0]).windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+        let serve = |p: &Peca| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo);
+        let curtas: Vec<usize> = (0..self.pecas.len())
+            .filter(|&i| self.pecas[i].as_deref().is_some_and(|p| serve(p) && comprimento(p) < minimo * self.mm)).collect();
+        for &i in &curtas {
+            let Some(p) = self.pecas[i].clone() else { continue };
+            let (a, b) = (p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p());
+            let perto = Caixa::de([a, b]).alargar(ENCOSTADAS);
+            let melhor = {
+                let mut vista = self.vista();
+                vista.mudadas.insert(i, None);
+                let mut melhor: Option<(f64, usize, Peca)> = None;
+                for (k, q) in self.pecas.iter().enumerate().filter_map(|(k, q)| Some((k, q.as_deref()?))) {
+                    if curtas.contains(&k) || !serve(q) || !q.caixa.toca(&perto) {
+                        continue;
+                    }
+                    let anel = &q.aneis[0];
+                    let fim = anel.len() - 1;
+                    for (inicio, ponta) in [(true, anel[0]), (false, anel[fim])] {
+                        for (junto, longe) in [(a, b), (b, a)] {
+                            if norma(menos(ponta.p(), junto)) > ENCOSTADAS || norma(menos(longe, ponta.p())) < 1.0 {
+                                continue;
+                            }
+                            let mut novo = anel.clone();
+                            if inicio { novo.insert(0, Vertice::em(longe, 0)) } else { novo.push(Vertice::em(longe, 0)) }
+                            let nova = q.com_aneis(&self.desenhador, vec![novo]);
+                            let comparador = Comparador::novo(&vista, Some(k), None);
+                            let sobe = comparador.custo(&nova).0 - comparador.custo(q).0;
+                            if sobe < -0.5 && melhor.as_ref().is_none_or(|m| sobe < m.0) {
+                                melhor = Some((sobe, k, nova));
+                            }
+                        }
+                    }
+                }
+                melhor
+            };
+            self.trocar(i, None);
+            tiradas += 1;
+            if let Some((_, k, nova)) = melhor {
+                self.trocar(k, Some(nova));
+                prolongadas += 1;
+            }
+        }
+        (tiradas, prolongadas)
+    }
+
     /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
     pub fn juntar(&mut self, codigos: &[&str]) -> usize {
         let mut feitas = 0;
@@ -238,6 +304,27 @@ impl Mapa {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::mapa::Imagem;
+    use crate::omap::Objeto;
+    use crate::simbolos::{Conjunto, Simbolo, SimboloLinha};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn uma_curva_minuscula_nao_fica_no_mapa() {
+        let linha = |a: Ponto, b: Ponto| Objeto { codigo: "103".into(), tipo: Tipo::Linha, aneis: vec![vec![Vertice::em(a, 0), Vertice::em(b, 0)]], angulo: 0.0 };
+        let liso = Arc::new(Simbolo::Linha(SimboloLinha { cor: Some(0), largura: 210.0, ..Default::default() }));
+        let conjunto = Arc::new(Conjunto { por_codigo: [("103".into(), liso)].into(), cores: [(0, [0; 3])].into(), nomes_das_cores: HashMap::new() });
+        let branca = Imagem { largura: 200, altura: 100, rgb: vec![[255; 3]; 200 * 100] };
+        let imagem = Mapa::novo(branca, None, conjunto.clone(), &[linha([20.0, 20.0], [100.0, 20.0])], 495.3).unwrap().desenhar();
+        // A linha certa em duas partes, e um traço que não está na imagem.
+        let lidos = [linha([20.0, 20.0], [95.0, 20.0]), linha([95.0, 20.0], [100.0, 20.0]), linha([50.0, 70.0], [54.0, 70.0])];
+        let mut mapa = Mapa::novo(imagem, None, conjunto, &lidos, 495.3).unwrap();
+        assert_eq!(mapa.tirar_curtas(&["103"], 0.4), (2, 1));
+        let fica = mapa.objetos();
+        assert_eq!(fica.len(), 1);
+        assert_eq!(fica[0].aneis[0].last().unwrap().p(), [100.0, 20.0]);
+    }
 
     #[test]
     fn pontas_encostadas_passam_a_um_vertice() {
