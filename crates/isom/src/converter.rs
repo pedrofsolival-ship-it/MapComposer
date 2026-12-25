@@ -1,5 +1,7 @@
 //! Da imagem aos objetos do mapa.
 
+use mapcomposer_comum::desenho::com_ponto_de_traco;
+use mapcomposer_comum::geometria::{achatar as achatar_comum, Vertice};
 use crate::areas::{self, cobertura, fundo, vetorizar};
 use crate::curvas::*;
 use crate::desenho::Desenho;
@@ -1233,9 +1235,42 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             p.push(p[0]);
             p.extend(l.l.iter().skip(1).copied());
         }
+        // Onde o ritmo dos traços muda, um ponto de traço no meio de um deles acerta-o, e a linha continua inteira.
+        let mut inteiras: Vec<(f64, f64, Vec<f64>)> = vec![];
         for (a, b) in dividir(&l.tracos, traco, falha, tolerancia) {
+            let Some(antes) = inteiras.last_mut().filter(|u| a - u.1 < 1.8 * falha) else {
+                inteiras.push((a, b, vec![]));
+                continue;
+            };
+            // Entre dois pontos mais afastados do que isto já caberia uma falha.
+            let Some(&(s, e)) = l.tracos.iter().find(|t| t.0 < a + 0.5 && t.1 > a + 0.5 && t.1 - t.0 < 1.45 * traco) else {
+                inteiras.push((a, b, vec![]));
+                continue;
+            };
+            let novos = if e - s > 1.2 * traco { vec![s + traco / 2.0, e - traco / 2.0] } else { vec![(s + e) / 2.0] };
+            // Só se junta se as falhas, repartidas por igual de ponto a ponto, continuarem no sítio.
+            let de = antes.2.last().map_or((antes.0, false), |&p| (p, true));
+            let certo = desvio_das_falhas(&l.tracos, de, (novos[0], true), traco, falha) < 1.7 * tolerancia
+                && desvio_das_falhas(&l.tracos, (novos[novos.len() - 1], true), (b, false), traco, falha) < 1.7 * tolerancia;
+            if certo {
+                antes.2.extend(novos);
+                antes.1 = b;
+            } else {
+                inteiras.push((a, b, vec![]));
+            }
+        }
+        for (a, b, pontos) in inteiras {
             let q = reamostrar(&troco_de(&p, a, b), 1.0);
-            self.objetos.push(Objeto::linha(codigo, ajustar(&q, false, &EIXO)));
+            let mut anel: Vec<Vertice> = ajustar(&q, false, &EIXO).iter().map(|n| Vertice::em(n.p, n.m)).collect();
+            let r = achatar_comum(&anel).windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() / (b - a);
+            let mut ultimo = 0.0;
+            for d in pontos {
+                if d - a > ultimo + 2.0 && b - d > 2.0 {
+                    anel = com_ponto_de_traco(&anel, (d - a) * r);
+                    ultimo = d - a;
+                }
+            }
+            self.objetos.push(Objeto::linha(codigo, anel.iter().map(|v| No { p: v.p(), m: v.marca }).collect()));
         }
     }
 

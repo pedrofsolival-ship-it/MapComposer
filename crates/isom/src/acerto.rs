@@ -81,6 +81,9 @@ fn nome(passo: char) -> &'static str {
     }
 }
 
+/// Linhas da mesma cor que se confundem umas com as outras quando estão sobrepostas.
+const FAMILIAS: [&[&str]; 3] = [&["101", "102", "103", "104"], &["501.2", "503", "504", "505", "506", "508", "520.1"], &["304", "305", "306"]];
+
 /// O que se pode acrescentar onde a imagem mostra alguma coisa que o mapa não tem.
 fn norma_do_que_falta() -> Norma {
     Norma {
@@ -130,11 +133,12 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 let antes = contar(&m);
                 let mexidas = m.sem_repetidas(&norma().linhas);
                 m.refinar(1, Some(mexidas), &fixo);
+                eprintln!("  sobras: {}", m.tirar_sobras(&FAMILIAS, &fixo));
                 m.aliviar(&norma().lisos, &tracos_certos);
                 eprintln!("  vértices: {antes} -> {}", contar(&m));
             }
             'j' => {
-                eprintln!("  linhas repetidas: {}", m.sem_repetidas(&norma().linhas).len());
+                eprintln!("  linhas repetidas: {}, sobras: {}", m.sem_repetidas(&norma().linhas).len(), m.tirar_sobras(&FAMILIAS, &fixo));
                 eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
                 let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
                 eprintln!("  bifurcações: {} objetos", mexidos.len());

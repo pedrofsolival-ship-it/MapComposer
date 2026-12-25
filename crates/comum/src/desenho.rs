@@ -388,7 +388,7 @@ impl Desenhador {
         }
         let largura = s.largura * self.k;
         let tracos = match s.tracejado {
-            Some(t) => caminho.tracejar(t.traco * self.k, t.falha * self.k, t.meias_pontas),
+            Some(t) => caminho.tracejar(t.traco * self.k, t.falha * self.k, t.meias_pontas, &parte.divisoes),
             None => Vec::new(),
         };
         let desenhar = |pontos: &[Ponto], fechado: bool, saida: &mut Vec<Forma>| {
@@ -412,7 +412,7 @@ impl Desenhador {
         if let Some(meio) = &s.meio {
             let lugares = match s.tracejado {
                 // Numa linha tracejada, há um a meio de cada traço.
-                Some(t) => caminho.divisao(t.traco * self.k, t.falha * self.k, t.meias_pontas).map(|(a, b)| (a + b) / 2.0).collect(),
+                Some(t) => caminho.divisao(t.traco * self.k, t.falha * self.k, t.meias_pontas, &parte.divisoes).into_iter().map(|(a, b)| (a + b) / 2.0).collect(),
                 None => self.lugares(meio, caminho.total(), &parte.divisoes),
             };
             for d in lugares {
@@ -625,6 +625,31 @@ fn divisoes(anel: &[Vertice]) -> Vec<f64> {
     saida
 }
 
+/// A linha com um ponto de traço à distância dada do início.
+pub fn com_ponto_de_traco(anel: &[Vertice], distancia: f64) -> Anel {
+    let mut s = 0.0;
+    for v in lados(anel, false) {
+        let c = comprimento_do_lado(anel, v);
+        if s + c > distancia {
+            if distancia - s < 0.5 && v > 0 {
+                let mut novo = anel.to_vec();
+                novo[v].marca |= TRACO;
+                return novo;
+            }
+            let t = if anel[v].curvo() {
+                let p = curva_em(anel, v);
+                let q: Vec<Ponto> = (0..=64).map(|i| bezier(&p, i as f64 / 64.0)).collect();
+                Caminho::novo(&q).fracao((distancia - s).max(0.0)) / 64.0
+            } else {
+                (distancia - s) / c
+            };
+            return crate::conferir::com_marca(anel, v, t.clamp(0.02, 0.98));
+        }
+        s += c;
+    }
+    anel.to_vec()
+}
+
 /// Comprimento do lado que começa em v, medido como é desenhado.
 pub fn comprimento_do_lado(anel: &[Vertice], v: usize) -> f64 {
     let fim = anel[(v + 1) % anel.len()].p();
@@ -699,21 +724,35 @@ impl<'a> Caminho<'a> {
         i as f64 + (d - self.s[i]) / (self.s[i + 1] - self.s[i]).max(1e-9)
     }
 
-    /// Onde começa e acaba cada traço de uma linha tracejada.
-    fn divisao(&self, traco: f64, falha: f64, meias_pontas: bool) -> impl Iterator<Item = (f64, f64)> {
-        // Com meios traços nas pontas, cabe mais uma falha no mesmo comprimento.
-        let inicio = if meias_pontas { traco / 2.0 } else { 0.0 };
-        let falhas = falhas_em(self.total(), traco, falha, meias_pontas);
-        let escala = self.total() / if meias_pontas { falhas.max(1.0) * (traco + falha) } else { (falhas + 1.0) * traco + falhas * falha };
+    /// Onde começa e acaba cada traço de uma linha tracejada. `pontos` são as distâncias dos pontos de traço: em cada um
+    /// há sempre o meio de um traço, e entre dois deles as falhas repartem-se por igual.
+    fn divisao(&self, traco: f64, falha: f64, meias_pontas: bool, pontos: &[f64]) -> Vec<(f64, f64)> {
         let total = self.total();
-        (0..=falhas as usize).map(move |j| {
-            let a = (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
-            (a, if j as f64 == falhas { total } else { (j as f64 * (traco + falha) + traco - inicio) * escala })
-        })
+        let limites: Vec<f64> = [0.0].into_iter().chain(pontos.iter().copied()).chain([total]).collect();
+        let mut saida: Vec<(f64, f64)> = Vec::new();
+        for (i, l) in limites.windows(2).enumerate() {
+            let comprimento = l[1] - l[0];
+            let (antes, depois) = (i > 0 || meias_pontas, i + 2 < limites.len() || meias_pontas);
+            let meias = (f64::from(antes) + f64::from(depois)) * traco / 2.0;
+            let falhas = if pontos.is_empty() { falhas_em(comprimento, traco, falha, meias_pontas) } else { ((comprimento - traco + meias) / (traco + falha)).round().max(0.0) };
+            let inicio = if antes { traco / 2.0 } else { 0.0 };
+            let natural = falhas * (traco + falha) + traco - meias;
+            let escala = if natural > 0.0 { comprimento / natural } else { 1.0 };
+            for j in 0..=falhas as usize {
+                let a = l[0] + (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
+                let b = if j as f64 == falhas { l[1] } else { l[0] + (j as f64 * (traco + falha) + traco - inicio) * escala };
+                match saida.last_mut() {
+                    // A outra metade do traço que está no ponto.
+                    Some(u) if i > 0 && j == 0 => u.1 = b,
+                    _ => saida.push((a, b)),
+                }
+            }
+        }
+        saida
     }
 
-    fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool) -> Vec<Vec<Ponto>> {
-        self.divisao(traco, falha, meias_pontas).map(|(a, b)| {
+    fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool, pontos: &[f64]) -> Vec<Vec<Ponto>> {
+        self.divisao(traco, falha, meias_pontas, pontos).into_iter().map(|(a, b)| {
             let meio = self.pontos.iter().zip(&self.s).filter(|(_, &s)| a < s && s < b).map(|(p, _)| *p);
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()
@@ -753,6 +792,17 @@ mod testes {
     }
 
     #[test]
+    fn num_ponto_de_traco_ha_o_meio_de_um_traco() {
+        let caminho = Caminho::novo(&[[0.0, 0.0], [60.0, 0.0]]);
+        // De 10 a 30 há dois meios traços e a falha entre eles; os dois pontos a 30 e 38 fazem um traço mais comprido.
+        let d = caminho.divisao(16.0, 4.0, false, &[10.0, 30.0]);
+        assert_eq!(d.len(), 3, "{d:?}");
+        assert!((d[0].1 - 18.0).abs() < 1e-9 && (d[1].0 - 22.0).abs() < 1e-9, "{d:?}");
+        let d = caminho.divisao(16.0, 4.0, false, &[30.0, 38.0]);
+        assert!(d.len() == 3 && d[1].1 - d[1].0 > 22.0, "{d:?}");
+    }
+
+    #[test]
     fn os_lugares_entre_pontos_de_traco_sao_os_do_ocad() {
         for pontas in [[5.0, 5.0], [2.4, 5.0], [2.4, 2.4]] {
             for comprimento in [0.1, 3.0, 5.1, 9.0, 14.9, 15.0, 15.1, 40.0, 127.3] {
@@ -767,7 +817,7 @@ mod testes {
     #[test]
     fn os_tracos_das_pontas_podem_ter_metade() {
         let caminho = Caminho::novo(&[[0.0, 0.0], [45.0, 0.0]]);
-        let xs = |meias| caminho.tracejar(20.0, 2.5, meias).iter().map(|t| [t[0][0], t[t.len() - 1][0]]).collect::<Vec<_>>();
+        let xs = |meias| caminho.tracejar(20.0, 2.5, meias, &[]).iter().map(|t| [t[0][0], t[t.len() - 1][0]]).collect::<Vec<_>>();
         assert_eq!(xs(true), [[0.0, 10.0], [12.5, 32.5], [35.0, 45.0]]);
         let inteiros = xs(false);
         assert_eq!(inteiros.len(), 2);

@@ -10,6 +10,7 @@ use crate::conferir::Comparador;
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca};
 use crate::omap::Tipo;
+use crate::refino::Fixo;
 
 /// Maior intervalo entre duas pontas, em milímetros.
 const INTERVALO: f64 = 3.0;
@@ -24,6 +25,8 @@ const PRECO: f64 = 4.0;
 
 /// Uma linha inteira a menos disto de outra do mesmo símbolo, em milímetros, está a mais.
 const EM_CIMA: f64 = 0.15;
+/// Um bocado de linha por cima de outra que não faça descer o erro disto, em píxeis, está a mais.
+const SOBRA: f64 = 5.0;
 
 /// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
 struct Ponta {
@@ -125,6 +128,46 @@ impl Mapa {
             }
         }
         ficam
+    }
+
+    /// Tira os bocados de linha que passam quase todos por cima de outra da mesma família e não acrescentam nada que a
+    /// imagem mostre. Devolve quantos tirou.
+    pub fn tirar_sobras(&mut self, familias: &[&[&str]], fixo: &Fixo) -> usize {
+        let mut tirados = 0;
+        for familia in familias {
+            let mut linhas: Vec<(f64, usize, Vec<Ponto>)> = self.pecas.iter().enumerate()
+                .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Linha && familia.contains(&&*p.codigo) && !fixo(p)).map(|p| (i, achatar(&p.aneis[0]))))
+                .map(|(i, l)| (l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum(), i, l)).collect();
+            linhas.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for k in 0..linhas.len() {
+                let (comprido, i, l) = &linhas[k];
+                let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
+                let outras: Vec<[Ponto; 2]> = linhas[k + 1..].iter().filter(|o| self.pecas[o.1].is_some())
+                    .flat_map(|o| o.2.windows(2)).map(|s| [s[0], s[1]]).filter(|s| Caixa::de(s.iter().copied()).toca(&caixa)).collect();
+                // Que parte dela tem outra por baixo.
+                let coberto: f64 = l.windows(2).map(|s| {
+                    let c = norma(menos(s[1], s[0]));
+                    let n = c.ceil().max(1.0);
+                    let sobre = (0..n as usize).filter(|&j| {
+                        let p = soma(s[0], vezes(menos(s[1], s[0]), (j as f64 + 0.5) / n));
+                        outras.iter().any(|o| ao_segmento(p, o[0], o[1]) < EM_CIMA * self.mm)
+                    }).count();
+                    c * sobre as f64 / n
+                }).sum();
+                if coberto < 0.6 * comprido {
+                    continue;
+                }
+                let falta = {
+                    let vista = self.vista();
+                    self.pecas[*i].as_deref().map_or(0.0, |p| -Comparador::novo(&vista, Some(*i), None).custo(p).0)
+                };
+                if falta < SOBRA {
+                    self.trocar(*i, None);
+                    tirados += 1;
+                }
+            }
+        }
+        tirados
     }
 
     /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
