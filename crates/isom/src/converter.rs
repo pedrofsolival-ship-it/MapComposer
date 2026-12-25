@@ -492,7 +492,6 @@ impl<'a> Conversor<'a> {
         let tapa = dilatar(&por_cima.ou_tambem(&m), 1.5);
         let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.72, falha: (2.5, 8.0), traco: 2.6 * u, largura: 1.3 });
         for l in v {
-            let n = l.tracos.len();
             let w = l.largura / u;
             // Falhas que nenhuma outra linha tapa.
             let falhas = l.tracos.windows(2).filter(|t| {
@@ -500,7 +499,7 @@ impl<'a> Conversor<'a> {
                 !tapa.ou(p[0].round() as i64, p[1].round() as i64, false)
             });
             let falhas = falhas.count();
-            let codigo = if n > 1 && w < 0.14 || falhas >= 2 && w < 0.175 { "103" } else if w < 0.115 { "103" } else if w < 0.195 { "101" } else { "102" };
+            let codigo = if falhas > 0 && w < 0.14 || falhas > 1 && w < 0.175 { "103" } else if w < 0.127 { "103" } else if w < 0.195 { "101" } else { "102" };
             if codigo == "103" {
                 self.tracejada(codigo, &l, 2.0 * u, 0.2 * u, 1.2);
             } else {
@@ -644,8 +643,16 @@ impl<'a> Conversor<'a> {
         // Onde se vê o branco, a água não passa: é o que distingue uma ponte de um aqueduto.
         let tapa = tapa.menos(&self.t.mascara(&[Branco]));
         let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.85, falha: (3.0, 9.0), traco: 1.8 * u, largura: 1.5 });
+        // Colunas onde há de certeza uma linha de norte: os bocados que lá sobram também são dela.
+        let nortes: Vec<(f64, f64)> = self.objetos[antes..].iter().filter(|o| o.codigo == "601.3").filter_map(|o| if let Forma::Linha(a) = &o.forma { Some((a[0].p[0], a[1].p[1] - a[0].p[1])) } else { None }).collect();
+        let certa = |x: f64| nortes.iter().filter(|a| (a.0 - x).abs() < 1.2).map(|a| a.1).sum::<f64>() >= 0.2 * h as f64;
         for l in v {
             let w = l.largura / u;
+            let x = l.l.iter().map(|p| p[0]).sum::<f64>() / l.l.len() as f64;
+            if w < 0.24 && l.l.iter().all(|p| (p[0] - x).abs() < 1.2) && nortes.iter().any(|a| (a.0 - x).abs() < 2.0 && certa(a.0)) {
+                self.objetos.push(Objeto::linha("601.3", vec![no(l.l[0]), no(l.l[l.l.len() - 1])]));
+                continue;
+            }
             if l.tracos.len() > 1 || w < 0.24 && l.comprimento() < 1.9 * u {
                 self.tracejada("306", &l, 1.25 * u, 0.25 * u, 1.2);
             } else {
@@ -1086,7 +1093,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             }
             // Uma vedação não é tão curta: é um ramal entre dois caminhos.
             if n == 1 && w > 0.215 && w < 0.3 && l.comprimento() < 4.5 * u {
-                self.continua(if l.comprimento() < 2.0 * u { "505" } else { "504" }, &l);
+                self.continua("505", &l);
                 continue;
             }
             if n == 1 && l.comprimento() > if w > 0.3 { 4.5 * u } else if w > 0.21 { 3.0 * u } else { 1.7 * u } || w < 0.16 && n < 3 {
@@ -1099,6 +1106,11 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                 .map(|(c, largura, t, f)| (c, t, f, custo_tracejado(&l.tracos, t * u, f * u, 1.2) + 40.0 * f64::abs(w - largura)))
                 .min_by(|a, b| a.3.total_cmp(&b.3))
                 .unwrap();
+            // Uma linha contínua com poucas falhas, onde outra coisa passa por cima ou o desenho a interrompe.
+            if (n - 1) as f64 * (t + f) * u < 0.35 * l.comprimento() && w < 0.16 {
+                self.continua("501.2", &l);
+                continue;
+            }
             self.tracejada(c, &l, t * u, f * u, 1.2);
         }
         for (d, _) in bolas.iter().zip(&de_muro).filter(|(_, &muro)| !muro) {
