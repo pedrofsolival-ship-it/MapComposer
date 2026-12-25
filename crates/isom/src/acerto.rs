@@ -7,6 +7,7 @@ use mapcomposer_comum::conferir::Norma;
 use mapcomposer_comum::mapa::{self, Mapa, Peca};
 use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
+use mapcomposer_comum::reler::Leitor;
 use mapcomposer_comum::{geometria::Vertice, omap};
 use xmltree::Element;
 
@@ -30,6 +31,11 @@ const COM_MARCAS: [&str; 4] = ["515", "518", "108", "416"];
 /// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
     matches!(&*p.codigo, "407" | "409" | "307.1" | "308" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
+}
+
+/// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também.
+fn das_tramas(p: &Peca) -> bool {
+    matches!(&*p.codigo, "402" | "402.1" | "404" | "404.1" | "407" | "409" | "307.1" | "308" | "310" | "709" | "601.1" | "601.3")
 }
 
 /// Os muros de terra arruinados só se deslocam: os traços já estão bem contados.
@@ -65,6 +71,7 @@ fn nome(passo: char) -> &'static str {
         'a' => "Tirar vértices a mais",
         'j' => "Ligar as linhas",
         'p' => "Afinar as posições",
+        'z' => "Reler as zonas problemáticas",
         'n' | 'N' => "Escolher como se desenha",
         'g' | 'G' => "Pôr os vértices na grelha",
         _ => "Aproximar da imagem",
@@ -74,10 +81,10 @@ fn nome(passo: char) -> &'static str {
 /// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
-/// acerto fino, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
+/// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações e p é polimento. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso. `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str, ler_zona: &Leitor, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -133,6 +140,11 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 // Nas imagens feitas no Windows, a pena dos traços finos não se distingue da de largura certa: as curvas
                 // são muitos segmentos pequenos, e as diferenças entre eles anulam-se.
                 m.engrossar_com_a_direcao(8);
+            }
+            'z' => {
+                let (contas, novos) = m.reler(ler_zona, &crate::NIVEIS, 4, &das_tramas);
+                eprintln!("  zonas relidas: {}, melhoradas: {}, {:.0} píxeis; {} objetos novos", contas.zonas, contas.melhoradas, contas.ganho, novos.len());
+                m.refinar(1, Some(novos), &fixo);
             }
             'n' | 'N' => m.por_nos_nos(p == 'n'),
             'g' => {

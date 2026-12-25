@@ -25,6 +25,7 @@ pub mod omap;
 pub mod progresso;
 pub mod recorte;
 pub mod refino;
+pub mod reler;
 mod riscos;
 pub mod simbolos;
 pub mod vetor;

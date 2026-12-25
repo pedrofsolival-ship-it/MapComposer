@@ -79,6 +79,27 @@ fn onde_na_linha(l: &[P], p: P) -> f64 {
     melhor.1
 }
 
+/// Metade da largura, em milímetros, das linhas finas castanhas e pretas.
+const MEIA_LINHA: f64 = 0.12;
+/// Tinta de um píxel mesmo cheio.
+const CHEIO: f32 = 0.8;
+
+/// A tinta que há em cada píxel. Entre duas linhas muito juntas o papel mal se vê, e as duas parecem uma mancha:
+/// nas mais largas do que uma linha, só conta como tinta o que está mesmo cheio.
+fn separar_vizinhas(tinta: &Grelha<f32>, meia_largura: f64) -> Mascara {
+    let mut m = tinta.mapa(|c| c > 0.5);
+    let largo = dilatar(&abertura(&m, meia_largura), 1.0);
+    for k in manchas(&largo, true).0 {
+        // O que não é orla: à volta tudo tem mais de metade.
+        let dentro = |p: usize| p > m.w && p + m.w < m.v.len() && [p - 1, p + 1, p - m.w, p + m.w].iter().all(|&q| tinta.v[q] > 0.5);
+        let vagos = k.pixeis.iter().filter(|&&p| tinta.v[p as usize] < CHEIO && dentro(p as usize)).count();
+        if vagos > 2 {
+            k.pixeis.iter().for_each(|&p| m.v[p as usize] &= tinta.v[p as usize] > CHEIO);
+        }
+    }
+    m
+}
+
 /// Média móvel, três vezes em cada direção: quase uma gaussiana.
 fn esbater(g: &Grelha<f32>, meio: usize) -> Grelha<f32> {
     let (w, h) = (g.w, g.h);
@@ -330,7 +351,11 @@ fn ligada(m: &Mascara, k: &Mancha, alcance: f64, c: P) -> Mascara {
 
 impl<'a> Conversor<'a> {
     pub fn novo(i: &Imagem, u: f64, modelo: &'a mut Modelo) -> Self {
-        Conversor { t: Tintas::separar(i), u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false), limpa: i.mapa(|c| c), na_orla: Grelha::nova(i.w, i.h, false) }
+        Conversor::com_tintas(i, Tintas::separar(i), u, modelo)
+    }
+
+    pub fn com_tintas(i: &Imagem, t: Tintas, u: f64, modelo: &'a mut Modelo) -> Self {
+        Conversor { t, u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false), limpa: i.mapa(|c| c), na_orla: Grelha::nova(i.w, i.h, false) }
     }
 
     fn vazia(&self) -> Mascara {
@@ -452,13 +477,13 @@ impl<'a> Conversor<'a> {
     fn castanho(&mut self) {
         let u = self.u;
         let tinta = self.t.cobertura(&[Castanho]);
-        let mut m = tinta.mapa(|c| c > 0.5);
+        let mut m = separar_vizinhas(&tinta, MEIA_LINHA * u);
         let por_cima = self.t.mascara(&[Preto, Azul, Roxo]);
         // Pontos do pontilhado.
         let (r, passo) = (0.125 * u, 0.45 * u);
         let filas = self.tirar_pontos(&mut m, &tinta, r, passo, &por_cima);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("108", a)));
-        self.pontuais(&mut m, &tinta, Castanho, &["111", "112"]);
+        self.pontuais(&mut m, &tinta, Castanho, &["111", "112", "115"]);
         self.muros_de_terra(&mut m, &tinta, &por_cima);
         self.colinas(&mut m, &tinta);
         let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u, 0.66 * u);
@@ -896,7 +921,7 @@ impl<'a> Conversor<'a> {
         let por_cima = self.vazia();
         let minimo = 0.3 * tinta.h as f64;
         self.linhas_de_norte(&mut tinta, &por_cima, "601.1", minimo);
-        let mut m = sem_pequenas(&tinta.mapa(|c| c > 0.5), 6, true);
+        let mut m = sem_pequenas(&separar_vizinhas(&tinta, MEIA_LINHA * u), 6, true);
         let tudo = m.clone();
         let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
         self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));

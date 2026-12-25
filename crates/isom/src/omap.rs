@@ -37,6 +37,15 @@ pub struct Objeto {
 
 impl Objeto {
     /// Passa o objeto para píxeis f vezes maiores.
+    pub fn deslocar(&mut self, d: P) {
+        let mover = |p: &mut P| *p = [p[0] + d[0], p[1] + d[1]];
+        match &mut self.forma {
+            Forma::Ponto(p, _) => mover(p),
+            Forma::Linha(a) => a.iter_mut().for_each(|n| mover(&mut n.p)),
+            Forma::Area(a) => a.iter_mut().flatten().for_each(|n| mover(&mut n.p)),
+        }
+    }
+
     pub fn reduzir(&mut self, f: f64) {
         let anel = |a: &mut Anel| a.iter_mut().for_each(|n| n.p = n.p.map(|v| v / f));
         match &mut self.forma {

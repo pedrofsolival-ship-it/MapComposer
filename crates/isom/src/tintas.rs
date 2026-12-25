@@ -152,6 +152,8 @@ pub struct Tintas {
     /// Quanto cobre a segunda tinta, até metade.
     pub parte: Grelha<f32>,
     pub paleta: Paleta,
+    /// Cores frequentes que são outro tom de uma tinta.
+    pub outros_tons: Vec<(Cor, Tinta)>,
 }
 
 impl Tintas {
@@ -176,6 +178,11 @@ impl Tintas {
 
     pub fn separar(img: &Imagem) -> Tintas {
         let (paleta, outros_tons) = ajustar_paleta(img);
+        Tintas::separar_com(img, paleta, outros_tons)
+    }
+
+    /// Como `separar`, com as cores já conhecidas: num bocado pequeno da imagem não há píxeis que cheguem para as achar.
+    pub fn separar_com(img: &Imagem, paleta: Paleta, outros_tons: Vec<(Cor, Tinta)>) -> Tintas {
         let trocada = (!outros_tons.is_empty()).then(|| {
             img.mapa(|c| outros_tons.iter().find(|(o, _)| desvio(c, *o) <= 34).map_or(c, |&(_, t)| paleta[t as usize]))
         });
@@ -295,7 +302,7 @@ impl Tintas {
                 outra.v[i] = classe.v[i];
             }
         }
-        Tintas { classe, outra, parte, paleta }
+        Tintas { classe, outra, parte, paleta, outros_tons }
     }
 }
 
