@@ -14,10 +14,14 @@ use crate::conferir::{Comparador, GANHO};
 use crate::emendar::Simbolos;
 use crate::mapa::{Mapa, Peca};
 use crate::omap::{com_filhos_mut, Ficheiro};
+use crate::progresso::Conta;
 use crate::simbolos::{simbolo_isolado, simbolos_do_mapa, Simbolo};
 
 /// Objetos de cada símbolo que servem de amostra.
 const AMOSTRA: usize = 90;
+
+/// Pares de medidas de um símbolo que se experimentam em conjunto.
+const PARES: usize = 10;
 
 /// Uma medida de um símbolo: o caminho até ao elemento dela, pelos índices dos filhos, e o atributo.
 type Lugar = (Vec<usize>, &'static str);
@@ -37,9 +41,9 @@ fn valor(e: &Element, atributo: &str) -> i32 {
     e.attributes.get(atributo).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro. Ficam de fora as dos riscos e pontos ao longo de
-/// uma linha: enquanto ela não começa e acaba onde deve, eles estão ao lado do sítio, e quanto mais finos, menos erro.
-fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
+/// As medidas que o desenho usa, no símbolo e nos que ele tem dentro. Sem `riscos`, ficam de fora as dos riscos e pontos ao
+/// longo de uma linha: enquanto ela não começa e acaba onde deve, eles estão ao lado do sítio, e quanto mais finos, menos erro.
+fn medidas(e: &Element, riscos: bool, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
     let mut juntar = |nomes: &[&'static str]| {
         saida.extend(nomes.iter().filter(|n| valor(e, n) > 0).map(|&n| (caminho.clone(), n)));
     };
@@ -51,13 +55,16 @@ fn medidas(e: &Element, caminho: &mut Vec<usize>, saida: &mut Vec<Lugar>) {
             if e.attributes.get("dashed").is_some_and(|d| d == "true") {
                 juntar(&["dash_length", "break_length"]);
             }
+            if riscos && e.get_child("mid_symbol").is_some() {
+                juntar(&["segment_length", "end_length"]);
+            }
         }
         _ => {}
     }
     for (i, f) in e.children.iter().enumerate() {
-        if let Some(f) = f.as_element().filter(|f| !["description", "object", "mid_symbol"].contains(&f.name.as_str())) {
+        if let Some(f) = f.as_element().filter(|f| f.name != "description" && f.name != "object" && (riscos || f.name != "mid_symbol")) {
             caminho.push(i);
-            medidas(f, caminho, saida);
+            medidas(f, riscos, caminho, saida);
             caminho.pop();
         }
     }
@@ -132,9 +139,11 @@ impl Mapa {
         }
         let elementos: Vec<Element> = simbolos_do_mapa(ficheiro.raiz())
             .filter(|s| s.attributes.get("code").and_then(|c| usos.get(c.as_str())).is_some_and(|u| u.len() >= 3)).cloned().collect();
+        let conta = Conta::nova(elementos.len());
         let resultados: Vec<(Element, Vec<Calibrada>)> = elementos.into_par_iter().map(|mut s| {
             let codigo = s.attributes["code"].clone();
             let mudancas = self.calibrar_simbolo(&mut s, &codigo, &usos[codigo.as_str()]);
+            conta.mais_um();
             (s, mudancas)
         }).filter(|(_, m)| !m.is_empty()).collect();
         self.trocar_simbolos(ficheiro, resultados.iter().map(|r| &r.0));
@@ -153,7 +162,7 @@ impl Mapa {
             amostra.iter().map(|(p, c)| c.custo(&p.com_simbolo(&self.desenhador, simbolo.clone())).0).sum()
         };
         let mut lugares = Vec::new();
-        medidas(s, &mut Vec::new(), &mut lugares);
+        medidas(s, self.calibrar_riscos, &mut Vec::new(), &mut lugares);
         if lugares.is_empty() || amostra.len() < 3 {
             return Vec::new();
         }
@@ -173,6 +182,22 @@ impl Mapa {
                 }).min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((c, novo)) = melhor.filter(|(c, _)| atual - c > minimo) {
                     ganhos[l] += atual - c;
+                    (*s, atual, mudou) = (novo, c, true);
+                }
+            }
+            // Medidas que se compensam (raio de dentro e espessura do anel, por exemplo) só melhoram juntas.
+            for (a, b) in (0..lugares.len()).flat_map(|a| (a + 1..lugares.len()).map(move |b| (a, b))).take(PARES) {
+                let (va, vb) = (ler_medida(s, &lugares[a]), ler_medida(s, &lugares[b]));
+                let melhor = [-60, -30, 30, 60].into_iter().flat_map(|p| [-p, -p / 2, p / 2, p].map(|q| (va + p, vb + q)))
+                    .filter(|&(x, y)| x > 10 && y > 10 && plausivel(iniciais[a], x) && plausivel(iniciais[b], y)).map(|(x, y)| {
+                        let mut novo = s.clone();
+                        por_medida(&mut novo, &lugares[a], x);
+                        por_medida(&mut novo, &lugares[b], y);
+                        (custo(&novo), novo)
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((c, novo)) = melhor.filter(|(c, _)| atual - c > minimo) {
+                    ganhos[a] += atual - c;
+                    ganhos[b] += atual - c;
                     (*s, atual, mudou) = (novo, c, true);
                 }
             }

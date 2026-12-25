@@ -55,6 +55,8 @@ pub struct SimboloLinha {
     /// Cor, largura e distância do eixo da linha ao da borda, com sinal.
     pub bordas: Vec<(Cor, f64, f64)>,
     pub meio: Option<Meio>,
+    /// Símbolos no início e no fim da linha.
+    pub pontas: [Option<SimboloPonto>; 2],
 }
 
 impl SimboloLinha {
@@ -89,6 +91,26 @@ pub struct Meio {
 pub struct SimboloArea {
     pub cor: Cor,
     pub tem_padroes: bool,
+    /// As tramas da área. O conversor não as desenha; servem para mostrar o mapa.
+    pub padroes: Vec<Padrao>,
+}
+
+/// Uma trama: linhas paralelas, contadas desde a origem das coordenadas.
+#[derive(Debug)]
+pub struct Padrao {
+    /// Em radianos, no sentido contrário ao dos ponteiros do relógio.
+    pub angulo: f64,
+    /// Distância entre linhas.
+    pub passo: f64,
+    pub desvio: f64,
+    pub motivo: Motivo,
+}
+
+#[derive(Debug)]
+pub enum Motivo {
+    Riscas { cor: Cor, largura: f64 },
+    /// Símbolos ao longo de cada linha: distância entre eles e desvio do primeiro.
+    Pontos { ponto: SimboloPonto, entre: f64, desvio: f64 },
 }
 
 impl Simbolo {
@@ -234,7 +256,8 @@ fn ler_simbolo(s: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> Simbolo {
         return Simbolo::Linha(ler_linha(e, por_id));
     }
     if let Some(e) = filho(s, "area_symbol") {
-        return Simbolo::Area(SimboloArea { cor: cor(e, "inner_color"), tem_padroes: filho(e, "pattern").is_some() });
+        let padroes = elementos(e, "pattern").filter_map(|p| ler_padrao(p, por_id)).collect();
+        return Simbolo::Area(SimboloArea { cor: cor(e, "inner_color"), tem_padroes: filho(e, "pattern").is_some(), padroes });
     }
     if let Some(e) = filho(s, "combined_symbol") {
         let partes = elementos(e, "part").filter_map(|p| match p.attributes.get("symbol") {
@@ -244,6 +267,16 @@ fn ler_simbolo(s: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> Simbolo {
         return Simbolo::Composto(partes.collect());
     }
     Simbolo::Outro
+}
+
+fn ler_padrao(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> Option<Padrao> {
+    let motivo = if e.attributes.get("type").map(String::as_str) == Some("1") {
+        Motivo::Riscas { cor: cor(e, "color"), largura: numero(e, "line_width") }
+    } else {
+        let ponto = ler_ponto(filho(filho(e, "symbol")?, "point_symbol")?, por_id);
+        Motivo::Pontos { ponto, entre: numero(e, "point_distance"), desvio: numero(e, "offset_along_line") }
+    };
+    Some(Padrao { angulo: numero(e, "angle"), passo: numero(e, "line_spacing"), desvio: numero(e, "line_offset"), motivo })
 }
 
 fn ler_ponto(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloPonto {
@@ -296,5 +329,8 @@ fn ler_linha(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloLinha 
         }),
         bordas,
         meio,
+        pontas: ["start_symbol", "end_symbol"].map(|n| {
+            filho(e, n).and_then(|m| filho(m, "symbol")).and_then(|s| filho(s, "point_symbol")).map(|p| ler_ponto(p, por_id))
+        }),
     }
 }

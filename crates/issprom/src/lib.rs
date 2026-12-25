@@ -3,6 +3,7 @@
 //! Os códigos com algarismos a mais (513.7, 515.9 e outros) são símbolos auxiliares, acrescentados
 //! ao ficheiro pelo reconhecimento.
 
+pub mod passos;
 pub mod reconhecer;
 pub mod resolucao;
 pub mod simbolos;
@@ -28,6 +29,7 @@ pub fn norma() -> Norma {
             vec!["417", "418", ARVORE_ESCURA, "419"],
         ],
         com_pontos: vec![vec!["513.7", "513.1", "513.2", "516"], vec!["515", "518"]],
+        tracejar_pelo_erro: false,
         trocos: vec![vec!["104", TALUDE_SEM_RISCOS, "101"], vec!["515", "515.9"]],
         lisos: vec!["101", "102", "103", "305", "306", "601.5", "302.6"],
         areas: vec![

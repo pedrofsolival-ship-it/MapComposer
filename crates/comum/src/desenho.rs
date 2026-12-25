@@ -38,13 +38,27 @@ pub struct Forma {
 }
 
 impl Forma {
-    fn nova(cor: Tinta, figura: Figura) -> Self {
+    pub(crate) fn nova(cor: Tinta, figura: Figura) -> Self {
         let caixa = match &figura {
             Figura::Quadrilatero(p) => Caixa::de(*p),
             Figura::Disco(c, r) | Figura::Coroa(c, r, _) => Caixa::de([*c]).alargar(*r),
             Figura::Poligono(aneis) => Caixa::de(aneis.iter().flatten().copied()),
         };
         Forma { cor, figura, caixa }
+    }
+
+    /// A mesma forma, k vezes maior e depois deslocada.
+    pub fn ampliada(&self, k: f64, desvio: Ponto) -> Self {
+        let p = |p: &Ponto| soma(vezes(*p, k), desvio);
+        let figura = match &self.figura {
+            Figura::Quadrilatero(q) => Figura::Quadrilatero([p(&q[0]), p(&q[1]), p(&q[2]), p(&q[3])]),
+            Figura::Disco(c, r) => Figura::Disco(p(c), r * k),
+            Figura::Coroa(c, fora, dentro) => Figura::Coroa(p(c), fora * k, dentro * k),
+            Figura::Poligono(aneis) => Figura::Poligono(aneis.iter().map(|a| a.iter().map(p).collect()).collect()),
+        };
+        let [x0, y0, x1, y1] = self.caixa.0;
+        let (a, b) = (p(&[x0, y0]), p(&[x1, y1]));
+        Forma { cor: self.cor, figura, caixa: Caixa([a[0], a[1], b[0], b[1]]) }
     }
 }
 
@@ -274,13 +288,16 @@ pub struct Desenhador {
     pub grao: f64,
     /// Se verdadeiro, os pontos ficam em nós dessa grelha e os traços têm as margens que a pena do Windows lhes dá.
     pub inteiro: bool,
+    /// Se não for zero, os traços com esta largura ou mais, em nós da grelha, engrossam e estreitam com a direção como
+    /// os da pena do Windows, mesmo com os pontos fora dos nós.
+    pub pena: i32,
     /// Prioridades das tintas transparentes, a partir do primeiro bit; VAZIO nas que não se usam.
     pub transparentes: [u8; 8],
 }
 
 impl Desenhador {
     pub fn novo(ppp: f64) -> Self {
-        Desenhador { k: ppp / 25400.0, grao: 0.0, inteiro: false, transparentes: [VAZIO as u8; 8] }
+        Desenhador { k: ppp / 25400.0, grao: 0.0, inteiro: false, pena: 0, transparentes: [VAZIO as u8; 8] }
     }
 
     /// O nó da grelha mais próximo: as coordenadas inteiras do desenho com que a imagem foi feita.
@@ -360,7 +377,7 @@ impl Desenhador {
         }
     }
 
-    fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
+    pub(crate) fn ponto(&self, s: &SimboloPonto, centro: Ponto, angulo: f64, saida: &mut Vec<Forma>) {
         if let Some(cor) = s.cor.filter(|_| s.raio > 0.0) {
             saida.push(Forma::nova(self.tinta(cor), Figura::Disco(self.centro(centro), s.raio * self.k)));
         }
@@ -385,7 +402,7 @@ impl Desenhador {
         }
         let largura = s.largura * self.k;
         let tracos = match s.tracejado {
-            Some(t) => caminho.tracejar(t.traco * self.k, t.falha * self.k, t.meias_pontas),
+            Some(t) => caminho.tracejar(t.traco * self.k, t.falha * self.k, t.meias_pontas, &parte.divisoes),
             None => Vec::new(),
         };
         let desenhar = |pontos: &[Ponto], fechado: bool, saida: &mut Vec<Forma>| {
@@ -407,9 +424,20 @@ impl Desenhador {
             desenhar(&parte.pontos, parte.fechado, saida);
         }
         if let Some(meio) = &s.meio {
-            for d in self.lugares(meio, caminho.total(), &parte.divisoes) {
+            let lugares = match s.tracejado {
+                // Numa linha tracejada, há um a meio de cada traço.
+                Some(t) => caminho.divisao(t.traco * self.k, t.falha * self.k, t.meias_pontas, &parte.divisoes).into_iter().map(|(a, b)| (a + b) / 2.0).collect(),
+                None => self.lugares(meio, caminho.total(), &parte.divisoes),
+            };
+            for d in lugares {
                 let (p, u) = caminho.em(d);
                 self.ponto(&meio.ponto, p, u[1].atan2(u[0]), saida);
+            }
+        }
+        for (ponta, d) in s.pontas.iter().zip([0.0, caminho.total()]) {
+            if let Some(ponto) = ponta {
+                let (p, u) = caminho.em(d);
+                self.ponto(ponto, p, u[1].atan2(u[0]), saida);
             }
         }
     }
@@ -470,7 +498,16 @@ impl Desenhador {
         let segmentos = if fechado { n } else { n - 1 };
         let meia = largura / 2.0;
         let u: Vec<Ponto> = (0..segmentos).map(|i| unitario(menos(p[(i + 1) % n], p[i]))).collect();
+        let pena = if self.grao > 0.0 { (largura / self.grao).round() as i32 } else { 0 };
+        let meias: Vec<f64> = u.iter().map(|&u| {
+            if self.pena == 0 || pena < self.pena {
+                return meia;
+            }
+            let v = caneta::vetor(pena, u, false).map(f64::from);
+            (u[0] * v[1] - u[1] * v[0]).abs() * self.grao / 2.0
+        }).collect();
         for i in 0..segmentos {
+            let meia = meias[i];
             let (mut a, mut b) = (p[i], p[(i + 1) % n]);
             if ponta == Ponta::Quadrada && !fechado {
                 if i == 0 {
@@ -486,6 +523,7 @@ impl Desenhador {
         for i in 0..segmentos {
             let j = if i + 1 < segmentos { i + 1 } else if fechado { 0 } else { break };
             let (q, a, b) = (p[(i + 1) % n], u[i], u[j]);
+            let meia = (meias[i] + meias[j]) / 2.0;
             // Entre dois segmentos quase alinhados, a falha não chega a uma subdivisão.
             if norma(menos(a, b)) * meia * (FINO as f64) < 0.15 {
                 continue;
@@ -606,6 +644,31 @@ fn divisoes(anel: &[Vertice]) -> Vec<f64> {
     saida
 }
 
+/// A linha com um ponto de traço à distância dada do início.
+pub fn com_ponto_de_traco(anel: &[Vertice], distancia: f64) -> Anel {
+    let mut s = 0.0;
+    for v in lados(anel, false) {
+        let c = comprimento_do_lado(anel, v);
+        if s + c > distancia {
+            if distancia - s < 0.5 && v > 0 {
+                let mut novo = anel.to_vec();
+                novo[v].marca |= TRACO;
+                return novo;
+            }
+            let t = if anel[v].curvo() {
+                let p = curva_em(anel, v);
+                let q: Vec<Ponto> = (0..=64).map(|i| bezier(&p, i as f64 / 64.0)).collect();
+                Caminho::novo(&q).fracao((distancia - s).max(0.0)) / 64.0
+            } else {
+                (distancia - s) / c
+            };
+            return crate::conferir::com_marca(anel, v, t.clamp(0.02, 0.98));
+        }
+        s += c;
+    }
+    anel.to_vec()
+}
+
 /// Comprimento do lado que começa em v, medido como é desenhado.
 pub fn comprimento_do_lado(anel: &[Vertice], v: usize) -> f64 {
     let fim = anel[(v + 1) % anel.len()].p();
@@ -680,14 +743,35 @@ impl<'a> Caminho<'a> {
         i as f64 + (d - self.s[i]) / (self.s[i + 1] - self.s[i]).max(1e-9)
     }
 
-    fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool) -> Vec<Vec<Ponto>> {
-        // Com meios traços nas pontas, cabe mais uma falha no mesmo comprimento.
-        let inicio = if meias_pontas { traco / 2.0 } else { 0.0 };
-        let falhas = falhas_em(self.total(), traco, falha, meias_pontas);
-        let escala = self.total() / if meias_pontas { falhas.max(1.0) * (traco + falha) } else { (falhas + 1.0) * traco + falhas * falha };
-        (0..=falhas as usize).map(|j| {
-            let a = (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
-            let b = if j as f64 == falhas { self.total() } else { (j as f64 * (traco + falha) + traco - inicio) * escala };
+    /// Onde começa e acaba cada traço de uma linha tracejada. `pontos` são as distâncias dos pontos de traço: em cada um
+    /// há sempre o meio de um traço, e entre dois deles as falhas repartem-se por igual.
+    fn divisao(&self, traco: f64, falha: f64, meias_pontas: bool, pontos: &[f64]) -> Vec<(f64, f64)> {
+        let total = self.total();
+        let limites: Vec<f64> = [0.0].into_iter().chain(pontos.iter().copied()).chain([total]).collect();
+        let mut saida: Vec<(f64, f64)> = Vec::new();
+        for (i, l) in limites.windows(2).enumerate() {
+            let comprimento = l[1] - l[0];
+            let (antes, depois) = (i > 0 || meias_pontas, i + 2 < limites.len() || meias_pontas);
+            let meias = (f64::from(antes) + f64::from(depois)) * traco / 2.0;
+            let falhas = if pontos.is_empty() { falhas_em(comprimento, traco, falha, meias_pontas) } else { ((comprimento - traco + meias) / (traco + falha)).round().max(0.0) };
+            let inicio = if antes { traco / 2.0 } else { 0.0 };
+            let natural = falhas * (traco + falha) + traco - meias;
+            let escala = if natural > 0.0 { comprimento / natural } else { 1.0 };
+            for j in 0..=falhas as usize {
+                let a = l[0] + (j as f64 * (traco + falha) - inicio).max(0.0) * escala;
+                let b = if j as f64 == falhas { l[1] } else { l[0] + (j as f64 * (traco + falha) + traco - inicio) * escala };
+                match saida.last_mut() {
+                    // A outra metade do traço que está no ponto.
+                    Some(u) if i > 0 && j == 0 => u.1 = b,
+                    _ => saida.push((a, b)),
+                }
+            }
+        }
+        saida
+    }
+
+    fn tracejar(&self, traco: f64, falha: f64, meias_pontas: bool, pontos: &[f64]) -> Vec<Vec<Ponto>> {
+        self.divisao(traco, falha, meias_pontas, pontos).into_iter().map(|(a, b)| {
             let meio = self.pontos.iter().zip(&self.s).filter(|(_, &s)| a < s && s < b).map(|(p, _)| *p);
             std::iter::once(self.em(a).0).chain(meio).chain([self.em(b).0]).collect()
         }).collect()
@@ -727,6 +811,17 @@ mod testes {
     }
 
     #[test]
+    fn num_ponto_de_traco_ha_o_meio_de_um_traco() {
+        let caminho = Caminho::novo(&[[0.0, 0.0], [60.0, 0.0]]);
+        // De 10 a 30 há dois meios traços e a falha entre eles; os dois pontos a 30 e 38 fazem um traço mais comprido.
+        let d = caminho.divisao(16.0, 4.0, false, &[10.0, 30.0]);
+        assert_eq!(d.len(), 3, "{d:?}");
+        assert!((d[0].1 - 18.0).abs() < 1e-9 && (d[1].0 - 22.0).abs() < 1e-9, "{d:?}");
+        let d = caminho.divisao(16.0, 4.0, false, &[30.0, 38.0]);
+        assert!(d.len() == 3 && d[1].1 - d[1].0 > 22.0, "{d:?}");
+    }
+
+    #[test]
     fn os_lugares_entre_pontos_de_traco_sao_os_do_ocad() {
         for pontas in [[5.0, 5.0], [2.4, 5.0], [2.4, 2.4]] {
             for comprimento in [0.1, 3.0, 5.1, 9.0, 14.9, 15.0, 15.1, 40.0, 127.3] {
@@ -741,7 +836,7 @@ mod testes {
     #[test]
     fn os_tracos_das_pontas_podem_ter_metade() {
         let caminho = Caminho::novo(&[[0.0, 0.0], [45.0, 0.0]]);
-        let xs = |meias| caminho.tracejar(20.0, 2.5, meias).iter().map(|t| [t[0][0], t[t.len() - 1][0]]).collect::<Vec<_>>();
+        let xs = |meias| caminho.tracejar(20.0, 2.5, meias, &[]).iter().map(|t| [t[0][0], t[t.len() - 1][0]]).collect::<Vec<_>>();
         assert_eq!(xs(true), [[0.0, 10.0], [12.5, 32.5], [35.0, 45.0]]);
         let inteiros = xs(false);
         assert_eq!(inteiros.len(), 2);

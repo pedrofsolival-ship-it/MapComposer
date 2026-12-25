@@ -13,6 +13,7 @@ use crate::desenho::{Forma, Janela, Tela, VAZIO};
 use crate::geometria::*;
 use crate::mapa::{escura, Mapa, Peca, Rgb, Vista};
 use crate::omap::Tipo;
+use crate::progresso::Conta;
 
 const PASSO: f64 = 0.5; // píxeis, para medir as derivadas
 const MAXIMO: usize = 14; // incógnitas ajustadas de cada vez
@@ -58,7 +59,7 @@ impl Mapa {
         self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.assentada(peca, i))
     }
 
-    fn percorrer(
+    pub(crate) fn percorrer(
         &mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo,
         acertar: impl Fn(&Vista, &Peca, usize) -> Option<Peca> + Sync,
     ) -> usize {
@@ -66,7 +67,9 @@ impl Mapa {
         let mut mudados = HashSet::new();
         for volta in 0..voltas {
             let mut repetir = HashSet::new();
-            for lotes in self.zonas(&mexer, volta) {
+            let series = self.zonas(&mexer, volta);
+            let conta = Conta::nova(series.iter().map(Vec::len).sum());
+            for lotes in series {
                 let resultados: Vec<(usize, Option<Arc<Peca>>)> = lotes.par_iter().flat_map_iter(|lote| {
                     let mut vista = self.vista();
                     for &i in lote {
@@ -75,6 +78,7 @@ impl Mapa {
                             vista.mudadas.insert(i, Some(Arc::new(nova)));
                         }
                     }
+                    conta.mais_um();
                     vista.mudadas
                 }).collect();
                 for (i, peca) in resultados {

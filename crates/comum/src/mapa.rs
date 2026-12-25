@@ -111,6 +111,13 @@ pub struct Mapa {
     pub nitidez: Nitidez,
     /// Píxeis que contam: os das tramas ficam de fora.
     pub conta: Vec<bool>,
+    /// Se o preto desenhado onde a trama não o tem é um erro, apesar de o píxel não contar.
+    pub ver_preto_nas_tramas: bool,
+    /// Se a calibração também mede os riscos e pontos ao longo das linhas.
+    pub calibrar_riscos: bool,
+    /// Os pontos das tramas de cada símbolo: o raio e os centros. Não se comparam com a imagem, mas mostram por onde
+    /// passa o limite da área, que nada mais marca.
+    pub pontos_das_tramas: HashMap<String, (f64, Vec<crate::geometria::Ponto>)>,
     pub desenhador: Desenhador,
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
@@ -137,7 +144,7 @@ impl Mapa {
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
         let alvo = Nitidez::default().desfazer(&imagem);
-        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, pontos_das_tramas: HashMap::new(), desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }
@@ -147,6 +154,12 @@ impl Mapa {
         self.fino = fino;
         self.desenhador.grao = if inteiros { 1.0 / fino as f64 } else { 0.0 };
         self.desenhador.inteiro = false;
+        self.preparar();
+    }
+
+    /// Dá aos traços com esta largura ou mais, em nós da grelha, a grossura da pena do Windows; zero deixa de o fazer.
+    pub fn engrossar_com_a_direcao(&mut self, largura: i32) {
+        self.desenhador.pena = largura;
         self.preparar();
     }
 
@@ -276,7 +289,7 @@ impl Mapa {
     /// Se o píxel é de uma trama, que o desenho não tem, mas se vê que não há lá preto: o preto imprime-se por cima
     /// de tudo, e um traço não pode alargar para lá.
     pub fn sem_preto(&self, x: i32, y: i32) -> bool {
-        !self.conta(x, y) && maior(self.alvo(x, y)) > CLARO
+        self.ver_preto_nas_tramas && !self.conta(x, y) && maior(self.alvo(x, y)) > CLARO
     }
 
     /// Quanto está errada a cor desenhada num píxel.

@@ -14,6 +14,7 @@ use crate::desenho::{falhas_em, Forma, Janela, Tela, Tinta};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::omap::{tipo_do_simbolo, Tipo};
+use crate::progresso::Conta;
 use crate::refino::{pegas, Fixo};
 use crate::simbolos::{Simbolo, Tracejado};
 
@@ -25,6 +26,9 @@ const BLOCO: i32 = 48;
 /// Vezes que se procura emendar linhas: cada emenda pode dar lugar a outra.
 const RONDAS: usize = 3;
 
+/// Comprimento de um troço curto, em milímetros.
+const CURTO: f64 = 2.5;
+
 /// O que a conferência precisa de saber da norma do mapa. Só se usam os símbolos que o ficheiro tiver.
 #[derive(Default)]
 pub struct Norma {
@@ -32,6 +36,8 @@ pub struct Norma {
     pub familias: Vec<Vec<&'static str>>,
     /// Uma linha lisa e, a seguir, as que são ela com pontos ou riscos.
     pub com_pontos: Vec<Vec<&'static str>>,
+    /// Uma linha pode passar a tracejada só por o erro descer, mesmo que se vejam menos de metade das falhas.
+    pub tracejar_pelo_erro: bool,
     /// Linhas que podem continuar umas nas outras, com outro símbolo.
     pub trocos: Vec<Vec<&'static str>>,
     /// Linhas que nunca têm quinas.
@@ -80,10 +86,13 @@ impl Mapa {
         let resto = self.mapa_do_erro();
         let ruido = self.medir_ruido(norma, fixo, &resto);
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| self.pecas[i].is_some()).collect();
-        for lotes in self.zonas(&todos, 0) {
+        let zonas = self.zonas(&todos, 0);
+        let conta = Conta::nova(zonas.iter().map(Vec::len).sum());
+        for lotes in zonas {
             let resultados: Vec<_> = lotes.par_iter().map(|lote| {
                 let mut c = Conferente { vista: self.vista(), norma, fixo, ruido: &ruido, resto: &resto, locais: HashMap::new() };
                 lote.iter().for_each(|&i| c.conferir(i));
+                conta.mais_um();
                 (c.vista.mudadas, c.vista.novas)
             }).collect();
             let (mudadas, novas): (Vec<_>, Vec<_>) = resultados.into_iter().unzip();
@@ -459,11 +468,17 @@ impl Conferente<'_> {
             candidatos.extend(self.cor_que_se_ve(&peca).and_then(|c| self.com_simbolo(c, &peca)));
         } else if let Some(f) = self.norma.familias.iter().find(|f| f.contains(&&*peca.codigo)) {
             candidatos.extend(f.iter().filter(|c| **c != &*peca.codigo).filter_map(|c| self.com_simbolo(c, &peca)));
+            // Um troço curto encostado a outros não chega para dizer que o traço é mais largo.
+            let largura = |p: &Peca| if let Simbolo::Linha(l) = &*p.simbolo { l.largura } else { 0.0 };
+            let caixa = Caixa::de(peca.aneis.iter().flatten().map(Vertice::p));
+            if norma([caixa.0[2] - caixa.0[0], caixa.0[3] - caixa.0[1]]) < CURTO * self.vista.mapa.mm {
+                candidatos.retain(|c| largura(c) <= largura(&peca));
+            }
         }
         // Um tracejado com as falhas um pouco ao lado fica pior do que uma linha contínua, mas é um tracejado.
         if tracejado(&peca).is_some() && self.falhas_a_vista(&peca) {
             candidatos.retain(|c| tracejado(c).is_some());
-        } else {
+        } else if !self.norma.tracejar_pelo_erro {
             // E só há tracejados onde se virem as falhas, ainda que tenham a largura mais certa.
             candidatos.retain(|c| tracejado(c).is_none() || self.falhas_a_vista(c));
         }

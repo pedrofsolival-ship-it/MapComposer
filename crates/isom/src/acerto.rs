@@ -1,0 +1,225 @@
+//! Acerto fino do mapa reconhecido, com as ferramentas comuns às duas normas.
+
+use crate::curvas::{Anel, No, P};
+use crate::imagem::{Imagem, Mascara};
+use crate::omap::{Forma, Objeto};
+use mapcomposer_comum::conferir::Norma;
+use mapcomposer_comum::mapa::{self, Mapa, Peca};
+use mapcomposer_comum::medida::{medir, por_simbolo};
+use mapcomposer_comum::omap::{Ficheiro, Tipo};
+use mapcomposer_comum::reler::{Ciclo, Leitor};
+use mapcomposer_comum::rochas::Rochas;
+use mapcomposer_comum::{geometria::Vertice, omap};
+use std::collections::{BTreeMap, HashMap};
+use xmltree::Element;
+
+/// O que a conferência sabe da ISOM: símbolos parecidos e com que se desenha o que falta.
+fn norma() -> Norma {
+    Norma {
+        familias: vec![vec!["101", "102", "103"], vec!["304", "305", "306"], vec!["109", "110"], vec!["504", "505", "506"]],
+        com_pontos: vec![],
+        tracejar_pelo_erro: true,
+        trocos: vec![],
+        lisos: vec!["101", "102", "103", "304", "305", "306", "601.3"],
+        areas: vec!["410", "408", "406", "401", "403"],
+        linhas: vec!["101", "103", "102"],
+        pontos: vec!["109"],
+        pedras: vec!["204", "205", "207"],
+        inteiros: vec![],
+        contornados: vec![],
+    }
+}
+
+/// Símbolos cujas marcas já ficaram no sítio certo.
+const COM_MARCAS: [&str; 4] = ["515", "518", "108", "416"];
+
+/// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
+fn fixo(p: &Peca) -> bool {
+    matches!(&*p.codigo, "407" | "409" | "307.1" | "308" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
+}
+
+/// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também.
+fn das_tramas(p: &Peca) -> bool {
+    matches!(&*p.codigo, "402" | "402.1" | "404" | "404.1" | "407" | "409" | "307.1" | "308" | "310" | "709" | "601.1" | "601.3")
+}
+
+/// Os muros de terra arruinados só se deslocam: os traços já estão bem contados.
+fn tracos_certos(p: &Peca) -> bool {
+    fixo(p) || &*p.codigo == "106"
+}
+
+pub(crate) fn ler(o: omap::Objeto) -> Objeto {
+    let anel = |a: &Vec<Vertice>| -> Anel { a.iter().map(|v| No { p: v.p(), m: v.marca }).collect() };
+    let forma = match o.tipo {
+        Tipo::Ponto => Forma::Ponto(o.aneis[0][0].p(), o.angulo),
+        Tipo::Linha => Forma::Linha(anel(&o.aneis[0])),
+        Tipo::Area => Forma::Area(o.aneis.iter().map(anel).collect()),
+    };
+    Objeto { codigo: o.codigo, forma }
+}
+
+pub(crate) fn escrever(o: Objeto) -> omap::Objeto {
+    let anel = |a: &Anel| -> Vec<Vertice> { a.iter().map(|n| Vertice::em(n.p, n.m)).collect() };
+    let (tipo, aneis, angulo) = match &o.forma {
+        Forma::Ponto(p, g) => (Tipo::Ponto, vec![vec![Vertice::em(*p, 0)]], *g),
+        Forma::Linha(a) => (Tipo::Linha, vec![anel(a)], 0.0),
+        Forma::Area(a) => (Tipo::Area, a.iter().map(anel).collect(), 0.0),
+    };
+    omap::Objeto { codigo: o.codigo, tipo, aneis, angulo }
+}
+
+fn nome(passo: char) -> &'static str {
+    match passo {
+        'd' => "Ver como a imagem foi desenhada",
+        's' => "Medir os símbolos",
+        'c' => "Conferir os símbolos",
+        'a' => "Tirar vértices a mais",
+        'j' => "Ligar as linhas",
+        'p' => "Afinar as posições",
+        'k' => "Rever as rochas",
+        'l' => "Tirar as linhas curtas de mais",
+        'm' => "Sair dos patamares",
+        'f' => "Acrescentar o que falta",
+        'z' => "Reler as zonas problemáticas",
+        'n' | 'N' => "Escolher como se desenha",
+        'g' | 'q' | 'G' => "Pôr os vértices na grelha",
+        _ => "Aproximar da imagem",
+    }
+}
+
+/// Linhas da mesma cor que se confundem umas com as outras quando estão sobrepostas.
+const FAMILIAS: [&[&str]; 3] = [&["101", "102", "103", "104"], &["501.2", "503", "504", "505", "506", "508", "520.1"], &["304", "305", "306"]];
+
+/// O que se pode acrescentar onde a imagem mostra alguma coisa que o mapa não tem.
+fn norma_do_que_falta() -> Norma {
+    Norma {
+        linhas: vec!["101", "103", "102", "504", "505", "506", "501.2", "305", "306"],
+        pontos: vec!["109", "204", "205", "210.1", "112"],
+        ..norma()
+    }
+}
+
+/// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem e o erro.
+///
+/// Em `passos`, d descobre como a imagem foi feita, r é
+/// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
+/// interrompidas e endireita as bifurcações, p é polimento e m desarruma os vértices e volta a acertá-los, para sair de
+/// posições de que o acerto não sai sozinho, k explica de novo as rochas que se tocam e
+/// l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
+/// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
+/// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element, f64), String> {
+    let mut f = Ficheiro::abrir(ficheiro)?;
+    let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
+    let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
+    // Na medida os pontos não contam, nem a favor nem contra.
+    let medida: Vec<bool> = conta.iter().zip(&pontos.v).map(|(&c, p)| c && !p).collect();
+    let mut m = Mapa::novo(i, Some(conta.clone()), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
+    // As riscas da ISOM são finas e com muito branco entre elas: aqui a regra prende mais caminhos do que corrige.
+    m.ver_preto_nas_tramas = false;
+    // Os pontos do pântano estreito são grandes e já estão no sítio quando se mede.
+    m.calibrar_riscos = true;
+    m.pontos_das_tramas.clone_from(malhas);
+    m.aprender_cores();
+    for (n, p) in passos.chars().enumerate() {
+        comecar(n, nome(p));
+        match p {
+            'r' => {
+                m.refinar(1, None, &fixo);
+            }
+            'c' => {
+                let (contas, mexidos) = m.conferir(&norma(), &tracos_certos);
+                eprintln!("conferência: {contas:?}");
+                m.refinar(1, Some(mexidos), &fixo);
+            }
+            's' => {
+                for c in m.calibrar(&mut f, |c| matches!(c, "108" | "416")) {
+                    eprintln!("  {} {}: {} -> {} ({:.0} píxeis)", c.codigo, c.medida, c.antes, c.depois, c.ganho);
+                }
+            }
+            'a' => {
+                let contar = |m: &Mapa| m.pecas.iter().flatten().flat_map(|p| &p.aneis).map(Vec::len).sum::<usize>();
+                let antes = contar(&m);
+                let mexidas = m.sem_repetidas(&norma().linhas);
+                m.refinar(1, Some(mexidas), &fixo);
+                eprintln!("  sobras: {}", m.tirar_sobras(&FAMILIAS, &fixo));
+                m.aliviar(&norma().lisos, &tracos_certos);
+                eprintln!("  vértices: {antes} -> {}", contar(&m));
+            }
+            'j' => {
+                eprintln!("  linhas repetidas: {}, sobras: {}", m.sem_repetidas(&norma().linhas).len(), m.tirar_sobras(&FAMILIAS, &fixo));
+                eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
+                let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
+                eprintln!("  bifurcações: {} objetos", mexidos.len());
+                m.refinar(1, Some(mexidos), &fixo);
+            }
+            'p' => {
+                let antes = m.endireitar_pontas();
+                m.polir(1, None, &fixo);
+                eprintln!("  pontas viradas: {antes} e {}", m.endireitar_pontas());
+            }
+            'l' => {
+                // O dobro da largura de uma curva de nível (0,14 mm), à escala do mapa.
+                let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
+                m.esticar_pontos("108", 0.03 * unidade / m.mm);
+                eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
+            }
+            'k' => {
+                let mm = |v: f64| v * unidade / m.mm;
+                // O preto vê-se bem por cima das tramas: aqui conta tudo.
+                m.conta.fill(true);
+                let contas = m.rever_rochas(&Rochas {
+                    girar: &["208.1", "208.2"],
+                    direitas: &["204", "205", "207"],
+                    falesias: &["201.3", "202"],
+                    caminhos: &[("503", mm(3.0)), ("504", mm(3.0)), ("505", mm(2.0)), ("506", mm(1.0))],
+                    continuam: &["501.2", "503", "504", "505", "506", "507", "508", "520.1", "513", "514", "515", "516", "518"],
+                    gigante: ("521", "206"),
+                });
+                eprintln!("  rochas: {contas:?}");
+            }
+            'm' => {
+                eprintln!("  objetos mudados: {}", m.agitar(&fixo));
+            }
+            'd' => {
+                for (fino, inteiros, nitidez, exatos) in m.reconhecer_desenho() {
+                    eprintln!("  {fino} por {fino}, traços inteiros: {inteiros}, avivamento {:.3} {:.3}, {exatos:.1} % exatas", nitidez.lados, nitidez.cantos);
+                }
+                m.aprender_cores();
+                // Nas imagens feitas no Windows, a pena dos traços finos não se distingue da de largura certa: as curvas
+                // são muitos segmentos pequenos, e as diferenças entre eles anulam-se.
+                m.engrossar_com_a_direcao(8);
+            }
+            'z' => {
+                let (contas, novos) = m.reler(ler_zona, ciclo, &das_tramas);
+                eprintln!("  zonas relidas: {}, melhoradas: {}, {:.0} píxeis; {} objetos novos", contas.zonas, contas.melhoradas, contas.ganho, novos.len());
+                m.refinar(1, Some(novos), &fixo);
+            }
+            'f' => {
+                let mexidos = m.completar(&norma_do_que_falta(), ciclo);
+                let mut conta: BTreeMap<&str, usize> = BTreeMap::new();
+                mexidos.iter().filter_map(|&i| m.pecas[i].as_ref()).for_each(|p| *conta.entry(&*p.codigo).or_default() += 1);
+                eprintln!("  acrescentados ou abertos: {conta:?}");
+            }
+            'n' | 'N' => m.por_nos_nos(p == 'n'),
+            'g' => {
+                m.assentar(1, None, &fixo);
+            }
+            'q' | 'G' => {
+                let (tirados, mexidos) = m.procurar_nos(p == 'q', &fixo);
+                eprintln!("  {tirados} vértices retirados, {} objetos mudados", mexidos.len());
+            }
+            _ => return Err(format!("Passo desconhecido: {p}")),
+        }
+        m.conta.clone_from(&medida);
+        eprintln!("{p}: {:.3}% sem tramas", medir(&m, &m.desenhar()).erro);
+        m.conta.clone_from(&conta);
+    }
+    m.conta = medida;
+    let desenho = m.desenhar();
+    for (codigo, erro, n) in por_simbolo(&m, &desenho).into_iter().take(16) {
+        eprintln!("  {codigo:6} {erro:.3} %  {n} objetos");
+    }
+    let erro = medir(&m, &desenho).erro;
+    Ok((m.objetos().into_iter().map(ler).collect(), f.raiz().clone(), erro))
+}

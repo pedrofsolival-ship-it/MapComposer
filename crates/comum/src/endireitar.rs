@@ -14,6 +14,7 @@ use crate::geometria::*;
 use crate::mapa::{escura, Mapa, Peca, Vista};
 use crate::medida::erro_do_pixel;
 use crate::omap::Tipo;
+use crate::progresso::Conta;
 use crate::refino::Fixo;
 use crate::simbolos::Simbolo;
 use crate::vetor::{cruzamento, uma_curva};
@@ -114,7 +115,9 @@ impl Mapa {
             self.pecas[i].as_ref().is_some_and(|p| (pontos || p.tipo != Tipo::Ponto) && !fixo(p) && self.janela(p.caixa).is_some())
         }).collect();
         let (mut tirados, mut mexidos) = (0, HashSet::new());
-        for lotes in self.zonas(&todos, 0) {
+        let zonas = self.zonas(&todos, 0);
+        let conta = Conta::nova(zonas.iter().map(Vec::len).sum());
+        for lotes in zonas {
             let resultados: Vec<_> = lotes.par_iter().map(|lote| {
                 let mut vista = self.vista();
                 let mut n = 0;
@@ -124,6 +127,7 @@ impl Mapa {
                         n += menos;
                     }
                 }
+                conta.mais_um();
                 (vista.mudadas, n)
             }).collect();
             for (mudadas, n) in resultados {
