@@ -28,6 +28,7 @@ pub mod omap;
 pub mod progresso;
 pub mod recorte;
 pub mod regras;
+mod pedras;
 pub mod refino;
 pub mod reler;
 mod riscos;

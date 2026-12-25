@@ -24,6 +24,8 @@ fn norma() -> Norma {
         areas: vec!["410", "408", "406", "401", "403"],
         linhas: vec!["101", "103", "102"],
         pontos: vec!["109"],
+        pedras: vec!["204", "205", "207"],
+        inteiros: vec![],
         contornados: vec![],
     }
 }

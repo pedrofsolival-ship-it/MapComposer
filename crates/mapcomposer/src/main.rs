@@ -34,7 +34,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
                          c: conferência e acerto do que mudou;
-                         u: unir as partes da mesma curva de nível num só objeto;
+                         u: unir as partes da mesma curva de nível num só objeto, e as pedras em cima de muros aos muros;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);

@@ -73,6 +73,8 @@ pub fn dar(passo: char, mapa: &mut Mapa, ficheiro: &mut Ficheiro, ciclo: &Ciclo,
         }
         // As partes da mesma curva passam a um só objeto.
         'u' => {
+            let trocados = mapa.pedras_em_muros(&norma(), &fixo);
+            dizer(format!("{} símbolos no lugar de pedras em cima de muros", trocados.len()));
             let antes = mapa.pecas.iter().flatten().count();
             let mexidos = mapa.unir(&norma().lisos);
             dizer(format!("{} linhas unidas a outras, {} objetos mudados", antes - mapa.pecas.iter().flatten().count(), mexidos.len()));
