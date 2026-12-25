@@ -34,6 +34,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
                          c: conferência e acerto do que mudou;
+                         u: unir as partes da mesma curva de nível num só objeto;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
@@ -41,7 +42,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          1 a 8: subdivisões do píxel
                          f: acrescentar o que falta onde a imagem e o mapa não coincidem;
                          z: reler as piores zonas com cada píxel dividido e experimentar nelas outras soluções;
-                         a: o remate que serve à imagem, sqfzGz ou rpepfzr;
+                         a: o remate que serve à imagem, usqfzGzu ou urpepfzru;
                          (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
   --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
                          niveis (divisões do píxel em cada leitura, 1,2; 0 para não reler), hipoteses (soluções a
@@ -54,8 +55,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --relatorio N          os N símbolos com mais erro";
 
 /// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
-const EXATO: &str = "sqfzGz";
-const APROXIMADO: &str = "rpepfzr";
+const EXATO: &str = "usqfzGzu";
+const APROXIMADO: &str = "urpepfzru";
 
 struct Opcoes(HashMap<String, String>);
 
@@ -181,6 +182,12 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
                 mapa.refinar(1, Some(mexidos), &fixo);
+            }
+            // As partes da mesma curva passam a um só objeto.
+            'u' => {
+                let antes = mapa.pecas.iter().flatten().count();
+                let mexidos = mapa.unir(&norma.lisos);
+                println!("         {} linhas unidas a outras, {} objetos mudados", antes - mapa.pecas.iter().flatten().count(), mexidos.len());
             }
             'e' => {
                 let (tirados, mut mexidos) = mapa.endireitar(&fixo);
