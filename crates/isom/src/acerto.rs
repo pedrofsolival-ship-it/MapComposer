@@ -76,7 +76,7 @@ fn nome(passo: char) -> &'static str {
         'f' => "Acrescentar o que falta",
         'z' => "Reler as zonas problemáticas",
         'n' | 'N' => "Escolher como se desenha",
-        'g' | 'G' => "Pôr os vértices na grelha",
+        'g' | 'q' | 'G' => "Pôr os vértices na grelha",
         _ => "Aproximar da imagem",
     }
 }
@@ -98,7 +98,7 @@ fn norma_do_que_falta() -> Norma {
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações e p é polimento. Nas imagens feitas no Windows, n desenha como ele (N deixa
-/// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso. `comecar` recebe o número e o nome de cada um.
+/// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
 pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
@@ -173,8 +173,8 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
             'g' => {
                 m.assentar(1, None, &fixo);
             }
-            'G' => {
-                let (tirados, mexidos) = m.procurar_nos(&fixo);
+            'q' | 'G' => {
+                let (tirados, mexidos) = m.procurar_nos(p == 'q', &fixo);
                 eprintln!("  {tirados} vértices retirados, {} objetos mudados", mexidos.len());
             }
             _ => return Err(format!("Passo desconhecido: {p}")),

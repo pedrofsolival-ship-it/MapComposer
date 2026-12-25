@@ -489,7 +489,7 @@ impl Desenhador {
             if self.pena == 0 || pena < self.pena {
                 return meia;
             }
-            let v = caneta::vetor(pena, u).map(f64::from);
+            let v = caneta::vetor(pena, u, false).map(f64::from);
             (u[0] * v[1] - u[1] * v[0]).abs() * self.grao / 2.0
         }).collect();
         for i in 0..segmentos {
@@ -554,7 +554,12 @@ impl Desenhador {
         let n = p.len();
         let segmentos = if fechado { n } else { n - 1 };
         let u: Vec<Ponto> = (0..segmentos).map(|i| unitario(menos(p[(i + 1) % n], p[i]))).collect();
-        let l: Vec<Ponto> = u.iter().map(|&u| meio(caneta::vetor(pena, u))).collect();
+        // Um segmento de uma curva quase nunca acaba em nós da grelha; um lado direito acaba sempre.
+        let em_no = |q: Ponto| norma(menos(q, self.no(q))) < 0.02 * self.grao;
+        let l: Vec<Ponto> = (0..segmentos).map(|i| {
+            let curva = !(em_no(p[i]) && em_no(p[(i + 1) % n]));
+            meio(caneta::vetor(pena, u[i], curva))
+        }).collect();
         for i in 0..segmentos {
             let (mut a, mut b) = (p[i], p[(i + 1) % n]);
             if ponta == Ponta::Quadrada && !fechado {

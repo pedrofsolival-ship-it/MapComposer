@@ -62,8 +62,8 @@ pub fn dar(passo: char, mapa: &mut Mapa, ficheiro: &mut Ficheiro, ciclo: &Ciclo,
         'g' => {
             mapa.assentar(1, None, &fixo);
         }
-        'G' => {
-            let (tirados, mexidos) = mapa.procurar_nos(&fixo);
+        'q' | 'G' => {
+            let (tirados, mexidos) = mapa.procurar_nos(passo == 'q', &fixo);
             dizer(format!("{tirados} vértices retirados, {} objetos mudados", mexidos.len()));
         }
         'c' => {
