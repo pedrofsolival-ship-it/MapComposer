@@ -13,7 +13,7 @@ use mapcomposer_comum::medida::medir;
 use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro};
 
 pub use simbolos::completar;
-use simbolos::{trocar_cores, ARVORE_ESCURA, BORDO_DE_CAMINHO, IMPENETRAVEL, TALUDE_SEM_RISCOS};
+use simbolos::{ABERTO_CLARO, trocar_cores, ARVORE_ESCURA, BORDO_DE_CAMINHO, IMPENETRAVEL, TALUDE_SEM_RISCOS};
 
 pub fn norma() -> Norma {
     Norma {
@@ -29,10 +29,13 @@ pub fn norma() -> Norma {
         trocos: vec![vec!["104", TALUDE_SEM_RISCOS, "101"], vec!["515", "515.9"]],
         lisos: vec!["101", "102", "103", "305", "306", "601.5", "302.6"],
         areas: vec![
-            "521.3", "522.3", "501.11", "501.5", "301.3", "301.1", "302.1", "214", "520", IMPENETRAVEL, "410", "408", "406", "401", "403", "405",
+            "521.3", "522.3", "501.11", "501.5", "301.3", "301.1", "302.1", "214", "520", IMPENETRAVEL, "410", "408", "406", "401", ABERTO_CLARO, "403", "405",
         ],
         linhas: vec!["501.1", "513.7", "515", "101", "102", "305", "410.1", "408.3", "406.2"],
         pontos: vec!["204.9", "513.8", "204", "205", "524", "109"],
+        pedras: vec!["204", "204.9", "205", "207", "207.1"],
+        inteiros: vec!["522.1"],
+        contornados: vec![["521", "521.3", "521.4"], ["522", "522.3", "522.4"]],
     }
 }
 

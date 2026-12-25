@@ -143,6 +143,16 @@ impl Simbolo {
         matches!(self, Simbolo::Linha(l) if l.tracejado.is_none() && l.bordas.is_empty() && l.meio.is_none())
     }
 
+    /// Afastamento máximo entre a linha e o que ela pinta para cada lado, sem contar os símbolos ao longo dela, em
+    /// milésimos de milímetro.
+    pub fn meia_largura(&self) -> f64 {
+        match self {
+            Simbolo::Linha(l) => l.bordas.iter().map(|(_, largura, desvio)| desvio.abs() + largura / 2.0).fold(l.largura / 2.0, f64::max),
+            Simbolo::Composto(s) => s.iter().map(|s| s.meia_largura()).fold(0.0, f64::max),
+            _ => 0.0,
+        }
+    }
+
     pub fn tem_meio(&self) -> bool {
         matches!(self, Simbolo::Linha(l) if l.meio.is_some())
     }

@@ -313,6 +313,24 @@ pub fn dividir(t: &[(f64, f64)], traco: f64, falha: f64, tolerancia: f64) -> Vec
     divisao(t, traco, falha, tolerancia).0
 }
 
+/// Quanto se afastam da imagem as falhas de um troço de linha tracejada. De cada ponta diz-se onde fica e se é um ponto
+/// de traço, em que o troço começa ou acaba com meio traço.
+pub fn desvio_das_falhas(t: &[(f64, f64)], a: (f64, bool), b: (f64, bool), traco: f64, falha: f64) -> f64 {
+    let c = b.0 - a.0;
+    let meias = (f64::from(a.1) + f64::from(b.1)) * traco / 2.0;
+    let n = ((c - traco + meias) / (traco + falha)).round().max(0.0);
+    let r = c / (n * (traco + falha) + traco - meias);
+    let reais: Vec<(f64, f64)> = t.windows(2).map(|w| (w[0].1, w[1].0)).filter(|f| f.0 > a.0 && f.1 < b.0).collect();
+    if reais.len() != n as usize {
+        return f64::MAX;
+    }
+    let inicio = if a.1 { traco / 2.0 } else { 0.0 };
+    reais.iter().enumerate().map(|(j, f)| {
+        let x = a.0 + (j as f64 * (traco + falha) + traco - inicio) * r;
+        (x - f.0).abs().max((x + falha * r - f.1).abs())
+    }).fold(0.0, f64::max)
+}
+
 /// Número de objetos necessários, mais o que falta para baterem certo.
 pub fn custo_tracejado(t: &[(f64, f64)], traco: f64, falha: f64, tolerancia: f64) -> f64 {
     divisao(t, traco, falha, tolerancia).1

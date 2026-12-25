@@ -24,14 +24,15 @@ pub enum Tinta {
     Castanho,
     Roxo,
     Preto,
+    Cinza,
 }
 use Tinta::*;
 
-pub const TINTAS: [Tinta; 13] =
-    [Branco, Amarelo50, Amarelo, Verde30, Verde60, Verde, Interdita, Castanho50, Azul70, Azul, Castanho, Roxo, Preto];
+pub const TINTAS: [Tinta; 14] =
+    [Branco, Amarelo50, Amarelo, Verde30, Verde60, Verde, Interdita, Castanho50, Azul70, Azul, Castanho, Roxo, Preto, Cinza];
 
 /// Cores medidas numa exportação digital com símbolos ISOM.
-const MEDIDAS: [Cor; 13] = [
+const MEDIDAS: [Cor; 14] = [
     [255, 255, 255],
     [255, 215, 156],
     [251, 185, 83],
@@ -45,6 +46,7 @@ const MEDIDAS: [Cor; 13] = [
     [186, 94, 47],
     [171, 72, 140],
     [0, 0, 0],
+    [191, 192, 191],
 ];
 
 /// Desvio aceite para um píxel ser só desta tinta. Num traço fino o avivamento da imagem escurece-a.
@@ -62,7 +64,7 @@ fn so_lisa(t: Tinta) -> bool {
     !matches!(t, Verde | Azul | Castanho | Roxo | Preto)
 }
 
-pub type Paleta = [Cor; 13];
+pub type Paleta = [Cor; 14];
 
 fn desvio(a: Cor, b: Cor) -> i32 {
     (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).max().unwrap()
@@ -86,10 +88,10 @@ pub fn ajustar_paleta(i: &Imagem) -> (Paleta, Vec<(Cor, Tinta)>) {
         }
     }
     let mut frequentes: Vec<(Cor, usize)> =
-        conta.into_iter().filter(|&(_, n)| n as f64 > 2e-4 * i.v.len() as f64).collect();
+        conta.into_iter().filter(|&(_, n)| n as f64 > 5e-5 * i.v.len() as f64).collect();
     frequentes.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
     let mut p = MEDIDAS;
-    let mut achada = [false; 13];
+    let mut achada = [false; 14];
     for (k, cor) in MEDIDAS.iter().enumerate() {
         let propria = |c: Cor| {
             let d = desvio(c, *cor);
@@ -101,18 +103,49 @@ pub fn ajustar_paleta(i: &Imagem) -> (Paleta, Vec<(Cor, Tinta)>) {
         }
     }
     let sobram = procurar_longe(&mut p, &mut achada, &frequentes);
+    if !achada[Castanho as usize] {
+        if let Some(c) = cor_das_linhas(i, &p, Castanho) {
+            p[Castanho as usize] = c;
+        }
+    }
     (p, sobram)
+}
+
+/// Nos mapas pequenos só há linhas finas de uma tinta, sem nenhuma zona lisa: a cor dela é a que mais se repete ao meio
+/// das linhas mais largas, em píxeis que têm a mesma cor de dois lados opostos.
+fn cor_das_linhas(i: &Imagem, p: &Paleta, tinta: Tinta) -> Option<Cor> {
+    let minha = p[tinta as usize];
+    let mut conta: HashMap<[u8; 3], (usize, [usize; 3])> = HashMap::new();
+    for y in 1..i.h - 1 {
+        for x in 1..i.w - 1 {
+            let c = i.em(x, y);
+            let d = desvio(c, minha);
+            if d > 50 || (0..14).any(|k| k != tinta as usize && desvio(c, p[k]) < d) {
+                continue;
+            }
+            let igual = |a: usize, b: usize| desvio(i.em(a, b), c) <= 8;
+            let ao_longo = [((x - 1, y), (x + 1, y)), ((x, y - 1), (x, y + 1)), ((x - 1, y - 1), (x + 1, y + 1)), ((x + 1, y - 1), (x - 1, y + 1))];
+            if ao_longo.iter().filter(|(a, b)| igual(a.0, a.1) && igual(b.0, b.1)).count() > 0 {
+                let n = conta.entry(c.map(|v| v / 8)).or_default();
+                n.0 += 1;
+                (0..3).for_each(|k| n.1[k] += c[k] as usize);
+            }
+        }
+    }
+    let (n, soma) = conta.into_iter().max_by_key(|(chave, v)| (v.0, *chave))?.1;
+    if std::env::var("VER").is_ok() { eprintln!("cor das linhas: {n} {:?}", soma.map(|s| s / n)); }
+    (n > 50).then(|| soma.map(|s| (s / n) as u8))
 }
 
 /// Outros programas imprimem as mesmas tintas com cores bem diferentes. As tintas por achar ficam com as cores
 /// frequentes que sobram, das mais parecidas para as menos.
-fn procurar_longe(p: &mut Paleta, achada: &mut [bool; 13], frequentes: &[(Cor, usize)]) -> Vec<(Cor, Tinta)> {
+fn procurar_longe(p: &mut Paleta, achada: &mut [bool; 14], frequentes: &[(Cor, usize)]) -> Vec<(Cor, Tinta)> {
     const LONGE: i32 = 60;
     /// Cada tom claro, a tinta cheia de que é feito e a parte dela que cobre o papel.
     const TONS: [(Tinta, Tinta, f32); 3] = [(Verde30, Verde, 0.3), (Verde60, Verde, 0.6), (Azul70, Azul, 0.7)];
     let mut sobram: Vec<Cor> = frequentes.iter().map(|f| f.0)
-        .filter(|&c| (0..13).all(|k| !achada[k] || desvio(c, p[k]) > folga(TINTAS[k]))).collect();
-    let mut mudou = [false; 13];
+        .filter(|&c| (0..14).all(|k| !achada[k] || desvio(c, p[k]) > folga(TINTAS[k]))).collect();
+    let mut mudou = [false; 14];
     loop {
         // A tinta cheia espera-se onde os tons claros dela a indicam.
         let mut esperada = *p;
@@ -121,9 +154,9 @@ fn procurar_longe(p: &mut Paleta, achada: &mut [bool; 13], frequentes: &[(Cor, u
                 esperada[cheia as usize] = p[tom as usize].map(|v| (255.0 - (255.0 - v as f32) / parte).round().clamp(0.0, 255.0) as u8);
             }
         }
-        let melhor = (0..13).filter(|&k| !achada[k])
+        let melhor = (0..14).filter(|&k| !achada[k] && k != Cinza as usize)
             .flat_map(|k| sobram.iter().map(move |&c| (k, c))).map(|(k, c)| (desvio(c, esperada[k]), k, c))
-            .filter(|&(d, k, c)| d <= LONGE && (0..13).all(|j| j == k || achada[j] || desvio(c, esperada[j]) >= d))
+            .filter(|&(d, k, c)| d <= LONGE && (0..14).all(|j| j == k || achada[j] || desvio(c, esperada[j]) >= d))
             .min();
         let Some((_, k, c)) = melhor else { break };
         p[k] = c;
@@ -137,7 +170,7 @@ fn procurar_longe(p: &mut Paleta, achada: &mut [bool; 13], frequentes: &[(Cor, u
     }
     // O verde-escuro das orlas da vegetação é a mesma tinta que o verde cheio.
     sobram.into_iter().filter(|c| c[1] as i32 > c[0].max(c[2]) as i32 + 60)
-        .filter(|&c| (0..13).min_by_key(|&k| desvio(c, MEDIDAS[k])) == Some(Verde as usize) && desvio(c, MEDIDAS[Verde as usize]) <= LONGE)
+        .filter(|&c| (0..14).min_by_key(|&k| desvio(c, MEDIDAS[k])) == Some(Verde as usize) && desvio(c, MEDIDAS[Verde as usize]) <= LONGE)
         .map(|c| (c, Verde)).collect()
 }
 
@@ -150,6 +183,8 @@ pub struct Tintas {
     /// Quanto cobre a segunda tinta, até metade.
     pub parte: Grelha<f32>,
     pub paleta: Paleta,
+    /// Cores frequentes que são outro tom de uma tinta.
+    pub outros_tons: Vec<(Cor, Tinta)>,
 }
 
 impl Tintas {
@@ -174,6 +209,11 @@ impl Tintas {
 
     pub fn separar(img: &Imagem) -> Tintas {
         let (paleta, outros_tons) = ajustar_paleta(img);
+        Tintas::separar_com(img, paleta, outros_tons)
+    }
+
+    /// Como `separar`, com as cores já conhecidas: num bocado pequeno da imagem não há píxeis que cheguem para as achar.
+    pub fn separar_com(img: &Imagem, paleta: Paleta, outros_tons: Vec<(Cor, Tinta)>) -> Tintas {
         let trocada = (!outros_tons.is_empty()).then(|| {
             img.mapa(|c| outros_tons.iter().find(|(o, _)| desvio(c, *o) <= 34).map_or(c, |&(_, t)| paleta[t as usize]))
         });
@@ -211,7 +251,7 @@ impl Tintas {
                         continue;
                     }
                     if let Some(l) = &lisas[t as usize] {
-                        let exata = desvio(img.v[i], paleta[t as usize]) <= 4;
+                        let exata = t != Cinza && desvio(img.v[i], paleta[t as usize]) <= 4;
                         if !exata && !vizinhos(x, y).any(|(a, b)| l.ou(a, b, false)) {
                             continue;
                         }
@@ -259,8 +299,8 @@ impl Tintas {
                 }
                 let p = img.v[i].map(|v| v as f32);
                 let mut melhor = (f32::MAX, VAZIO, VAZIO, 0.0);
-                for a in 0..13 {
-                    for b in a + 1..13 {
+                for a in 0..14 {
+                    for b in a + 1..14 {
                         if !ha[a] || !ha[b] {
                             continue;
                         }
@@ -293,7 +333,7 @@ impl Tintas {
                 outra.v[i] = classe.v[i];
             }
         }
-        Tintas { classe, outra, parte, paleta }
+        Tintas { classe, outra, parte, paleta, outros_tons }
     }
 }
 

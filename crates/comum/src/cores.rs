@@ -116,6 +116,10 @@ impl Mapa {
                 medidas.insert(t, mediana(lisas));
             }
         }
+        // Os traços brancos de uma linha de caminho de ferro desenhados ao lado do sítio mediriam o preto dela.
+        let escurecida = |t: Tinta, c: &Rgb| t <= VAZIO && impressa(t) == [255; 3] && c.iter().all(|&v| v < 128.0);
+        medidas.retain(|&t, c| !escurecida(t, c));
+        grupos.retain(|impressa, g| *impressa != [255; 3] || mediana(g).iter().any(|&v| v >= 128.0));
         let sabidas: HashMap<[u8; 3], Rgb> = sabidas.iter().filter_map(|&(codigo, cor)| {
             Some((impressa(self.conjunto.por_codigo.get(codigo)?.cor_principal()? as Tinta), cor))
         }).collect();

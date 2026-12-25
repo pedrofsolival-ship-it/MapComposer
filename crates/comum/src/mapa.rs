@@ -76,6 +76,10 @@ impl Peca {
         self.caixa = self.formas.iter().fold(Caixa::VAZIA, |c, f| c.unir(f.caixa));
     }
 
+    pub(crate) fn tracejada(&self) -> bool {
+        self.tipo == Tipo::Linha && matches!(&*self.simbolo, Simbolo::Linha(l) if l.tracejado.is_some())
+    }
+
     pub fn com_simbolo(&self, d: &Desenhador, simbolo: Arc<Simbolo>) -> Self {
         Peca::nova(d, self.codigo.clone(), simbolo, self.tipo, self.aneis.clone(), self.angulo)
     }
@@ -111,6 +115,9 @@ pub struct Mapa {
     pub ver_preto_nas_tramas: bool,
     /// Se a calibração também mede os riscos e pontos ao longo das linhas.
     pub calibrar_riscos: bool,
+    /// Os pontos das tramas de cada símbolo: o raio e os centros. Não se comparam com a imagem, mas mostram por onde
+    /// passa o limite da área, que nada mais marca.
+    pub pontos_das_tramas: HashMap<String, (f64, Vec<crate::geometria::Ponto>)>,
     pub desenhador: Desenhador,
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
@@ -137,7 +144,7 @@ impl Mapa {
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
         let alvo = Nitidez::default().desfazer(&imagem);
-        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, pontos_das_tramas: HashMap::new(), desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }
@@ -146,7 +153,26 @@ impl Mapa {
     pub fn amostrar(&mut self, fino: usize, inteiros: bool) {
         self.fino = fino;
         self.desenhador.grao = if inteiros { 1.0 / fino as f64 } else { 0.0 };
+        self.desenhador.inteiro = false;
         self.preparar();
+    }
+
+    /// Dá aos traços com esta largura ou mais, em nós da grelha, a grossura da pena do Windows; zero deixa de o fazer.
+    pub fn engrossar_com_a_direcao(&mut self, largura: i32) {
+        self.desenhador.pena = largura;
+        self.preparar();
+    }
+
+    /// Passa a desenhar com os pontos nos nós da grelha e a pena do Windows, ou deixa de o fazer. Só tem efeito quando
+    /// os traços têm larguras inteiras.
+    pub fn por_nos_nos(&mut self, sim: bool) {
+        self.desenhador.inteiro = sim && self.desenhador.grao > 0.0;
+        self.preparar();
+    }
+
+    /// Se está a desenhar com os pontos nos nós da grelha.
+    pub fn nos_nos(&self) -> bool {
+        self.desenhador.inteiro
     }
 
     /// Refaz as formas de todos os objetos, depois de mudar o modo de desenhar ou os símbolos.

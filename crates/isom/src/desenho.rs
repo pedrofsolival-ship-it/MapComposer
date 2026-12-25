@@ -219,19 +219,29 @@ impl<'a> Desenho<'a> {
         let (tracejada, sempre) = (sim("dashed"), sim("show_at_least_one_symbol"));
         let mut tracos: Vec<Vec<P>> = vec![];
         let mut marcas: Vec<(P, P)> = vec![];
-        for l in partes {
+        for (i, l) in partes.iter().enumerate() {
             let total = comprimento(l);
             if l.len() < 2 || total < 1e-6 {
                 continue;
             }
             if tracejada {
                 let (t, f) = (num(q, "dash_length", 4000.0) * k, num(q, "break_length", 1000.0) * k);
-                let n = ((total + f) / (t + f)).round().max(1.0);
-                let r = total / (n * t + (n - 1.0) * f);
-                for i in 0..n as usize {
-                    let a = i as f64 * (t + f) * r;
-                    tracos.push(fatia(l, a, a + t * r));
-                    marcas.push(em(l, a + t * r / 2.0));
+                // Num ponto de traço há o meio de um traço: cada parte tem metade dele.
+                let (antes, depois) = (i > 0, i + 1 < partes.len());
+                let meias = (f64::from(antes) + f64::from(depois)) * t / 2.0;
+                let n = ((total - t + meias) / (t + f)).round().max(0.0);
+                let natural = n * (t + f) + t - meias;
+                let r = if natural > 0.0 { total / natural } else { 1.0 };
+                let inicio = if antes { t / 2.0 } else { 0.0 };
+                for j in 0..=n as usize {
+                    let a = (j as f64 * (t + f) - inicio).max(0.0) * r;
+                    let b = if j as f64 == n { total } else { (j as f64 * (t + f) + t - inicio) * r };
+                    tracos.push(fatia(l, a, b));
+                    if j == 0 && antes {
+                        marcas.push(em(l, 0.0));
+                    } else if j as f64 != n || !depois {
+                        marcas.push(em(l, (a + b) / 2.0));
+                    }
                 }
             } else {
                 tracos.push(l.clone());

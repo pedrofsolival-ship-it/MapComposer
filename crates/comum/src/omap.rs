@@ -31,6 +31,7 @@ pub struct Objeto {
     pub angulo: f64,
 }
 
+#[derive(Clone)]
 pub struct Ficheiro {
     raiz: Element,
     pub conjunto: Arc<Conjunto>,
@@ -104,14 +105,25 @@ impl Ficheiro {
         let caminho = caminho.as_ref();
         let erro = |e: &dyn std::fmt::Display| format!("Não foi possível ler {}: {e}", caminho.display());
         let ficheiro = File::open(caminho).map_err(|e| erro(&e))?;
-        let raiz = Element::parse(BufReader::new(ficheiro)).map_err(|e| erro(&e))?;
-        let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok())
-            .ok_or_else(|| erro(&"falta a escala"))?;
+        Self::ler(BufReader::new(ficheiro)).map_err(|e| erro(&e))
+    }
+
+    /// O mesmo, de um mapa que já está em memória.
+    pub fn ler(dados: impl std::io::Read) -> Resultado<Self> {
+        let raiz = Element::parse(dados).map_err(|e| e.to_string())?;
+        let escala = filho(&raiz, "georeferencing").and_then(|g| g.attributes.get("scale")?.parse().ok()).ok_or("falta a escala")?;
         Ok(Ficheiro { conjunto: Arc::new(Conjunto::ler(&raiz)), raiz, escala, acrescentados: Vec::new() })
     }
 
     pub fn raiz(&self) -> &Element {
         &self.raiz
+    }
+
+    /// Uma cópia só com as cores e os símbolos.
+    pub fn so_simbolos(&self) -> Self {
+        let mut copia = self.clone();
+        com_filhos_mut(&mut copia.raiz, "objects", &mut |o| o.children.clear());
+        copia
     }
 
     /// Altera cores ou símbolos do ficheiro.

@@ -5,7 +5,7 @@ use mapcomposer_comum::escolha::Molde;
 use mapcomposer_comum::geometria::*;
 use mapcomposer_comum::manchas::{Grelha, Mascara};
 use mapcomposer_comum::mapa::{Mapa, Peca, Rgb};
-use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado, Tipo};
+use mapcomposer_comum::omap::{com_filhos_mut, Ficheiro, Objeto, Resultado, Tipo};
 use mapcomposer_comum::simbolos::Simbolo;
 use mapcomposer_comum::vetor::{vetorizar, Ajuste};
 use rayon::prelude::*;
@@ -81,7 +81,7 @@ fn escuro(c: &Rgb) -> bool {
 }
 
 /// Junta ao mapa os traços de todas as tintas, dos de cima para os de baixo.
-pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
+pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara, contornos_roxos: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) -> Resultado<()> {
     let mm = o.mm;
     let p = Procura { o, mm, ajuste: Ajuste { braco: 0.36 * mm, tolerancia: 0.045 * mm, angulo: 38.0, natural: false, eixo: true } };
     let preto = Pintura::de(o, superficies, Cor::Preto);
@@ -91,13 +91,59 @@ pub fn acrescentar(o: &Observada, superficies: &Grelha<Cor>, passagens: &Mascara
     p.campos_de_blocos(&preto, passagens, mapa);
     p.grossos(&preto, &contornos, mapa);
     p.finos(&preto, mapa, ficheiro);
+    p.roxos(contornos_roxos, mapa, ficheiro);
     p.castanhos(superficies, mapa, ficheiro);
     p.azuis(superficies, mapa);
     p.sebes(superficies, mapa);
     Ok(())
 }
 
+/// O roxo-escuro mais largo do que as riscas da zona proibida e do que o contorno fino das áreas roxas.
+pub fn contornos_roxos(o: &Observada) -> Mascara {
+    let mm = o.mm;
+    let roxo = o.cores.de(|c| c == Cor::RoxoEscuro);
+    if (roxo.conta() as f64) < 0.3 * mm * mm {
+        return Mascara::nova(o.largura(), o.altura(), false);
+    }
+    // Onde duas riscas se cruzam também cabe um círculo destes, mas a mancha é pequena.
+    let grosso = roxo.abrir(0.12 * mm).so_manchas(true, |m| m.area as f64 > 0.3 * mm * mm);
+    // Riscas grossas também passam daqui, mas deixam buracos pequenos entre elas, e um contorno não.
+    let (etiquetas, manchas) = grosso.fechar(0.65 * mm).manchas(false);
+    let mut cheias = vec![0usize; manchas.len() + 1];
+    etiquetas.v.iter().zip(&grosso.v).filter(|(_, g)| **g).for_each(|(&e, _)| cheias[e as usize] += 1);
+    let contorno: std::collections::HashSet<u32> = manchas.iter().filter(|m| cheias[m.etiqueta as usize] as f64 > 0.7 * m.area as f64).map(|m| m.etiqueta).collect();
+    grosso.e(&etiquetas.de(|e| contorno.contains(&e)))
+}
+
 impl Procura<'_> {
+    /// Os contornos grossos das zonas proibidas e das construções temporárias.
+    fn roxos(&self, contornos: &Mascara, mapa: &mut Mapa, ficheiro: &mut Ficheiro) {
+        if !contornos.v.contains(&true) {
+            return;
+        }
+        let tracos: Vec<Traco> = tracar(contornos, &contornos.de(|c| if c { 1.0 } else { 0.0 }), self.mm).into_iter()
+            .filter(|t| t.comprimento() > 0.6 * self.mm).collect();
+        // Há mapas em que o contorno 709.1 é mais grosso do que na norma. O acerto não o descobre sozinho, porque
+        // primeiro encosta a linha fina a um dos lados.
+        let mut finos: Vec<(f64, f64)> = tracos.iter().map(|t| (t.largura(), t.comprimento())).filter(|t| t.0 <= 0.65).collect();
+        finos.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let meio = finos.iter().map(|t| t.1).sum::<f64>() / 2.0;
+        let mut soma = 0.0;
+        let larga = finos.iter().find(|t| { soma += t.1; soma >= meio }).map(|t| t.0);
+        if let Some(larga) = larga.filter(|l| *l > 0.31) {
+            ficheiro.alterar(|raiz| com_filhos_mut(raiz, "symbol", &mut |s| {
+                if s.attributes.get("code").is_some_and(|c| c == "709.1") {
+                    com_filhos_mut(s, "line_symbol", &mut |l| {
+                        l.attributes.insert("line_width".into(), format!("{:.0}", larga * 1000.0));
+                    });
+                }
+            }));
+            mapa.trocar_conjunto(ficheiro.conjunto.clone());
+        }
+        let lista = tracos.into_iter().map(|t| (if t.largura() > 0.65 { vec!["708", "709.1"] } else { vec!["709.1"] }, t)).collect();
+        self.escolher(mapa, lista);
+    }
+
     fn linha(&self, t: &Traco) -> Anel {
         let mut anel = vetorizar(&t.pontos, t.fechado, &self.ajuste);
         if !t.divisoes.is_empty() {

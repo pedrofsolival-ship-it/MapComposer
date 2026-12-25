@@ -35,10 +35,12 @@ struct Malha {
     fundos: &'static [(Cor, &'static str, bool)],
 }
 
-const MALHAS: [Malha; 5] = [
+const MALHAS: [Malha; 7] = [
     Malha { tinta: Branco, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(TerrenoAberto, "402", true), (Pavimento, "501.3", true)] },
     Malha { tinta: Branco, raio: 0.40, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404", true)] },
-    Malha { tinta: Edificio, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(Pavimento, "501.30", true), (Transito, "501.31", false)] },
+    Malha { tinta: Verde60, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(TerrenoAberto, "402.1", true)] },
+    Malha { tinta: Verde60, raio: 0.38, passo: 1.00, angulo: 45.0, fundos: &[(TerrenoIrregular, "404.1", true), (TerrenoAberto, "402.1", true)] },
+    Malha { tinta: Edificio, raio: 0.30, passo: 0.75, angulo: 45.0, fundos: &[(Pavimento, "501.30", true), (Transito, "501.31", false), (TerrenoAberto, "501.31", false), (TerrenoIrregular, "501.31", false), (Branco, "501.31", false)] },
     Malha { tinta: Preto, raio: 0.09, passo: 0.50, angulo: 45.0, fundos: &[(TerrenoIrregular, "213", true)] },
     Malha { tinta: Preto, raio: 0.10, passo: 0.80, angulo: 0.0, fundos: &[(TerrenoAberto, "412.1", false), (TerrenoIrregular, "412.1", false)] },
 ];
@@ -49,6 +51,8 @@ const FOLGA: f64 = 0.16;
 const PONTOS: [usize; 2] = [9, 4];
 /// O mesmo para pontos cinzentos: nenhum outro símbolo tem um círculo dessa cor sem contorno.
 const PONTOS_CINZENTOS: usize = 6;
+/// Os verdes também são raros: os símbolos redondos verdes são de outro verde.
+const PONTOS_VERDES: usize = 6;
 
 struct Riscas {
     codigo: &'static str,
@@ -63,16 +67,17 @@ const RISCAS_VERDES: [Riscas; 2] = [Riscas { codigo: "409", passo: 0.42, espessu
 const RISCAS_AZUIS: [Riscas; 2] = [Riscas { codigo: "308", passo: 0.38, espessura: 0.22, comprida: 0.4 }, Riscas { codigo: "307.1", passo: 0.50, espessura: 0.36, comprida: 0.4 }];
 
 /// As cores de área que não se confundem com os meios-tons das riscas verdes e azuis.
-const FUNDOS_DAS_RISCAS: [Cor; 5] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
+const FUNDOS_DAS_RISCAS: [Cor; 6] = [Cor::Branco, Cor::TerrenoAberto, Cor::TerrenoClaro, Cor::TerrenoIrregular, Cor::Pavimento, Cor::Transito];
 
 /// Encontra as tramas e tira-as da imagem.
-pub fn extrair(o: &mut Observada) -> Vec<Trama> {
+/// `cheio`: o roxo-escuro que é um contorno e não uma risca.
+pub fn extrair(o: &mut Observada, cheio: &Mascara) -> Vec<Trama> {
     let mm = o.mm;
     let mut saida = Vec::new();
     if (o.largura().min(o.altura()) as f64) < 3.0 * mm {
         return saida;
     }
-    if let Some(zona) = quadriculado(o) {
+    if let Some(zona) = quadriculado(o, cheio) {
         saida.push(Trama { codigo: "709".into(), fundo: None, passo: 0.6 * mm, cantos: None, zona });
     }
     saida.extend(passagens(o));
@@ -94,7 +99,7 @@ pub fn extrair(o: &mut Observada) -> Vec<Trama> {
 
 /// Zona proibida: riscas roxas cruzadas. O roxo é transparente e muda com o que tem por baixo, mas
 /// nenhuma outra tinta tem tão pouco verde.
-fn quadriculado(o: &mut Observada) -> Option<Mascara> {
+fn quadriculado(o: &mut Observada, cheio: &Mascara) -> Option<Mascara> {
     let mm = o.mm;
     let roxo = o.rgb.de(|c| c[0] > 120.0 && c[1] < 88.0 && c[0] - c[1] > 85.0);
     if (roxo.conta() as f64) < 0.8 * mm * mm {
@@ -121,7 +126,7 @@ fn quadriculado(o: &mut Observada) -> Option<Mascara> {
         return None;
     }
     // As pontas das riscas saem um pouco do contorno.
-    let riscas = roxo.e(&zona.dilatar(0.4 * mm));
+    let riscas = roxo.e(&zona.dilatar(0.4 * mm)).menos(&cheio.dilatar(1.5));
     o.apagar(&riscas);
     Some(zona)
 }
@@ -308,7 +313,7 @@ fn malha(o: &mut Observada, m: &Malha) -> Vec<Trama> {
         let q: Vec<Ponto> = g.iter().map(|&k| p[k]).collect();
         let origem = base.origem(&q);
         let conhecida = fases.iter().any(|f| norma(base.desvio(menos(origem, *f))) < 1.5 * FOLGA * passo);
-        let minimo = if m.tinta == Edificio { PONTOS_CINZENTOS } else { PONTOS[0] };
+        let minimo = match m.tinta { Edificio => PONTOS_CINZENTOS, Verde60 => PONTOS_VERDES, _ => PONTOS[0] };
         if q.len() < if conhecida { PONTOS[1] } else { minimo } {
             continue;
         }
@@ -492,6 +497,44 @@ fn reunir(grupos: Vec<Vec<usize>>, p: &[Ponto], base: &Base, passo: f64) -> Vec<
     saida.into_iter().map(|s| s.0).chain(pequenos).collect()
 }
 
+/// Desvio aceite na posição de uma risca sozinha, em partes do passo.
+const DESVIO: f64 = 0.1;
+
+/// A distância exata entre as riscas de um mapa e a posição da primeira.
+struct Ritmo {
+    passo: f64,
+    inicio: f64,
+}
+
+impl Ritmo {
+    /// Procura-se à volta do passo da norma. Só há ritmo se o seguirem muitas mais riscas do que por acaso.
+    fn de(xs: &[f64], passo: f64) -> Option<Self> {
+        if xs.len() < 20 {
+            return None;
+        }
+        let largura = xs.iter().fold(0.0f64, |m, &x| m.max(x)) - xs.iter().fold(f64::MAX, |m, &x| m.min(x));
+        // Entre dois passos ensaiados, a diferença de um lado ao outro do mapa é de um décimo de volta.
+        let [menor, maior] = [1.0 / (1.4 * passo), 1.0 / (0.95 * passo)];
+        let degrau = 0.1 / largura.max(passo);
+        let n = ((maior - menor) / degrau).ceil() as usize;
+        let soma = |f: f64| xs.iter().map(|x| (std::f64::consts::TAU * x * f).sin_cos()).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let forca = |f: f64| { let (s, c) = soma(f); s.hypot(c) / xs.len() as f64 };
+        let (melhor, f) = (0..=n).map(|k| menor + degrau * k as f64).map(|f| (forca(f), f)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+        // Riscas com o dobro da distância também batem certo com esta.
+        if melhor < (1.6 * ((n as f64).ln().max(1.0) / xs.len() as f64).sqrt()).min(0.9) || forca(0.5 * f) > 0.9 * melhor {
+            return None;
+        }
+        let (s, c) = soma(f);
+        Some(Ritmo { passo: 1.0 / f, inicio: s.atan2(c) / std::f64::consts::TAU / f })
+    }
+
+    /// Quanto uma posição se afasta da risca mais próxima, em partes do passo.
+    fn desvio(&self, x: f64) -> f64 {
+        let v = (x - self.inicio) / self.passo;
+        (v - v.round()).abs()
+    }
+}
+
 /// Riscas verticais a distâncias regulares: tipo, zona e as próprias riscas.
 fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas, Mascara, Mascara)> {
     let largura = tipos.iter().map(|t| t.espessura).fold(0.0, f64::max) * mm;
@@ -503,10 +546,13 @@ fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas,
     }).collect();
     let mut saida: Vec<(&Riscas, Mascara, Mascara)> = Vec::new();
     for t in tipos {
-        let passo = t.passo * mm;
         // O que sobrou no meio de outra trama ainda é dela.
         livres.retain(|m| saida.iter().all(|(_, zona, _)| !zona.perto(m.centro)));
         livres.sort_by(|a, b| a.centro[0].total_cmp(&b.centro[0]));
+        // As riscas de todas as áreas contam-se da mesma origem: conhecida a posição delas, reconhece-se uma sozinha,
+        // e a distância certa é a que o mapa usa, seja qual for a da norma.
+        let ritmo = Ritmo::de(&livres.iter().filter(|m| m.janela.altura() as f64 > 0.6 * mm).map(|m| m.centro[0]).collect::<Vec<_>>(), t.passo * mm);
+        let passo = ritmo.as_ref().map_or(t.passo * mm, |r| r.passo);
         // As riscas que têm outra ao lado, à distância certa.
         let ao_lado = |m: &Mancha, distancia: f64, folga: f64, comum: f64| {
             let inicio = livres.partition_point(|q| q.centro[0] < m.centro[0] - distancia - folga);
@@ -515,13 +561,16 @@ fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas,
                     && q.janela.y1.min(m.janela.y1) as f64 - q.janela.y0.max(m.janela.y0) as f64 > comum
             })
         };
-        let serie: Vec<&Mancha> = livres.iter().copied().filter(|m| {
-            m.janela.largura() as f64 <= t.espessura * mm + 1.5
-                && ao_lado(m, passo, 0.07 * passo + 0.8, -0.4 * mm) && !ao_lado(m, passo / 2.0, 0.1 * passo, 0.0)
+        let estreita = |m: &Mancha| m.janela.largura() as f64 <= t.espessura * mm + 1.5;
+        let mut serie: Vec<&Mancha> = livres.iter().copied().filter(|m| {
+            estreita(m) && ao_lado(m, passo, 0.07 * passo + 0.8, -0.4 * mm) && !ao_lado(m, passo / 2.0, 0.1 * passo, 0.0)
         }).collect();
         if serie.len() < 3 {
             continue;
         }
+        let certa = |m: &Mancha| ritmo.as_ref().is_some_and(|r| r.desvio(m.centro[0]) < DESVIO);
+        let ja: HashSet<u32> = serie.iter().map(|m| m.etiqueta).collect();
+        serie.extend(livres.iter().copied().filter(|m| !ja.contains(&m.etiqueta) && estreita(m) && certa(m)));
         let mut faixas = Mascara::nova(tinta.largura, tinta.altura, false);
         for m in &serie {
             for y in m.janela.y0..m.janela.y1 {
@@ -535,10 +584,18 @@ fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas,
         let (donas, partes) = zona.manchas(false);
         let mut colunas: Vec<Vec<i32>> = vec![Vec::new(); partes.len() + 1];
         let mut alturas: Vec<Vec<usize>> = vec![Vec::new(); partes.len() + 1];
+        // Quantas riscas estão no lugar certo e quantas não, e quanto medem as primeiras.
+        let mut no_ritmo = vec![(0, 0, 0.0); partes.len() + 1];
         let dona = |m: &Mancha| donas.perto(m.centro);
         for m in &serie {
             colunas[dona(m) as usize].push((m.centro[0] / passo).round() as i32);
             alturas[dona(m) as usize].push(m.janela.altura());
+            let r = &mut no_ritmo[dona(m) as usize];
+            if certa(m) {
+                *r = (r.0 + 1, r.1, r.2 + m.janela.altura() as f64 / mm);
+            } else {
+                r.1 += 1;
+            }
         }
         let minimo = if passo < 0.6 * mm { 5 } else { 3 };
         let boas: Vec<bool> = colunas.into_iter().zip(alturas).enumerate().map(|(k, (mut c, mut h))| {
@@ -547,7 +604,9 @@ fn riscas<'a>(tinta: &Mascara, tipos: &'a [Riscas], mm: f64) -> Vec<(&'a Riscas,
             h.sort_unstable_by(|a, b| b.cmp(a));
             // Numa área pequena, poucas riscas bastam se forem compridas, ou riscas curtas se forem muitas.
             let [primeira, terceira] = [0, 2].map(|i| h.get(i).map_or(0.0, |&h| h as f64 / mm));
-            k > 0 && (c.len() >= minimo && terceira > t.comprida || c.len() > minimo && terceira > 0.5 * t.comprida || c.len() >= 3 && terceira > 0.75 && primeira > 1.2)
+            let (certas, erradas, comprimento) = no_ritmo[k];
+            let conhecida = erradas * 4 <= certas && (certas > 1 && comprimento > 0.8 || certas == 1 && comprimento > 1.0);
+            k > 0 && (conhecida || c.len() >= minimo && terceira > t.comprida || c.len() > minimo && terceira > 0.5 * t.comprida || c.len() >= 3 && terceira > 0.75 && primeira > 1.2)
         }).collect();
         if !boas.contains(&true) {
             continue;
@@ -660,6 +719,25 @@ mod testes {
     }
 
     #[test]
+    fn uma_risca_sozinha_conta_se_estiver_no_lugar_certo() {
+        // Uma área com muitas riscas, a uma distância que não é a da norma, e longe dela duas riscas.
+        let passo = 0.56 * 20.0;
+        let mut m = Mascara::nova(1200, 200, false);
+        let mut risca = |k: f64, y0: i32, y1: i32| {
+            let x = (5.0 + k * passo).round() as i32;
+            (y0..y1).for_each(|y| (0..3).for_each(|i| m.por(x + i, y, true)));
+        };
+        (0..40).for_each(|k| risca(f64::from(k), 20, 80));
+        risca(90.0, 50, 90);
+        risca(80.5, 50, 90);
+        let achadas = riscas(&m, &RISCAS_VERDES, 20.0);
+        assert_eq!(achadas.len(), 1);
+        let zona = &achadas[0].1;
+        let em = |k: f64| zona.em((6.0 + k * passo).round() as i32, 70) == Some(true);
+        assert!(em(20.0) && em(90.0) && !em(80.5));
+    }
+
+    #[test]
     fn o_fundo_entre_as_riscas_fica_como_esta() {
         // Uma área branca com as riscas da vegetação 409, tão juntas que entre elas só há quatro píxeis lisos.
         let (l, a, passo) = (200, 200, 0.42 * 19.5);
@@ -677,7 +755,8 @@ mod testes {
         }).collect();
         let (mut o, k) = Observada::nova(&Imagem { largura: l, altura: a, rgb }, 495.3);
         assert_eq!(k, 1);
-        assert_eq!(extrair(&mut o).iter().map(|t| &*t.codigo).collect::<Vec<_>>(), ["409"]);
+        let nada = Mascara::nova(o.largura(), o.altura(), false);
+        assert_eq!(extrair(&mut o, &nada).iter().map(|t| &*t.codigo).collect::<Vec<_>>(), ["409"]);
         for y in 53..147 {
             for x in 63..137 {
                 assert_eq!(o.cores.em(x, y), Some(Cor::Branco), "em {x}, {y}");

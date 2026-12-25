@@ -8,8 +8,8 @@ use crate::tintas::{Tinta, Tinta::*, Tintas};
 use rayon::prelude::*;
 
 /// Tintas de área, da primeira a ser impressa para a última.
-pub const ORDEM: [Tinta; 9] =
-    [Branco, Amarelo50, Amarelo, Verde30, Verde60, Verde, Interdita, Azul70, Castanho50];
+pub const ORDEM: [Tinta; 10] =
+    [Branco, Amarelo50, Amarelo, Verde30, Verde60, Verde, Cinza, Interdita, Azul70, Castanho50];
 
 fn ordem(c: u8) -> i32 {
     ORDEM.iter().position(|&t| t as u8 == c).map_or(-1, |p| p as i32)

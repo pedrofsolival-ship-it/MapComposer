@@ -5,15 +5,18 @@
 
 use std::path::Path;
 
+use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::progresso;
 use mapcomposer_comum::recorte::recortar;
+use mapcomposer_comum::reler::Ciclo;
 
 pub mod acerto;
 pub mod areas;
 pub mod converter;
 pub mod curvas;
 pub mod desenho;
+pub mod discos;
 pub mod grafo;
 pub mod imagem;
 pub mod linhas;
@@ -29,10 +32,21 @@ pub fn pixeis_por_unidade(ppp: f64, escala: f64) -> f64 {
     ppp / 25.4 * ESCALA_BASE / escala
 }
 
+/// Quanto se amplia a imagem antes de a reconhecer.
+fn ampliacao(u: f64) -> f64 {
+    std::env::var("AMPLIAR").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(if u < 20.0 { 2.0 } else { 1.0 })
+}
+
 /// Os passos do acerto de uma conversão completa.
-pub const PASSOS: &str = "rrdrjscapjcap";
+pub const PASSOS: &str = "rrdrzjscapfzjcapfkmpmpl";
 /// Quanto demora o reconhecimento e cada passo, em segundos: medido no mapa de Mira Norte.
-const TEMPOS: [f64; 14] = [14.0, 7.4, 5.7, 4.6, 3.4, 1.6, 1.6, 7.7, 39.4, 27.0, 0.7, 9.7, 7.2, 20.0];
+const TEMPOS: [f64; 23] = [14.0, 7.4, 5.7, 4.6, 3.4, 150.0, 1.6, 1.6, 7.7, 39.4, 27.0, 2.0, 40.0, 0.7, 9.7, 7.2, 20.0, 2.0, 40.0, 7.0, 40.0, 7.0, 0.5];
+
+/// Os ajustes do ciclo na ISOM. Sem as hipóteses de outro símbolo: um só traço de um caminho 504 é igual a uma estrada
+/// 503, e a imagem não os distingue.
+pub fn ciclo() -> Ciclo {
+    Ciclo { hipoteses: 0, ..Ciclo::default() }
+}
 
 /// Uma imagem convertida.
 pub struct Convertido {
@@ -58,28 +72,73 @@ impl Convertido {
 
 /// Converte uma imagem. Sem passos, fica só o reconhecimento; com eles, usa `ficheiro` pelo meio.
 pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ficheiro: &Path) -> Result<Convertido, String> {
+    converter_com(original, simbolos, ppp, escala, passos, &ciclo(), ficheiro)
+}
+
+/// Como `converter_imagem`, com outros ajustes para o ciclo que relê as zonas problemáticas.
+pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escala: f64, passos: &str, ciclo: &Ciclo, ficheiro: &Path) -> Result<Convertido, String> {
     use morfologia::dilatar;
     let total: f64 = TEMPOS.iter().sum();
     let ate = |n: usize| TEMPOS[..n.min(TEMPOS.len())].iter().sum::<f64>() / total;
     progresso::etapa("Reconhecer os símbolos", 0.0, ate(1));
     let k = imagem::avivamento(original);
     let i = imagem::desavivar(original, k);
-    let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp)?;
-    let (mut objetos, paleta, tramas, pontos, na_orla, limpa) = {
-        let mut c = converter::Conversor::novo(&i, pixeis_por_unidade(ppp, escala), &mut modelo);
+    let mut u = pixeis_por_unidade(ppp, escala);
+    // As regras do reconhecimento são para símbolos com um certo tamanho: os mais pequenos ampliam-se.
+    let f = ampliacao(u);
+    u *= f;
+    let grande = if f == 1.0 { i.clone() } else { imagem::ampliar(&i, f) };
+    let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp * f)?;
+    let (mut objetos, paleta, outros_tons, tramas, pontos, na_orla, limpa, malhas) = {
+        let mut c = converter::Conversor::novo(&grande, u, &mut modelo);
         c.converter();
-        (std::mem::take(&mut c.objetos), c.t.paleta, dilatar(&c.tramas, 2.0), dilatar(&c.pontos, 2.0), c.na_orla, c.limpa)
+        let reduzir = |m: &imagem::Mascara| imagem::reduzir(m, f, i.w, i.h);
+        // Só muda onde se tiraram pontos.
+        let limpa = if f == 1.0 { c.limpa } else {
+            let mudou = reduzir(&c.limpa.com(&grande, |a, b| a != b));
+            let em = |p: usize| c.limpa.em(((p % i.w) as f64 * f).round() as usize, ((p / i.w) as f64 * f).round() as usize);
+            imagem::Grelha { w: i.w, h: i.h, v: (0..i.v.len()).map(|p| if mudou.v[p] { em(p) } else { i.v[p] }).collect() }
+        };
+        (std::mem::take(&mut c.objetos), c.t.paleta, std::mem::take(&mut c.t.outros_tons), dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa, c.malhas)
     };
+    modelo.reduzir(f);
+    objetos.iter_mut().for_each(|o| o.reduzir(f));
+    let malhas = malhas.into_iter().map(|(codigo, raio, nos)| {
+        let centros = nos.into_iter().map(|p| p.map(|v| v / f));
+        (codigo.to_string(), (raio / f, centros.collect()))
+    }).collect();
     let mut igual = modelo.como_na_imagem();
     if !passos.is_empty() {
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
         omap::gravar(&igual.preencher(&objetos)?, ficheiro)?;
         // Só muda a imagem original onde se tiraram pontos.
         let mudou = dilatar(&limpa.com(&i, |a, b| a != b), 1.0);
+        // Para reler um bocado: sem as tramas, que só se conhecem no mapa inteiro.
+        let fundo = |c: imagem::Cor| {
+            let longe = |t: usize| (0..3).map(|e| (c[e] as i32 - paleta[t][e] as i32).abs()).max();
+            !matches!(tintas::TINTAS[(0..tintas::TINTAS.len()).min_by_key(|&t| longe(t)).unwrap()], tintas::Tinta::Preto | tintas::Tinta::Castanho)
+        };
+        let sem_tramas = limpa.com(&tramas, |c, t| if t && fundo(c) { paleta[tintas::Tinta::Branco as usize] } else { c });
+        let modelos: Vec<omap::Modelo> = ciclo.niveis.iter().map(|&n| omap::Modelo::abrir(simbolos, escala, ppp * n as f64)).collect::<Result<_, _>>()?;
+        let ler = |j: Janela, n: usize| -> Vec<mapcomposer_comum::omap::Objeto> {
+            let (w, h) = (j.largura(), j.altura());
+            let bocado = imagem::Grelha { w, h, v: (0..w * h).map(|p| sem_tramas.em(j.x0 as usize + p % w, j.y0 as usize + p / w)).collect() };
+            let f = n as f64;
+            let bocado = if n == 1 { bocado } else { imagem::ampliar(&bocado, f) };
+            let mut modelo = modelos[ciclo.niveis.iter().position(|&m| m == n).unwrap_or(0)].clone();
+            let t = tintas::Tintas::separar_com(&bocado, paleta, outros_tons.clone());
+            let mut c = converter::Conversor::com_tintas(&bocado, t, pixeis_por_unidade(ppp, escala) * f, &mut modelo);
+            c.converter();
+            std::mem::take(&mut c.objetos).into_iter().map(|mut o| {
+                o.reduzir(f);
+                o.deslocar([j.x0 as f64, j.y0 as f64]);
+                acerto::escrever(o)
+            }).collect()
+        };
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, ppp, passos, &comecar)?;
+        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
         objetos = novos;
         igual.trocar(medidos);
     }

@@ -46,6 +46,12 @@ pub struct Norma {
     pub areas: Vec<&'static str>,
     pub linhas: Vec<&'static str>,
     pub pontos: Vec<&'static str>,
+    /// Pedras: nunca estão em cima de um muro nem umas nas outras.
+    pub pedras: Vec<&'static str>,
+    /// Símbolos pontuais que se confundem com uma pedra e outras coisas à volta dela.
+    pub inteiros: Vec<&'static str>,
+    /// Áreas com contorno: o símbolo completo, a área sem ele e a linha do contorno.
+    pub contornados: Vec<[&'static str; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -142,7 +148,7 @@ impl Mapa {
     }
 
     /// Erro de cada píxel do mapa inteiro.
-    fn mapa_do_erro(&self) -> Vec<f32> {
+    pub(crate) fn mapa_do_erro(&self) -> Vec<f32> {
         let vista = self.vista();
         let partes: Vec<(Janela, Vec<f32>)> = self.janelas(500).par_iter().map(|&j| (j, vista.erro(j))).collect();
         let mut saida = vec![0.0; self.imagem.rgb.len()];
@@ -497,34 +503,20 @@ impl Conferente<'_> {
         }
         let melhor = candidatos.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((custo, nova)) = melhor {
-            if atual - custo > self.ruido.minimo * if mal { 2.0 } else { 1.0 } {
+            // Entre um tracejado sem falhas nenhumas à vista e uma linha contínua que fica quase igual, é a contínua.
+            let exigido = if tracejado(&peca).is_some() && tracejado(&nova).is_none() && !self.falhas_a_vista(&peca) {
+                -self.ruido.minimo
+            } else {
+                self.ruido.minimo * if mal { 2.0 } else { 1.0 }
+            };
+            if atual - custo > exigido {
                 self.aceitar(i, nova, None);
             }
         }
     }
 
-    /// Se a imagem mostra, ao longo da linha, pelo menos metade das falhas que o símbolo tem.
     fn falhas_a_vista(&self, peca: &Peca) -> bool {
-        let (Some(t), Some(cor)) = (tracejado(peca), self.cor_do_codigo(&peca.codigo)) else { return false };
-        let mapa = self.vista.mapa;
-        let micra = mapa.mm / 1000.0;
-        let anel = &peca.aneis[0];
-        let p: Vec<Ponto> = lados(anel, false).into_iter().flat_map(|v| pontos_do_lado(anel, v)).collect();
-        let total: f64 = p.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
-        let previstas = falhas_em(total, t.traco * micra, t.falha * micra, t.meias_pontas);
-        // Para cada ponto, a que distância da cor do símbolo está a imagem, na linha e ao lado dela.
-        let perfil: Vec<[f32; 2]> = p.windows(2).filter(|w| w[0] != w[1]).map(|w| {
-            let u = unitario(menos(w[1], w[0]));
-            let em = |d: f64| {
-                let q = soma(w[0], vezes([-u[1], u[0]], d));
-                let (x, y) = (q[0].round() as i32, q[1].round() as i32);
-                let dentro = x >= 0 && y >= 0 && (x as usize) < mapa.imagem.largura && (y as usize) < mapa.imagem.altura;
-                if dentro { distancia(mapa.alvo(x, y), cor) } else { 0.0 }
-            };
-            let lado = 0.3 * mapa.mm;
-            [[-0.7, 0.0, 0.7].into_iter().map(em).fold(f32::MAX, f32::min), em(-lado).max(em(lado))]
-        }).collect();
-        previstas > 0.0 && interrupcoes(&perfil, 2.5 * t.falha * micra) as f64 >= (0.5 * previstas).max(1.0)
+        self.vista.mapa.falhas_a_vista(peca)
     }
 
     /// Símbolo da área com a cor que a imagem mostra onde esta está à vista, se for outra.
@@ -903,6 +895,42 @@ fn mediana(amostra: &mut [Rgb]) -> Rgb {
     })
 }
 
+impl Mapa {
+    /// Se a imagem mostra, ao longo da linha, pelo menos metade das falhas que o símbolo tem.
+    pub(crate) fn falhas_a_vista(&self, peca: &Peca) -> bool {
+        let (Some(t), Some(tinta)) = (tracejado(peca), peca.simbolo.cor_principal()) else { return false };
+        let (mapa, cor) = (self, *self.cores.de(tinta as Tinta));
+        let micra = mapa.mm / 1000.0;
+        let anel = &peca.aneis[0];
+        let p: Vec<Ponto> = lados(anel, false).into_iter().flat_map(|v| pontos_do_lado(anel, v)).collect();
+        let total: f64 = p.windows(2).map(|w| norma(menos(w[1], w[0]))).sum();
+        let previstas = falhas_em(total, t.traco * micra, t.falha * micra, t.meias_pontas);
+        // Para cada ponto, a que distância da cor do símbolo está a imagem, na linha e ao lado dela.
+        let perfil: Vec<[f32; 2]> = p.windows(2).filter(|w| w[0] != w[1]).map(|w| {
+            let u = unitario(menos(w[1], w[0]));
+            let em = |d: f64| {
+                let q = soma(w[0], vezes([-u[1], u[0]], d));
+                let (x, y) = (q[0].round() as i32, q[1].round() as i32);
+                let dentro = x >= 0 && y >= 0 && (x as usize) < mapa.imagem.largura && (y as usize) < mapa.imagem.altura;
+                dentro.then(|| mapa.alvo(x, y))
+            };
+            let longe = |c: Option<Rgb>| c.map_or(0.0, |c| distancia(c, cor));
+            // Numa falha vê-se o fundo, que é mais claro; o que for mais escuro é outra coisa que passa por cima.
+            let na_linha = [-0.7, 0.0, 0.7].map(em);
+            if na_linha.iter().flatten().any(|&c| claridade(c) < claridade(cor)) {
+                return [0.0, 0.0];
+            }
+            let lado = 0.3 * mapa.mm;
+            [na_linha.into_iter().map(longe).fold(f32::MAX, f32::min), longe(em(-lado)).max(longe(em(lado)))]
+        }).collect();
+        previstas > 0.0 && interrupcoes(&perfil, 2.5 * t.falha * micra) as f64 >= (0.5 * previstas).max(1.0)
+    }
+}
+
+fn claridade(c: Rgb) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
 /// Quantas vezes a linha se interrompe, sem contar as interrupções mais compridas do que o limite.
 /// O perfil tem, para cada ponto, a diferença entre a cor do símbolo e a da imagem, na linha e ao lado dela.
 fn interrupcoes(perfil: &[[f32; 2]], limite: f64) -> usize {
@@ -1117,6 +1145,32 @@ mod testes {
         assert_eq!(interrupcoes(&perfil, 7.5), 4);
         perfil.extend([[180.0, 200.0]; 12]);
         assert_eq!(interrupcoes(&perfil, 7.5), 3);
+    }
+
+    /// Uma linha contínua atravessada por linhas pretas não é um tracejado; com falhas de verdade, é.
+    #[test]
+    fn uma_linha_preta_por_cima_nao_e_uma_falha() {
+        use crate::{omap::Objeto, simbolos::{Conjunto, SimboloLinha}};
+        let linha = |cor, largura, tracejado| Arc::new(Simbolo::Linha(SimboloLinha { cor, largura, tracejado, ..Default::default() }));
+        let falhas = Tracejado { traco: 3000.0, falha: 300.0, meias_pontas: false };
+        let conjunto = Arc::new(Conjunto {
+            por_codigo: [("101".into(), linha(Some(1), 210.0, None)), ("103".into(), linha(Some(1), 210.0, Some(falhas))), ("p".into(), linha(Some(0), 250.0, None))].into(),
+            cores: [(0, [0; 3]), (1, [199, 104, 38])].into(), nomes_das_cores: HashMap::new(),
+        });
+        let em = |codigo: &str, a: Ponto, b: Ponto| Objeto {
+            codigo: codigo.into(), tipo: Tipo::Linha, aneis: vec![vec![Vertice::em(a, 0), Vertice::em(b, 0)]], angulo: 0.0,
+        };
+        let ve_falhas = |desenhados: &[Objeto]| {
+            let branco = crate::mapa::Imagem { largura: 260, altura: 80, rgb: vec![[255; 3]; 260 * 80] };
+            let imagem = Mapa::novo(branco, None, conjunto.clone(), desenhados, 300.0).unwrap().desenhar_simples();
+            let mapa = Mapa::novo(imagem, None, conjunto.clone(), &[em("103", [10.0, 40.0], [240.0, 40.0])], 300.0).unwrap();
+            mapa.falhas_a_vista(mapa.pecas[0].as_ref().unwrap())
+        };
+        assert!(ve_falhas(&[em("103", [10.0, 40.0], [240.0, 40.0])]));
+        let mut tapada = vec![em("101", [10.0, 40.0], [240.0, 40.0])];
+        assert!(!ve_falhas(&tapada));
+        tapada.extend((0..6).map(|k| em("p", [40.0 + 35.0 * k as f64, 10.0], [44.0 + 35.0 * k as f64, 70.0])));
+        assert!(!ve_falhas(&tapada));
     }
 
     #[test]

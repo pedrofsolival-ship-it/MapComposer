@@ -10,6 +10,7 @@ use crate::conferir::Comparador;
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca};
 use crate::omap::Tipo;
+use crate::refino::Fixo;
 
 /// Maior intervalo entre duas pontas, em milímetros.
 const INTERVALO: f64 = 3.0;
@@ -24,6 +25,10 @@ const PRECO: f64 = 4.0;
 
 /// Uma linha inteira a menos disto de outra do mesmo símbolo, em milímetros, está a mais.
 const EM_CIMA: f64 = 0.15;
+/// Um bocado de linha por cima de outra que não faça descer o erro disto, em píxeis, está a mais.
+const SOBRA: f64 = 5.0;
+/// Até onde uma linha curta de mais procura a linha a que pertence, em píxeis.
+const ALCANCE: f64 = 6.0;
 
 /// Uma ponta de uma linha: o objeto, se é o início, o sítio e a direção para fora.
 struct Ponta {
@@ -127,6 +132,150 @@ impl Mapa {
         ficam
     }
 
+    /// Tira os bocados de linha que passam quase todos por cima de outra da mesma família e não acrescentam nada que a
+    /// imagem mostre. Devolve quantos tirou.
+    pub fn tirar_sobras(&mut self, familias: &[&[&str]], fixo: &Fixo) -> usize {
+        let mut tirados = 0;
+        for familia in familias {
+            let mut linhas: Vec<(f64, usize, Vec<Ponto>)> = self.pecas.iter().enumerate()
+                .filter_map(|(i, p)| p.as_deref().filter(|p| p.tipo == Tipo::Linha && familia.contains(&&*p.codigo) && !fixo(p)).map(|p| (i, achatar(&p.aneis[0]))))
+                .map(|(i, l)| (l.windows(2).map(|s| norma(menos(s[1], s[0]))).sum(), i, l)).collect();
+            linhas.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for k in 0..linhas.len() {
+                let (comprido, i, l) = &linhas[k];
+                let caixa = Caixa::de(l.iter().copied()).alargar(EM_CIMA * self.mm);
+                let outras: Vec<[Ponto; 2]> = linhas[k + 1..].iter().filter(|o| self.pecas[o.1].is_some())
+                    .flat_map(|o| o.2.windows(2)).map(|s| [s[0], s[1]]).filter(|s| Caixa::de(s.iter().copied()).toca(&caixa)).collect();
+                // Que parte dela tem outra por baixo.
+                let coberto: f64 = l.windows(2).map(|s| {
+                    let c = norma(menos(s[1], s[0]));
+                    let n = c.ceil().max(1.0);
+                    let sobre = (0..n as usize).filter(|&j| {
+                        let p = soma(s[0], vezes(menos(s[1], s[0]), (j as f64 + 0.5) / n));
+                        outras.iter().any(|o| ao_segmento(p, o[0], o[1]) < EM_CIMA * self.mm)
+                    }).count();
+                    c * sobre as f64 / n
+                }).sum();
+                if coberto < 0.6 * comprido {
+                    continue;
+                }
+                let falta = {
+                    let vista = self.vista();
+                    self.pecas[*i].as_deref().map_or(0.0, |p| -Comparador::novo(&vista, Some(*i), None).custo(p).0)
+                };
+                if falta < SOBRA {
+                    self.trocar(*i, None);
+                    tirados += 1;
+                }
+            }
+        }
+        tirados
+    }
+
+    /// Uma linha de pontos que ficou só com um tem comprimento quase nulo, e há programas que não a mostram: passa a ter
+    /// este, em milímetros, com o ponto no mesmo sítio.
+    pub fn esticar_pontos(&mut self, codigo: &str, comprimento: f64) {
+        for i in 0..self.pecas.len() {
+            let Some(p) = self.pecas[i].clone().filter(|p| p.tipo == Tipo::Linha && &*p.codigo == codigo) else { continue };
+            let (a, b) = (p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p());
+            let (d, l) = (menos(b, a), comprimento * self.mm);
+            if p.aneis[0].len() == 2 && norma(d) < l {
+                let u = if norma(d) > 1e-6 { unitario(d) } else { [1.0, 0.0] };
+                let (centro, m) = (vezes(soma(a, b), 0.5), vezes(u, l / 2.0));
+                let nova = p.com_aneis(&self.desenhador, vec![vec![Vertice::em(menos(centro, m), 0), Vertice::em(soma(centro, m), 0)]]);
+                self.trocar(i, Some(nova));
+            }
+        }
+    }
+
+    /// Uma linha curta que sai de outra é um traço de declive: devolve-a a começar no eixo da outra, se assim chegar ao
+    /// comprimento mínimo e a imagem a mostrar.
+    fn encostada(&self, i: usize, codigos: &[&str], minimo: f64, curtas: &[usize]) -> Option<Peca> {
+        let p = self.pecas[i].as_deref()?;
+        let anel = &p.aneis[0];
+        let (a, b) = (anel[0].p(), anel[anel.len() - 1].p());
+        let perto = Caixa::de([a, b]).alargar(ALCANCE);
+        let mut melhor: Option<(f64, [Ponto; 2])> = None;
+        for (k, q) in self.pecas.iter().enumerate().filter_map(|(k, q)| Some((k, q.as_deref()?))) {
+            if curtas.contains(&k) || q.tipo != Tipo::Linha || !codigos.contains(&&*q.codigo) || !q.caixa.toca(&perto) {
+                continue;
+            }
+            for s in achatar(&q.aneis[0]).windows(2) {
+                let d = menos(s[1], s[0]);
+                for (junto, longe) in [(a, b), (b, a)] {
+                    let t = (escalar(menos(junto, s[0]), d) / escalar(d, d).max(1e-9)).clamp(0.0, 1.0);
+                    let pe = soma(s[0], vezes(d, t));
+                    let falta = norma(menos(pe, junto));
+                    // Tem de sair da outra: um traço ao lado dela não é de declive.
+                    let sai = escalar(menos(longe, pe), menos(junto, pe)) >= 0.0 && norma(menos(longe, pe)) >= minimo;
+                    if falta < ALCANCE && sai && ao_segmento(longe, s[0], s[1]) >= 0.8 * minimo && melhor.as_ref().is_none_or(|m| falta < m.0) {
+                        melhor = Some((falta, [pe, longe]));
+                    }
+                }
+            }
+        }
+        let nova = p.com_aneis(&self.desenhador, vec![melhor?.1.map(|p| Vertice::em(p, 0)).to_vec()]);
+        let ganho = -Comparador::novo(&self.vista(), Some(i), None).custo(&nova).0;
+        (ganho > SOBRA).then_some(nova)
+    }
+
+    /// Tira as linhas destes símbolos mais curtas do que `minimo`, em milímetros: ninguém desenha uma curva desse tamanho.
+    /// Um traço de declive lido só em parte fica, a partir do eixo da curva de onde sai.
+    /// Se continuava outra e a imagem a mostra, a outra é que se prolonga. Devolve quantas tirou e quantas prolongou.
+    pub fn tirar_curtas(&mut self, codigos: &[&str], minimo: f64) -> (usize, usize) {
+        let (mut tiradas, mut prolongadas) = (0, 0);
+        let comprimento = |p: &Peca| achatar(&p.aneis[0]).windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+        let serve = |p: &Peca| p.tipo == Tipo::Linha && codigos.contains(&&*p.codigo);
+        let curtas: Vec<usize> = (0..self.pecas.len())
+            .filter(|&i| self.pecas[i].as_deref().is_some_and(|p| serve(p) && comprimento(p) < minimo * self.mm)).collect();
+        for &i in &curtas {
+            let Some(p) = self.pecas[i].clone() else { continue };
+            let (a, b) = (p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p());
+            let perto = Caixa::de([a, b]).alargar(ALCANCE);
+            let melhor = {
+                let mut vista = self.vista();
+                vista.mudadas.insert(i, None);
+                let mut melhor: Option<(f64, usize, Peca)> = None;
+                for (k, q) in self.pecas.iter().enumerate().filter_map(|(k, q)| Some((k, q.as_deref()?))) {
+                    if curtas.contains(&k) || !serve(q) || !q.caixa.toca(&perto) {
+                        continue;
+                    }
+                    let anel = &q.aneis[0];
+                    let fim = anel.len() - 1;
+                    for (inicio, ponta) in [(true, anel[0]), (false, anel[fim])] {
+                        for (junto, longe) in [(a, b), (b, a)] {
+                            if norma(menos(ponta.p(), junto)) > ALCANCE || norma(menos(longe, ponta.p())) < 1.0 {
+                                continue;
+                            }
+                            let mut novo = anel.clone();
+                            if inicio { novo.insert(0, Vertice::em(longe, 0)) } else { novo.push(Vertice::em(longe, 0)) }
+                            let nova = q.com_aneis(&self.desenhador, vec![novo]);
+                            let comparador = Comparador::novo(&vista, Some(k), None);
+                            let sobe = comparador.custo(&nova).0 - comparador.custo(q).0;
+                            if sobe < -0.5 && melhor.as_ref().is_none_or(|m| sobe < m.0) {
+                                melhor = Some((sobe, k, nova));
+                            }
+                        }
+                    }
+                }
+                melhor
+            };
+            if melhor.is_none() {
+                if let Some(nova) = self.encostada(i, codigos, minimo * self.mm, &curtas) {
+                    self.trocar(i, Some(nova));
+                    continue;
+                }
+            }
+            self.trocar(i, None);
+            tiradas += 1;
+            if let Some((_, k, nova)) = melhor {
+                self.trocar(k, Some(nova));
+                prolongadas += 1;
+            }
+        }
+        (tiradas, prolongadas)
+    }
+
     /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
     pub fn juntar(&mut self, codigos: &[&str]) -> usize {
         let mut feitas = 0;
@@ -195,6 +344,27 @@ impl Mapa {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::mapa::Imagem;
+    use crate::omap::Objeto;
+    use crate::simbolos::{Conjunto, Simbolo, SimboloLinha};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn uma_curva_minuscula_nao_fica_no_mapa() {
+        let linha = |a: Ponto, b: Ponto| Objeto { codigo: "103".into(), tipo: Tipo::Linha, aneis: vec![vec![Vertice::em(a, 0), Vertice::em(b, 0)]], angulo: 0.0 };
+        let liso = Arc::new(Simbolo::Linha(SimboloLinha { cor: Some(0), largura: 210.0, ..Default::default() }));
+        let conjunto = Arc::new(Conjunto { por_codigo: [("103".into(), liso)].into(), cores: [(0, [0; 3])].into(), nomes_das_cores: HashMap::new() });
+        let branca = Imagem { largura: 200, altura: 100, rgb: vec![[255; 3]; 200 * 100] };
+        let imagem = Mapa::novo(branca, None, conjunto.clone(), &[linha([20.0, 20.0], [100.0, 20.0])], 495.3).unwrap().desenhar();
+        // A linha certa em duas partes, e um traço que não está na imagem.
+        let lidos = [linha([20.0, 20.0], [95.0, 20.0]), linha([95.0, 20.0], [100.0, 20.0]), linha([50.0, 70.0], [54.0, 70.0])];
+        let mut mapa = Mapa::novo(imagem, None, conjunto, &lidos, 495.3).unwrap();
+        assert_eq!(mapa.tirar_curtas(&["103"], 0.4), (2, 1));
+        let fica = mapa.objetos();
+        assert_eq!(fica.len(), 1);
+        assert_eq!(fica[0].aneis[0].last().unwrap().p(), [100.0, 20.0]);
+    }
 
     #[test]
     fn pontas_encostadas_passam_a_um_vertice() {

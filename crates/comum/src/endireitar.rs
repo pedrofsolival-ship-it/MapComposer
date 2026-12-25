@@ -44,20 +44,20 @@ const GANCHO: f64 = 40.0;
 
 /// Um vértice e o lado que começa nele.
 #[derive(Clone, Copy, Debug)]
-struct No {
-    p: Ponto,
-    marca: u8,
-    curva: Option<[Ponto; 2]>,
+pub(crate) struct No {
+    pub p: Ponto,
+    pub marca: u8,
+    pub curva: Option<[Ponto; 2]>,
 }
 
-fn abrir(anel: &[Vertice]) -> Vec<No> {
+pub(crate) fn abrir(anel: &[Vertice]) -> Vec<No> {
     vertices(anel).into_iter().map(|v| {
         let curva = anel[v].curvo().then(|| { let c = curva_em(anel, v); [c[1], c[2]] });
         No { p: anel[v].p(), marca: anel[v].marca & !CURVA, curva }
     }).collect()
 }
 
-fn fechar(nos: &[No]) -> Anel {
+pub(crate) fn fechar(nos: &[No]) -> Anel {
     nos.iter().flat_map(|n| {
         let inicio = Vertice::em(n.p, n.marca | if n.curva.is_some() { CURVA } else { 0 });
         std::iter::once(inicio).chain(n.curva.into_iter().flatten().map(|c| Vertice::em(c, 0)))
@@ -65,7 +65,7 @@ fn fechar(nos: &[No]) -> Anel {
 }
 
 /// Direções de saída e de chegada do lado entre dois nós.
-fn direcoes(a: &No, b: &No) -> [Ponto; 2] {
+pub(crate) fn direcoes(a: &No, b: &No) -> [Ponto; 2] {
     let corda = unitario(menos(b.p, a.p));
     let Some([c, d]) = a.curva else { return [corda; 2] };
     let seguro = |v: Ponto| if norma(v) > 0.1 { unitario(v) } else { corda };
@@ -100,19 +100,19 @@ fn com_no(a: &No, b: &No, mm: f64) -> bool {
 impl Mapa {
     /// Uma passagem por todo o mapa. Devolve quantos vértices saíram e os objetos em que mexeu, para os refinar.
     pub fn endireitar(&mut self, fixo: &Fixo) -> (usize, HashSet<usize>) {
-        self.um_a_um(fixo, endireitada)
+        self.um_a_um(false, fixo, endireitada)
     }
 
     /// Tira os bicos onde uma curva continua noutra. `natural` diz os códigos do que nunca os tem, como as curvas
     /// de nível. Devolve quantos saíram e os objetos em que mexeu.
     pub fn alisar(&mut self, fixo: &Fixo, natural: &(dyn Fn(&str) -> bool + Sync)) -> (usize, HashSet<usize>) {
-        self.um_a_um(fixo, |vista, i| alisada(vista, i, natural))
+        self.um_a_um(false, fixo, |vista, i| alisada(vista, i, natural))
     }
 
     /// Troca cada objeto pelo que a função devolver, já com os vizinhos trocados. Soma o que ela contar.
-    fn um_a_um(&mut self, fixo: &Fixo, trocar: impl Fn(&Vista, usize) -> Option<(Peca, usize)> + Sync) -> (usize, HashSet<usize>) {
+    pub(crate) fn um_a_um(&mut self, pontos: bool, fixo: &Fixo, trocar: impl Fn(&Vista, usize) -> Option<(Peca, usize)> + Sync) -> (usize, HashSet<usize>) {
         let todos: HashSet<usize> = (0..self.pecas.len()).filter(|&i| {
-            self.pecas[i].as_ref().is_some_and(|p| p.tipo != Tipo::Ponto && !fixo(p) && self.janela(p.caixa).is_some())
+            self.pecas[i].as_ref().is_some_and(|p| (pontos || p.tipo != Tipo::Ponto) && !fixo(p) && self.janela(p.caixa).is_some())
         }).collect();
         let (mut tirados, mut mexidos) = (0, HashSet::new());
         let zonas = self.zonas(&todos, 0);
@@ -369,7 +369,7 @@ fn desatada(c: &Comparador, mut peca: Peca, k: usize, mut nos: Vec<No>) -> (Vec<
 }
 
 /// A mesma linha, do fim para o princípio.
-fn invertida(nos: &[No]) -> Vec<No> {
+pub(crate) fn invertida(nos: &[No]) -> Vec<No> {
     (0..nos.len()).rev().map(|i| No { curva: i.checked_sub(1).and_then(|a| nos[a].curva).map(|[c, d]| [d, c]), ..nos[i] }).collect()
 }
 
@@ -527,7 +527,7 @@ fn refletido(v: Ponto, eixo: Ponto) -> Ponto {
 }
 
 /// Os pontos do caminho, a cerca de um píxel uns dos outros.
-fn a_passo(caminho: &[Ponto]) -> Vec<Ponto> {
+pub(crate) fn a_passo(caminho: &[Ponto]) -> Vec<Ponto> {
     let mut saida = vec![caminho[0]];
     for w in caminho.windows(2) {
         let n = norma(menos(w[1], w[0])).ceil().max(1.0) as usize;

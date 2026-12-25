@@ -174,7 +174,7 @@ impl Mapa {
             let mut mudou = false;
             for (l, lugar) in lugares.iter().enumerate() {
                 let v = ler_medida(s, lugar);
-                let passos = [(20, 0.02), (45, 0.05), (90, 0.1)].map(|(p, f)| p.max((v as f64 * f) as i32));
+                let passos = [(2, 0.0), (5, 0.0), (10, 0.0), (20, 0.02), (45, 0.05), (90, 0.1)].map(|(p, f)| p.max((v as f64 * f) as i32));
                 let melhor = passos.iter().flat_map(|p| [v - p, v + p]).filter(|&n| n > 10 && plausivel(iniciais[l], n)).map(|n| {
                     let mut novo = s.clone();
                     por_medida(&mut novo, lugar, n);

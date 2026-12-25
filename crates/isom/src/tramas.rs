@@ -135,7 +135,7 @@ pub struct Riscas {
 ///
 /// `tapa` são os píxeis de outras cores impressas por cima. Devolve as áreas das riscas largas
 /// (passo inteiro) e das densas (meio passo).
-pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: f64, a: &Ajuste) -> Option<(Riscas, Riscas)> {
+pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: f64, certeza: f64, a: &Ajuste) -> Option<(Riscas, Riscas)> {
     let (w, h) = (verde.w, verde.h);
     // Píxeis verdes estreitos na horizontal.
     let maximo = (largura * 2.2).ceil() as usize;
@@ -170,7 +170,10 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
     let centros: Vec<f64> = altas.iter().map(|k| k.pixeis.iter().map(|&p| (p as usize % w) as f64).sum::<f64>() / k.area() as f64).collect();
     let (meio, f, c) = acertar_passo(&centros, passo / 2.0, um);
     let passo = 2.0 * meio;
-    if c < 0.6 {
+    if std::env::var("VER").is_ok() {
+        eprintln!("riscas: {} troços, meio passo {meio:.2}, certeza {c:.2}", altas.len());
+    }
+    if c < certeza {
         return None;
     }
     // Cada coluna possível: onde há verde estreito nos píxeis centrais.
@@ -247,6 +250,54 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
         areas: area_das_linhas(&v, passo, w, h, false, a),
     };
     Some((feito(largas, passo, f + par as f64 * meio), feito(densas, meio, f)))
+}
+
+/// Linhas horizontais seguidas, com este passo e esta largura: os pântanos sem falhas.
+///
+/// Os traços soltos, com menos do que o comprimento mínimo, não contam: são de outro pântano.
+pub fn horizontais(tinta: &Mascara, tapa: &Mascara, passo: f64, largura: f64, minimo: f64, um: f64, a: &Ajuste) -> Option<Riscas> {
+    let (w, h) = (tinta.w, tinta.h);
+    let deitar = |m: &Mascara| {
+        let mut t = Grelha::nova(m.h, m.w, false);
+        for y in 0..m.h {
+            for x in 0..m.w {
+                t.v[x * m.h + y] = m.v[y * m.w + x];
+            }
+        }
+        t
+    };
+    // Só interessam os traços com mais ou menos esta largura.
+    let mut certos = tinta.clone();
+    for x in 0..w {
+        let mut y = 0;
+        while y < h {
+            let b = y + (y..h).take_while(|&y| tinta.em(x, y)).count();
+            let preso = |y: i64| tapa.ou(x as i64, y, false);
+            let n = (b - y) as f64;
+            if n > 1.7 * largura + 1.0 || n < 0.6 * largura - 0.5 && !preso(y as i64 - 1) && !preso(b as i64) {
+                (y..b).for_each(|y| certos.por(x, y, false));
+            }
+            y = b + 1;
+        }
+    }
+    let tinta = &certos;
+    let mut linhas = Grelha::nova(w, h, false);
+    for y in 0..h {
+        let mut x = 0;
+        while x < w {
+            let b = x + (x..w).take_while(|&x| tinta.em(x, y)).count();
+            let preso = |x: i64| (-2..=2).any(|d| tapa.ou(x + d, y as i64, false));
+            if (b - x) as f64 >= minimo || b > x + 3 && (preso(x as i64) || preso(b as i64)) {
+                (x..b).for_each(|x| linhas.por(x, y, true));
+            }
+            x = b + 1;
+        }
+    }
+    let r = verticais(&deitar(&linhas), &deitar(tapa), 2.0 * passo, largura, um, 0.45, a)?.1;
+    let areas = r.areas.into_iter().map(|a| a.into_iter().map(|a| {
+        a.into_iter().rev().map(|v| No { p: [v.p[1], v.p[0]], m: v.m }).collect()
+    }).collect()).collect();
+    Some(Riscas { mascara: deitar(&r.mascara), areas, ..r })
 }
 
 pub struct Pantano {

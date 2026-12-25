@@ -19,6 +19,8 @@ pub enum Cor {
     Rocha,
     TerrenoAberto,
     TerrenoIrregular,
+    /// Entre os dois anteriores: há mapas que o usam ao lado deles.
+    TerrenoClaro,
     Interdita,
     Pavimento,
     Transito,
@@ -31,6 +33,8 @@ pub enum Cor {
     // Áreas com pontos, que têm a cor de outra (ver tramas.rs).
     AbertoComArvores,
     IrregularComArvores,
+    AbertoComArbustos,
+    IrregularComArbustos,
     PavimentoComArvores,
     PavimentoComPontos,
     Areia,
@@ -39,12 +43,20 @@ pub enum Cor {
 use Cor::*;
 
 /// Cores medidas em exportações do OCAD com os símbolos da ISSprOM. As primeiras são as dos traços.
-const REFERENCIA: [(Cor, [u8; 3]); 20] = [
+const REFERENCIA: [(Cor, [u8; 3]); 21] = [
     (Preto, [0, 0, 0]), (Castanho, [207, 116, 24]), (Azul, [0, 174, 239]), (Verde, [32, 180, 87]), (RoxoEscuro, [171, 74, 156]),
     (Branco, [255, 255, 255]), (Edificio, [147, 149, 152]), (Cobertura, [209, 211, 212]), (Rocha, [178, 180, 182]),
     (TerrenoAberto, [254, 191, 80]), (TerrenoIrregular, [255, 219, 163]), (Interdita, [171, 166, 55]),
     (Pavimento, [242, 205, 171]), (Transito, [231, 176, 125]), (Agua, [0, 192, 243]), (AguaPouca, [185, 223, 242]),
-    (Verde60, [142, 205, 147]), (Verde30, [194, 228, 200]), (VerdeEscuro, [0, 121, 78]), (Roxo, [203, 156, 199]),
+    (Verde60, [142, 205, 147]), (Verde30, [194, 228, 200]), (VerdeEscuro, [0, 121, 78]), (Roxo, [203, 156, 199]), (TerrenoClaro, [254, 204, 122]),
+];
+/// As mesmas cores em exportações do OpenOrienteering Mapper sem perfil de cor, que passa as tintas a RGB só por contas.
+const REFERENCIA_MAPPER: [(Cor, [u8; 3]); 21] = [
+    (Preto, [0, 0, 0]), (Castanho, [209, 92, 0]), (Azul, [0, 255, 255]), (Verde, [61, 255, 23]), (RoxoEscuro, [167, 36, 255]),
+    (Branco, [255, 255, 255]), (Edificio, [127, 127, 127]), (Cobertura, [204, 204, 204]), (Rocha, [178, 178, 178]),
+    (TerrenoAberto, [255, 187, 54]), (TerrenoIrregular, [254, 219, 153]), (Interdita, [157, 186, 0]),
+    (Pavimento, [242, 201, 171]), (Transito, [233, 167, 117]), (Agua, [0, 192, 243]), (AguaPouca, [177, 255, 255]),
+    (Verde60, [138, 255, 116]), (Verde30, [194, 255, 186]), (VerdeEscuro, [0, 179, 36]), (Roxo, [210, 145, 255]), (TerrenoClaro, [255, 203, 104]),
 ];
 const TRACOS: usize = 5;
 
@@ -57,8 +69,8 @@ impl Cor {
     /// A cor de uma área com pontos, sem eles.
     pub fn sem_pontos(self) -> Cor {
         match self {
-            AbertoComArvores => TerrenoAberto,
-            IrregularComArvores | Areia => TerrenoIrregular,
+            AbertoComArvores | AbertoComArbustos => TerrenoAberto,
+            IrregularComArvores | IrregularComArbustos | Areia => TerrenoIrregular,
             PavimentoComArvores | PavimentoComPontos => Pavimento,
             c => c,
         }
@@ -66,8 +78,10 @@ impl Cor {
 }
 
 /// As cores do mapa com o valor que têm nesta imagem.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Paleta {
+    /// As cores de referência que mais se parecem com as da imagem.
+    referencia: &'static [(Cor, [u8; 3]); 21],
     pub cores: Vec<(Cor, Rgb)>,
     /// Cores lisas da imagem sem par, e quantos píxeis têm.
     pub sem_par: Vec<([u8; 3], usize)>,
@@ -97,8 +111,8 @@ fn lisos(imagem: &Imagem) -> Mascara {
 }
 
 /// O valor de uma cor que só aparece em faixas com dois ou três píxeis de largura.
-fn estreita(imagem: &Imagem, cor: Cor) -> Option<Rgb> {
-    let r = REFERENCIA.iter().find(|r| r.0 == cor)?.1.map(f32::from);
+fn estreita(imagem: &Imagem, referencia: &[(Cor, [u8; 3])], cor: Cor) -> Option<Rgb> {
+    let r = referencia.iter().find(|r| r.0 == cor)?.1.map(f32::from);
     let l = imagem.largura;
     let mut contagem: HashMap<[u8; 3], usize> = HashMap::new();
     for k in 0..imagem.rgb.len().saturating_sub(l + 1) {
@@ -129,25 +143,46 @@ impl Paleta {
                 None => achadas.push((c, n)),
             }
         }
-        achadas.retain(|c| c.1 >= 30);
+        achadas.retain(|c| c.1 >= 12);
+        // Afastamento médio das cores da imagem às de cada tabela. O preto e o branco são iguais nas duas.
+        let longe = |tabela: &[(Cor, [u8; 3])]| achadas.iter().map(|(c, n)| {
+            let c = c.map(f32::from);
+            tabela.iter().map(|r| euclides(c, r.1.map(f32::from))).fold(60.0, f32::min) as f64 * *n as f64
+        }).sum::<f64>();
+        // Os amarelos quase não as distinguem: só se troca se a diferença for clara.
+        let referencia = if longe(&REFERENCIA_MAPPER) < 0.5 * longe(&REFERENCIA) { &REFERENCIA_MAPPER } else { &REFERENCIA };
         // Cada cor do mapa serve uma só cor da imagem: primeiro os pares mais parecidos.
-        let mut pares: Vec<(f32, usize, usize)> = (0..achadas.len()).flat_map(|i| (0..REFERENCIA.len()).map(move |k| (i, k)))
-            .map(|(i, k)| (euclides(achadas[i].0.map(f32::from), REFERENCIA[k].1.map(f32::from)), i, k)).filter(|p| p.0 <= 36.0).collect();
-        pares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Uma cor com mais píxeis pode estar mais longe da de referência, se ninguém a quiser: outro perfil de cor, ou uma
+        // tinta que o mapa usa mais clara. Os traços ficam de fora, porque se medem melhor à parte.
+        let mut pares: Vec<(usize, f32, usize, usize)> = (0..achadas.len()).flat_map(|i| (0..referencia.len()).map(move |k| (i, k))).filter_map(|(i, k)| {
+            let (n, d) = (achadas[i].1, euclides(achadas[i].0.map(f32::from), referencia[k].1.map(f32::from)));
+            let volta = [(12, 20.0, 0), (30, 36.0, 0), (200, 45.0, 0), (1500, 80.0, TRACOS)].iter().position(|&(m, ate, de)| n >= m && d <= ate && k >= de)?;
+            Some((volta, d, i, k))
+        }).collect();
+        pares.iter_mut().filter(|p| p.0 == 0).for_each(|p| p.0 = 1);
+        pares.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut cores: Vec<(Cor, Rgb)> = Vec::new();
         let mut usadas = vec![false; achadas.len()];
-        for (_, i, k) in pares {
-            if !usadas[i] && cores.iter().all(|c| c.0 != REFERENCIA[k].0) {
+        for (_, _, i, k) in pares {
+            if !usadas[i] && cores.iter().all(|c| c.0 != referencia[k].0) {
                 usadas[i] = true;
-                cores.push((REFERENCIA[k].0, achadas[i].0.map(f32::from)));
+                cores.push((referencia[k].0, achadas[i].0.map(f32::from)));
             }
         }
         // As sebes desta cor são tão estreitas que podem não ter nenhum píxel cercado de iguais.
         if cores.iter().all(|c| c.0 != VerdeEscuro) {
-            cores.extend(estreita(imagem, VerdeEscuro).map(|c| (VerdeEscuro, c)));
+            cores.extend(estreita(imagem, referencia, VerdeEscuro).map(|c| (VerdeEscuro, c)));
+        }
+        // O verde médio aparece em canteiros com dois ou três píxeis de largura, onde só o do meio tem a cor inteira.
+        if cores.iter().all(|c| c.0 != Verde60) {
+            let r = referencia.iter().find(|r| r.0 == Verde60).unwrap().1.map(f32::from);
+            let mut contagem: HashMap<[u8; 3], usize> = HashMap::new();
+            imagem.rgb.iter().filter(|c| euclides(c.map(f32::from), r) < 20.0).for_each(|c| *contagem.entry(*c).or_default() += 1);
+            let mais = contagem.into_iter().filter(|c| c.1 >= 60).max_by_key(|&(c, n)| (n, c));
+            cores.extend(mais.map(|(c, _)| (Verde60, c.map(f32::from))));
         }
         // Os traços podem não ter nenhuma zona lisa: a cor é a mais repetida perto da de referência.
-        for &(cor, r) in &REFERENCIA[..TRACOS] {
+        for &(cor, r) in &referencia[..TRACOS] {
             if cores.iter().any(|c| c.0 == cor) {
                 continue;
             }
@@ -158,14 +193,14 @@ impl Paleta {
             let mais = grupos.into_iter().filter(|g| g.1 >= 20).max_by_key(|&(c, n)| (n, c));
             cores.push((cor, mais.map_or(r.map(f32::from), |(c, _)| c.map(|v| v as f32 * 8.0 + 3.5))));
         }
-        let sem_par = achadas.iter().zip(&usadas).filter(|(_, u)| !**u).map(|(c, _)| *c).collect();
-        Paleta { cores, sem_par }
+        let sem_par = achadas.iter().zip(&usadas).filter(|(c, u)| !**u && c.1 >= 30).map(|(c, _)| *c).collect();
+        Paleta { referencia, cores, sem_par }
     }
 
     pub fn de(&self, cor: Cor) -> Rgb {
         let cor = cor.sem_pontos();
         self.cores.iter().find(|c| c.0 == cor).map(|c| c.1)
-            .unwrap_or_else(|| REFERENCIA.iter().find(|r| r.0 == cor).unwrap().1.map(f32::from))
+            .unwrap_or_else(|| self.referencia.iter().find(|r| r.0 == cor).unwrap().1.map(f32::from))
     }
 }
 
@@ -254,4 +289,21 @@ pub fn classificar(imagem: &Grelha<Rgb>, paleta: &Paleta) -> Grelha<Cor> {
 /// As cores como imagem, para ver o que se reconheceu.
 pub fn pintar(cores: &Grelha<Cor>, paleta: &Paleta) -> Imagem {
     Imagem { largura: cores.largura, altura: cores.altura, rgb: cores.v.iter().map(|&c| paleta.de(c).map(|v| v.round() as u8)).collect() }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_tabela_de_cores_e_a_do_programa_que_fez_a_imagem() {
+        for tabela in [&REFERENCIA, &REFERENCIA_MAPPER] {
+            // Uma faixa lisa de cada cor, com 20 por 20 píxeis.
+            let rgb = (0..20 * tabela.len()).flat_map(|y| std::iter::repeat_n(tabela[y / 20].1, 20)).collect();
+            let paleta = Paleta::aprender(&Imagem { largura: 20, altura: 20 * tabela.len(), rgb });
+            for (cor, rgb) in tabela {
+                assert_eq!(paleta.de(*cor), rgb.map(f32::from), "{cor:?}");
+            }
+        }
+    }
 }

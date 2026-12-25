@@ -9,8 +9,8 @@ Piloto (fase 1), para imagens digitais limpas com símbolos de sprint. Reconhece
 | Grupo | Códigos |
 | --- | --- |
 | Áreas | 214, 301.1, 301.3, 302.1, 307.1, 308, 401, 403, 405, 406, 408, 410, 501.5, 501.11, 520, 521, 522, 714 |
-| Áreas com trama | 213, 402, 404, 407, 409, 412.1, 501.3, 709 |
-| Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 512.2, 513.1, 513.2, 515, 516, 518, 601.5 |
+| Áreas com trama | 213, 402, 402.1, 404, 404.1, 407, 409, 412.1, 501.3, 709 |
+| Linhas | 101, 102, 103, 104, 104.1, 108, 201, 202.1, 301.6, 302.6, 305, 306, 408.3, 410.1, 501.1, 506, 509.1, 512.2, 513.1, 513.2, 515, 516, 518, 601.5, 708, 709.1 |
 | Pontos | 101.1, 109, 207, 208.1, 208.2, 210.3, 311, 313, 417, 418, 419, 522.1, 526, 530, 531 |
 | Auxiliares, fora da norma | 204.9 (ponto preto redondo pequeno, de significado por confirmar), 104.9 (talude, nas partes da linha sem riscos), 501.30 (pavimento com pontos cinzentos), 505.9 (bordo tracejado de um caminho não pavimentado), 512.8xx (faixa de riscas brancas de uma passagem a dois níveis; xx é a inclinação em múltiplos de 5 graus, derivado do 709), 512.9 (triângulo de entrada de ponte ou túnel, 512.1 na ISSprOM 2019-2), 513.7 (muro sem pontos), 513.8 (ponto de muro sem traço reconhecível), 515.9 (muralha com 0,70 mm, mais espessa do que o 515), 522.2 (pilar alongado), 532.xxx (escada com a largura indicada em centésimos de milímetro, derivada do 532) |
 
@@ -78,12 +78,25 @@ Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vér
 
 A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--ignorar`, uma máscara indica as zonas que não contam (por exemplo, tramas).
 
+### Uma pasta inteira
+
+```
+cargo run --release -- pasta --pasta "mapas recebidos" --modo rapido
+```
+
+Converte, uma a uma, todas as imagens PNG e JPEG da pasta em `.ocd`, na subpasta `convertidos`, com um `resumo.csv` (erro, objetos, tempo e avisos). Só para mapas de sprint (ISSprOM). Uma imagem que falhe não para as outras, e o trabalho pode ser interrompido e retomado: os mapas já convertidos no mesmo modo não se repetem. Um `.ocd` substituído fica guardado em `convertidos/detalhes`.
+
+- `--modo rapido`: rascunho, em cerca de metade do tempo (passos `rrdtrscrcA`, sem a última procura vértice a vértice).
+- `--modo final`: o melhor resultado (por omissão).
+
+A resolução vem do ficheiro ou, se ele não a disser, da distância entre as linhas de norte (30 ou 50 mm), confirmada pelos símbolos. Sem três linhas de norte é preciso indicá-la com `--ppp`. No Windows basta largar a pasta em cima do programa.
+
 ## Mapas de floresta (Rust)
 
 O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:
 
 ```
-cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrjscapjcap
+cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrzjscapfzjcapfkmpmpl
 ```
 
 Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapper), os píxeis por polegada, a escala, o nome dos ficheiros de saída e os passos do acerto à imagem:
@@ -97,6 +110,26 @@ Os argumentos são a imagem, o conjunto de símbolos (o do OpenOrienteering Mapp
 | a | Alivia: tira os vértices que a imagem não justifica |
 | j | Liga as curvas de nível interrompidas por outros símbolos e endireita as bifurcações de caminhos |
 | p | Afina as posições por frações de píxel |
+| m | Desarruma um pouco os vértices, mesmo que o desenho piore, volta a acertá-los e fica com o melhor: tira-os de posições de que o acerto não sai sozinho |
+| k | Explica de novo, com o menor número de símbolos, as pedras, os triângulos e os traços pretos soltos que se tocam; um traço solto é uma falésia e não um caminho |
+| l | Tira as curvas de nível curtas de mais para existirem, ou prolonga com elas a linha que continuavam |
+| f | Acrescenta o que a imagem mostra e o mapa não tem |
+| z | Relê só as zonas problemáticas, com cada píxel dividido, experimenta nelas outras soluções e fica com o que melhor desenha a imagem; repete enquanto melhorar |
+
+O ciclo do passo `z` ajusta-se com um último argumento, por exemplo `"niveis=1,2,4 voltas=6"`; o que não se indica fica com o valor por omissão:
+
+| Ajuste | O que é | Por omissão |
+| --- | --- | --- |
+| niveis | Divisões de lado de cada píxel, em cada leitura (de 1 a 8; 0 para não reler) | 1,2 |
+| hipoteses | Outras soluções que se experimentam por objeto: outro símbolo, linhas unidas ou partidas | 0 (4 na ISSprOM) |
+| voltas | Vezes, no máximo, que se procuram e releem as zonas | 4 |
+| diferenca | Diferença de cor de um píxel errado (0 a 255) | 90 |
+| minimo | Píxeis errados e seguidos que fazem uma zona | 8 |
+| lado | Tamanho máximo das zonas próximas que se leem juntas, em píxeis | 110 |
+| margem | Píxeis lidos à volta da zona | 64 |
+| ganho | Quanto tem de descer o erro da zona, em píxeis | 2 vezes o mínimo da conferência |
+| objeto | Custo de cada objeto, em píxeis errados | 1.5 |
+| regra | Custo de cada coisa sem sentido num mapa, em píxeis errados | 4 |
 
 O passo `a` deixa direitos os troços tapados por outros símbolos.
 
@@ -107,23 +140,33 @@ O programa grava dois mapas:
 
 O `.ocd` obtém-se abrindo `saida-ocad.omap` no Mapper e guardando nesse formato.
 
-### Até onde pode ir a medida
+### O que a medida diz e o que não diz
 
-A imagem de ensaio tem 300 píxeis por polegada. Para saber que diferença fica por causa dela, desenhou-se um mapa conhecido da mesma maneira e converteu-se de novo:
+Desenhar um mapa conhecido e convertê-lo de novo mostra até onde chega o conversor. Não mostra o limite da imagem: nos dois primeiros casos o mapa certo reproduz a imagem quase por inteiro, por isso o que sobra são falhas da conversão.
 
-| Imagem | Diferença sem tramas |
+| Imagem (300 píxeis por polegada) | Diferença sem tramas |
 | --- | --- |
 | Mapa conhecido, desenhado com as coordenadas exatas | 0,28% |
 | Mapa conhecido, com os pontos das linhas arredondados a meio píxel | 0,43% a 0,53% |
 | O mesmo, com a largura dos traços a mudar com a direção | 0,59% |
 | Imagem de ensaio | 0,62% |
 
+Uma diferença menor nem sempre é um mapa melhor. Num recorte de 700 x 500 píxeis de outro mapa conhecido:
+
+| Conversão | Diferença sem tramas | Distância média das curvas de nível às certas | Vértices das curvas |
+| --- | --- | --- | --- |
+| Com o passo `a` (alívio dos vértices) | 0,54% | 0,177 píxeis | 4801 |
+| Sem ele | 0,33% | 0,188 píxeis | 7732 |
+| Mapa certo | cerca de 0% | 0 | 4856 |
+
+A segunda conversão teve ainda quatro acertos a mais no fim e toques mais finos no polimento; com os mesmos acertos, a primeira fica em 0,50% e à mesma distância (0,178). Os vértices a mais seguem o ruído dos píxeis e não a linha. O mapa conhecido também tinha passado pelo alívio, o que o favorece nesta comparação.
+
 Na imagem de ensaio veem-se as duas deformações:
 
 - Os centros dos pontos da malha do símbolo 402 afastam-se do lugar certo 0,15 píxeis, tanto como num mapa conhecido desenhado com o arredondamento (0,14) e muito mais do que num desenhado com as coordenadas exatas (0,03).
 - Um traço do mesmo símbolo não tem a mesma largura em todas as direções: a curva 102 é cerca de um quarto de píxel mais grossa a 45 graus e outro tanto mais fina a 70 graus. É o que se espera de uma ponta de caneta poligonal. As larguras medidas na metade esquerda do mapa também aproximam o desenho da imagem na metade direita.
 
-O limite de 0,59% é uma estimativa: a tabela de larguras foi medida na própria imagem. Nenhum símbolo com largura constante reproduz esta deformação, por isso 0,5% não está ao alcance de um mapa correto feito a partir desta imagem.
+A tabela de larguras foi medida na própria imagem, por isso os 0,59% são uma estimativa. Nenhum símbolo com largura constante reproduz esta deformação: a parte da diferença que ela causa não se tira só com um mapa mais certo, mas não está medida em separado.
 
 ## Medir a qualidade
 
