@@ -59,7 +59,7 @@ impl Mapa {
         self.percorrer(voltas, quais, fixo, |vista, peca, i| vista.assentada(peca, i))
     }
 
-    fn percorrer(
+    pub(crate) fn percorrer(
         &mut self, voltas: usize, quais: Option<HashSet<usize>>, fixo: &Fixo,
         acertar: impl Fn(&Vista, &Peca, usize) -> Option<Peca> + Sync,
     ) -> usize {
