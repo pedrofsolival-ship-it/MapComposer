@@ -26,6 +26,7 @@ pub mod regras;
 mod pedras;
 pub mod refino;
 pub mod reler;
+pub mod resolucao;
 mod riscos;
 pub mod simbolos;
 mod unir;

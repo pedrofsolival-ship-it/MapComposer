@@ -1,6 +1,9 @@
 //! Linha de comandos do conversor.
 
+mod pasta;
+
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -17,6 +20,9 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 
   converter    da imagem ao mapa vetorial, já ajustado (reconhecer e depois acertar)
                --imagem, --ppp, --simbolos, --saida
+  pasta        converte todas as imagens PNG e JPEG de uma pasta, uma a uma, em .ocd (mapas de sprint, ISSprOM)
+               --pasta; opcionais: --modo, --ppp, --saida (pasta), --simbolos, --repetir sim
+               também se pode escrever só o caminho da pasta: o programa pergunta o resto
   reconhecer   só o reconhecimento dos símbolos
                --imagem, --ppp, --simbolos, --saida
   acertar      ajusta à imagem um mapa já reconhecido e mede a diferença entre os dois
@@ -26,7 +32,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
   --ppp N                resolução da imagem, em pontos por polegada
-  --simbolos FICHEIRO    conjunto de símbolos ISSprOM do OpenOrienteering Mapper (.omap)
+  --simbolos FICHEIRO    conjunto de símbolos ISSprOM do OpenOrienteering Mapper (.omap); por omissão, o que o conversor traz
+  --modo MODO            em pasta: rapido (rascunho, cerca de metade do tempo) ou final (por omissão)
   --tramas FICHEIRO      PNG a criar com os pontos e as riscas das tramas a branco
   --mapa FICHEIRO        mapa .omap a ajustar
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
@@ -42,7 +49,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          1 a 8: subdivisões do píxel
                          f: acrescentar o que falta onde a imagem e o mapa não coincidem;
                          z: reler as piores zonas com cada píxel dividido e experimentar nelas outras soluções;
-                         a: o remate que serve à imagem, usqfzGzu ou urpepfzru;
+                         a: o remate que serve à imagem, usqfzGzu ou urpepfzru; A: o mesmo, mais depressa, usqfzu ou urefu;
                          (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
   --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
                          niveis (divisões do píxel em cada leitura, 1,2; 0 para não reler), hipoteses (soluções a
@@ -57,6 +64,13 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 /// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
 const EXATO: &str = "usqfzGzu";
 const APROXIMADO: &str = "urpepfzru";
+
+/// Os mesmos, sem o que mais demora para o pouco que melhora: a última procura e os polimentos.
+const EXATO_RAPIDO: &str = "usqfzu";
+const APROXIMADO_RAPIDO: &str = "urefu";
+
+/// O conjunto de símbolos que o conversor traz.
+const SIMBOLOS: &[u8] = include_bytes!("../../issprom/simbolos/issprom-2019-4000.omap");
 
 struct Opcoes(HashMap<String, String>);
 
@@ -136,9 +150,15 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
     while let Some(passo) = passos.pop() {
         match passo {
             // O remate: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
-            'a' => {
+            'a' | 'A' => {
                 mapa.por_nos_nos(true);
-                passos.extend(if mapa.nos_nos() { EXATO } else { APROXIMADO }.chars().rev());
+                let remate = match (mapa.nos_nos(), passo == 'A') {
+                    (true, false) => EXATO,
+                    (false, false) => APROXIMADO,
+                    (true, true) => EXATO_RAPIDO,
+                    (false, true) => APROXIMADO_RAPIDO,
+                };
+                passos.extend(remate.chars().rev());
                 continue;
             }
             'r' => {
@@ -247,7 +267,10 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
 fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp = o.ppp()?;
-    let mut ficheiro = Ficheiro::abrir(o.obrigatoria("simbolos")?)?;
+    let mut ficheiro = match o.opcional("simbolos") {
+        Some(caminho) => Ficheiro::abrir(caminho)?,
+        None => Ficheiro::ler(SIMBOLOS).map_err(|e| format!("Conjunto de símbolos do conversor: {e}"))?,
+    };
     mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
     let imagem = Imagem::abrir(o.obrigatoria("imagem")?)?;
     let achado = mapcomposer_issprom::reconhecer::reconhecer(&imagem, ppp, &mut ficheiro)?;
@@ -266,9 +289,33 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     }
 }
 
+/// O erro com que se reconhece uma imagem com uma resolução; infinito se não se reconhecer nada.
+fn erro_com(imagem: &Imagem, ppp: f64) -> f64 {
+    let medido = || -> Resultado<f64> {
+        let mut ficheiro = Ficheiro::ler(SIMBOLOS)?;
+        mapcomposer_issprom::simbolos::preparar(&mut ficheiro)?;
+        let achado = mapcomposer_issprom::reconhecer::reconhecer(imagem, ppp, &mut ficheiro)?;
+        let conta = achado.tramas.v.iter().map(|t| !t).collect();
+        let copia = Imagem { largura: imagem.largura, altura: imagem.altura, rgb: imagem.rgb.clone() };
+        let mut mapa = Mapa::novo(copia, Some(conta), ficheiro.conjunto.clone(), &achado.objetos, ppp)?;
+        mapa.aprender_cores();
+        mapa.refinar(1, None, &fixo);
+        Ok(medir(&mapa, &mapa.desenhar()).erro)
+    };
+    // Com uma resolução absurda, o reconhecimento pode parar a meio.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(medido)).ok().and_then(Result::ok).unwrap_or(f64::INFINITY)
+}
+
 /// Passa um mapa OMAP para o formato OCAD.
 fn exportar(o: &Opcoes) -> Resultado<()> {
     mapcomposer_comum::ocd::gravar(Ficheiro::abrir(o.obrigatoria("mapa")?)?.raiz(), o.obrigatoria("saida")?)
+}
+
+fn converter_pasta(o: &Opcoes) -> Resultado<()> {
+    pasta::converter(&pasta::Pedido {
+        pasta: Path::new(o.obrigatoria("pasta")?), saida: o.opcional("saida").map(Path::new), modo: o.opcional("modo").unwrap_or("final"),
+        ppp: o.opcional("ppp").map(|_| o.ppp()).transpose()?, simbolos: o.opcional("simbolos"), repetir: o.opcional("repetir") == Some("sim"),
+    })
 }
 
 fn main() -> ExitCode {
@@ -277,7 +324,11 @@ fn main() -> ExitCode {
         Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
         Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, false)),
         Some("converter") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, true)),
+        Some("pasta") => Opcoes::ler(argumentos).and_then(|o| converter_pasta(&o)),
         Some("exportar") => Opcoes::ler(argumentos).and_then(|o| exportar(&o)),
+        // No Windows, aberto com dois cliques ou com uma pasta largada em cima do programa.
+        None if cfg!(windows) => pasta::perguntar(None),
+        Some(caminho) if Path::new(caminho).exists() => pasta::perguntar(Some(caminho)),
         Some("ajuda" | "--help" | "-h") | None => {
             println!("{AJUDA}");
             Ok(())
