@@ -1,6 +1,6 @@
 //! Acerto fino do mapa reconhecido, com as ferramentas comuns às duas normas.
 
-use crate::curvas::{Anel, No};
+use crate::curvas::{Anel, No, P};
 use crate::imagem::{Imagem, Mascara};
 use crate::omap::{Forma, Objeto};
 use mapcomposer_comum::conferir::Norma;
@@ -9,6 +9,7 @@ use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
 use mapcomposer_comum::reler::Leitor;
 use mapcomposer_comum::{geometria::Vertice, omap};
+use std::collections::HashMap;
 use xmltree::Element;
 
 /// O que a conferência sabe da ISOM: símbolos parecidos e com que se desenha o que falta.
@@ -84,7 +85,7 @@ fn nome(passo: char) -> &'static str {
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações e p é polimento. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso. `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, ppp: f64, passos: &str, ler_zona: &Leitor, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, passos: &str, ler_zona: &Leitor, comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -95,6 +96,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
     m.ver_preto_nas_tramas = false;
     // Os pontos do pântano estreito são grandes e já estão no sítio quando se mede.
     m.calibrar_riscos = true;
+    m.pontos_das_tramas.clone_from(malhas);
     m.aprender_cores();
     for (n, p) in passos.chars().enumerate() {
         comecar(n, nome(p));

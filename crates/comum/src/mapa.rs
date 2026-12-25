@@ -111,6 +111,9 @@ pub struct Mapa {
     pub ver_preto_nas_tramas: bool,
     /// Se a calibração também mede os riscos e pontos ao longo das linhas.
     pub calibrar_riscos: bool,
+    /// Os pontos das tramas de cada símbolo: o raio e os centros. Não se comparam com a imagem, mas mostram por onde
+    /// passa o limite da área, que nada mais marca.
+    pub pontos_das_tramas: HashMap<String, (f64, Vec<crate::geometria::Ponto>)>,
     pub desenhador: Desenhador,
     pub conjunto: Arc<Conjunto>,
     /// Píxeis por milímetro.
@@ -137,7 +140,7 @@ impl Mapa {
             Ok(Some(Arc::new(Peca::nova(&desenhador, o.codigo.as_str().into(), simbolo.clone(), o.tipo, o.aneis.clone(), o.angulo))))
         }).collect::<Resultado<Vec<_>>>()?;
         let alvo = Nitidez::default().desfazer(&imagem);
-        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
+        let mut mapa = Mapa { imagem, alvo, nitidez: Nitidez::default(), conta, ver_preto_nas_tramas: true, calibrar_riscos: false, pontos_das_tramas: HashMap::new(), desenhador, conjunto, mm: ppp / 25.4, fino: FINO, cores, pecas, grelha: HashMap::new() };
         mapa.arrumar();
         Ok(mapa)
     }

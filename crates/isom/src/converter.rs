@@ -274,6 +274,8 @@ pub struct Conversor<'a> {
     pub limpa: Imagem,
     /// Os pontos das malhas que a orla da área pode cortar.
     pub na_orla: Mascara,
+    /// Os sítios dos pontos de cada malha, vistos ou não, e o raio deles.
+    pub malhas: Vec<(&'static str, f64, Vec<P>)>,
 }
 
 /// Píxeis que fazem parte de uma coluna cheia com pelo menos esta altura.
@@ -355,7 +357,7 @@ impl<'a> Conversor<'a> {
     }
 
     pub fn com_tintas(i: &Imagem, t: Tintas, u: f64, modelo: &'a mut Modelo) -> Self {
-        Conversor { t, u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false), limpa: i.mapa(|c| c), na_orla: Grelha::nova(i.w, i.h, false) }
+        Conversor { t, u, modelo, objetos: vec![], tramas: Grelha::nova(i.w, i.h, false), pontos: Grelha::nova(i.w, i.h, false), limpa: i.mapa(|c| c), na_orla: Grelha::nova(i.w, i.h, false), malhas: vec![] }
     }
 
     fn vazia(&self) -> Mascara {
@@ -1294,6 +1296,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                 let sim: Vec<P> = p.nos.iter().filter(|n| n.1 == Ha::Sim).map(|n| n.0).collect();
                 p.nos.retain(|n| n.1 != Ha::Sim || sim.iter().filter(|&&q| dist(q, n.0) < 1.6 * p.passo).count() > vizinhos);
                 self.modelo.acertar_trama(cor, &[Lugar { linha: p.fase.0, passo: p.passo, ao_longo: (-p.fase.1).rem_euclid(p.passo), distancia: p.passo }]);
+                self.malhas.push((cor, p.raio, p.nos.iter().map(|n| n.0).collect()));
                 malhas.push((fundo, cor, p));
             }
         }

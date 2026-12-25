@@ -212,6 +212,7 @@ impl Mapa {
                 }
             }
             let original = achatar(&atual.aneis[a]);
+            let cortes = self.cortes(&peca.codigo, &original);
             for _ in 0..VOLTAS {
                 let antes = t.n();
                 if area {
@@ -235,7 +236,8 @@ impl Mapa {
                         let resto = if area { t.n() - 3 } else { t.n() - 2 };
                         let livres = t.lados[i..t.n() - !area as usize].iter().take_while(|l| torcido || l.marca & TRACO == 0).count();
                         let junto = (1..=muitos.min(resto).min(livres))
-                            .find_map(|k| self.juntar_lados(vista, qual, &atual, a, &t, i, k, liso, preco * k as f64, &original));
+                            .find_map(|k| self.juntar_lados(vista, qual, &atual, a, &t, i, k, liso, preco * k as f64, &original)
+                                .filter(|(_, p)| mesmos_cortes(&cortes, &achatar(&p.aneis[a]))));
                         match junto {
                             Some((novo, p)) => {
                                 (t, atual, mudou) = (novo, p, true);
@@ -250,6 +252,14 @@ impl Mapa {
             }
         }
         mudou.then_some(atual)
+    }
+
+    /// Os pontos da trama junto deste limite, com o raio e a distância a que ele os corta.
+    fn cortes(&self, codigo: &str, limite: &[Ponto]) -> Vec<(Ponto, f64, f64)> {
+        let Some((raio, centros)) = self.pontos_das_tramas.get(codigo) else { return Vec::new() };
+        let caixa = Caixa::de(limite.iter().copied()).alargar(3.0 * raio);
+        let dentro = centros.iter().filter(|&&c| caixa.toca(&Caixa([c[0], c[1], c[0], c[1]])));
+        dentro.map(|&c| (c, *raio, distancia_ao_limite(c, limite))).filter(|c| c.2.abs() < 4.0 * raio).collect()
     }
 
     /// Uma linha que acaba num torcido, por baixo de outra, perde o troço torcido se a imagem não o mostrar.
@@ -526,6 +536,26 @@ impl Mapa {
         }
         melhor.map(|(_, t, p)| (t, p))
     }
+}
+
+/// Distância a um limite fechado, negativa do lado de fora.
+fn distancia_ao_limite(p: Ponto, limite: &[Ponto]) -> f64 {
+    let (mut perto, mut dentro) = (f64::INFINITY, false);
+    for i in 0..limite.len() {
+        let (a, b) = (limite[i], limite[(i + 1) % limite.len()]);
+        let (v, w) = (menos(b, a), menos(p, a));
+        let t = ((v[0] * w[0] + v[1] * w[1]) / (v[0] * v[0] + v[1] * v[1]).max(1e-12)).clamp(0.0, 1.0);
+        perto = perto.min(norma(menos(w, vezes(v, t))));
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            dentro = !dentro;
+        }
+    }
+    if dentro { perto } else { -perto }
+}
+
+/// Se o limite novo deixa ver o mesmo de cada ponto da trama.
+fn mesmos_cortes(cortes: &[(Ponto, f64, f64)], limite: &[Ponto]) -> bool {
+    cortes.iter().all(|&(c, raio, antes)| (distancia_ao_limite(c, limite).clamp(-raio, raio) - antes.clamp(-raio, raio)).abs() < 0.3)
 }
 
 #[cfg(test)]

@@ -80,7 +80,7 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
     u *= f;
     let grande = if f == 1.0 { i.clone() } else { imagem::ampliar(&i, f) };
     let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp * f)?;
-    let (mut objetos, paleta, outros_tons, tramas, pontos, na_orla, limpa) = {
+    let (mut objetos, paleta, outros_tons, tramas, pontos, na_orla, limpa, malhas) = {
         let mut c = converter::Conversor::novo(&grande, u, &mut modelo);
         c.converter();
         let reduzir = |m: &imagem::Mascara| imagem::reduzir(m, f, i.w, i.h);
@@ -90,10 +90,14 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
             let em = |p: usize| c.limpa.em(((p % i.w) as f64 * f).round() as usize, ((p / i.w) as f64 * f).round() as usize);
             imagem::Grelha { w: i.w, h: i.h, v: (0..i.v.len()).map(|p| if mudou.v[p] { em(p) } else { i.v[p] }).collect() }
         };
-        (std::mem::take(&mut c.objetos), c.t.paleta, std::mem::take(&mut c.t.outros_tons), dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa)
+        (std::mem::take(&mut c.objetos), c.t.paleta, std::mem::take(&mut c.t.outros_tons), dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa, c.malhas)
     };
     modelo.reduzir(f);
     objetos.iter_mut().for_each(|o| o.reduzir(f));
+    let malhas = malhas.into_iter().map(|(codigo, raio, nos)| {
+        let centros = nos.into_iter().map(|p| p.map(|v| v / f));
+        (codigo.to_string(), (raio / f, centros.collect()))
+    }).collect();
     let mut igual = modelo.como_na_imagem();
     if !passos.is_empty() {
         // As larguras contam como na imagem; ao gravar voltam a ser as da norma.
@@ -126,7 +130,7 @@ pub fn converter_imagem(original: &imagem::Imagem, simbolos: &Path, ppp: f64, es
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, ppp, passos, &ler, &comecar)?;
+        let (novos, medidos) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, passos, &ler, &comecar)?;
         objetos = novos;
         igual.trocar(medidos);
     }
