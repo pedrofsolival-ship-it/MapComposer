@@ -22,12 +22,18 @@ const PONTA: f64 = 0.4;
 /// Linhas que se seguem para cada lado de uma linha com riscos, e caminhos que se experimentam.
 const SEGUIDAS: usize = 3;
 const CAMINHOS: usize = 4;
+/// Traços soltos encostados a uma linha lisa a partir dos quais podem ser os riscos dela.
+const SOLTOS: usize = 2;
 /// Uma linha que volta para trás, em graus, não é a mesma.
 const VOLTA: f64 = 150.0;
 /// Quanto vale um vértice a menos, em descidas do erro que justificam uma alteração.
 const VERTICE: f64 = 0.4;
 /// Até este comprimento, em mm, uma escarpa ou um talude é mais provavelmente um borrão de outra coisa.
 const CURTA: f64 = 1.5;
+/// Quanto tem de descer o erro com um traço solto, para ele não estar já desenhado pela linha nova.
+pub(crate) const AINDA_FALTA: f64 = 0.1;
+/// O mesmo para uma linha que acaba onde começa.
+const FECHADA: f64 = 4.0;
 /// Afastamentos com que se experimenta desenhar a linha com lados direitos, em mm.
 const AFASTAMENTOS: [f64; 3] = [0.12, 0.06, 0.03];
 
@@ -57,6 +63,7 @@ struct Ponta {
 /// Pontas das linhas de uma família: as da linha k são 2k e 2k + 1.
 struct Pontas {
     lista: Vec<Ponta>,
+    /// Se a linha tem riscos, no símbolo ou soltos ao lado dela.
     com_riscos: Vec<bool>,
     alcance: f64,
 }
@@ -70,10 +77,11 @@ impl Pontas {
             }
             let p = achatar(&peca.aneis[0]);
             let n = p.len();
-            if n > 1 && norma(menos(p[0], p[n - 1])) > pontas.alcance {
+            // Uma linha que se fecha também pode ter riscos; uma pequena é um borrão.
+            if n > 1 && (norma(menos(p[0], p[n - 1])) > pontas.alcance || n > 3 && comprimento(&peca.aneis[0]) > FECHADA * mapa.mm) {
                 pontas.lista.push(Ponta { linha, p: p[0], sai: unitario(menos(p[0], p[1])) });
                 pontas.lista.push(Ponta { linha, p: p[n - 1], sai: unitario(menos(p[n - 1], p[n - 2])) });
-                pontas.com_riscos.push(peca.simbolo.tem_meio());
+                pontas.com_riscos.push(peca.simbolo.tem_meio() || mapa.vista().pedacos(Some(linha), peca).len() >= SOLTOS);
             }
         }
         pontas
@@ -149,8 +157,8 @@ impl Mapa {
     /// Quanto custa a melhor maneira de desenhar uma fila de linhas com os símbolos dados.
     pub(crate) fn custo_da_fila(&self, fila: &[Elo], simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<f64> {
         let mut vista = self.vista();
-        let (lisa, _) = vista.tirar(fila, &simbolos.first()?.1)?;
-        vista.redesenhar(&lisa, simbolos, minimo).map(|r| r.0)
+        let (lisa, soltos) = vista.tirar(fila, &simbolos.first()?.1)?;
+        vista.redesenhar(&lisa, &centros(&soltos), simbolos, minimo).map(|r| r.0)
     }
 
     /// O que muda por juntar as linhas de cada família que continuam umas nas outras, e por distribuir melhor os riscos
@@ -200,11 +208,25 @@ impl Vista<'_> {
     }
 
     /// O melhor desenho de uma linha com os símbolos dados, com menos vértices ou tal como está, e o custo dele.
-    fn redesenhar(&mut self, lisa: &Peca, simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<(f64, Vec<Peca>)> {
+    fn redesenhar(&mut self, lisa: &Peca, riscos: &[Ponto], simbolos: &[(&str, Arc<Simbolo>)], minimo: f64) -> Option<(f64, Vec<Peca>)> {
         limpas(&lisa.aneis[0], self.mapa.mm).into_iter().filter_map(|linha| {
-            let (custo, partes) = self.distribuir_riscos(&linha, simbolos, minimo)?;
+            let (custo, partes) = self.distribuir_riscos(&linha, simbolos, riscos, minimo)?;
             Some((custo + VERTICE * minimo * vertices(&linha).len() as f64, partes))
         }).min_by(|x, y| x.0.total_cmp(&y.0))
+    }
+
+    /// Os centros dos riscos das linhas dadas que se veem na imagem. São marcas do mapa tal como os traços soltos: sem
+    /// isto, um muro liso, com menos objetos, podia valer mais do que a vedação e o muro que lá estão.
+    fn riscos_a_vista(&mut self, lisa: &Peca, pecas: &[Arc<Peca>], minimo: f64) -> Vec<Ponto> {
+        self.novas.push(Arc::new(lisa.clone()));
+        let comparador = Comparador::novo(self, None, None);
+        let centros = pecas.iter().filter(|p| p.simbolo.tem_meio()).flat_map(|p| {
+            let lisas = p.simbolo.sem_riscos().map_or(0, |s| Peca::nova(&self.mapa.desenhador, "".into(), Arc::new(s), p.tipo, p.aneis.clone(), 0.0).formas.len());
+            p.formas[lisas.min(p.formas.len())..].iter().filter(|f| comparador.custo_das_formas(std::slice::from_ref(f)).0 < -0.5 * minimo).map(|f| f.caixa.centro()).collect::<Vec<_>>()
+        }).collect();
+        drop(comparador);
+        self.novas.pop();
+        centros
     }
 
     /// Troca uma fila de linhas, e os traços soltos encostados a elas, pelo menor número de objetos que a desenhe.
@@ -217,12 +239,13 @@ impl Vista<'_> {
         let antes = total(&self.mapa.vista());
         let pesavam = pecas.iter().map(|p| peso(p)).sum::<f64>() + OBJETO * soltos.len() as f64;
 
-        let (_, partes) = self.redesenhar(&lisa, simbolos, minimo)?;
+        let riscos = [centros(&soltos), self.riscos_a_vista(&lisa, &pecas, minimo)].concat();
+        let (_, partes) = self.redesenhar(&lisa, &riscos, simbolos, minimo)?;
         self.por(fila[0].0, partes);
-        // O que os símbolos não desenham era outra coisa.
+        // O que os símbolos não desenham era outra coisa: fica, por pouco que valha.
         let (havia, mut ficam) = (soltos.len(), 0);
         for (k, p) in soltos {
-            if Comparador::novo(&self, None, None).custo(&p).0 < -0.5 * minimo {
+            if Comparador::novo(&self, None, None).custo(&p).0 < -AINDA_FALTA * minimo {
                 self.mudadas.remove(&k);
                 ficam += 1;
             }
@@ -235,6 +258,10 @@ impl Vista<'_> {
         let menos_objetos = 1 + self.novas.len() + ficam < fila.len() + havia;
         (ganho > 0.5 * minimo && (menos_objetos || desce > minimo)).then_some(Emenda { ganho, mudadas: self.mudadas, novas: self.novas })
     }
+}
+
+fn centros(soltos: &[Solto]) -> Vec<Ponto> {
+    soltos.iter().map(|s| s.1.caixa.centro()).collect()
 }
 
 fn comprimento(anel: &Anel) -> f64 {
@@ -287,7 +314,11 @@ mod testes {
 
     /// O que fica depois de conferir os objetos lidos com a imagem dos certos.
     fn conferidos(certos: &[Objeto], lidos: &[Objeto]) -> Vec<Objeto> {
-        let ponto = SimboloPonto { raio: 400.0, cor: Some(0), ..Default::default() };
+        conferidos_com(400.0, certos, lidos)
+    }
+
+    fn conferidos_com(raio: f64, certos: &[Objeto], lidos: &[Objeto]) -> Vec<Objeto> {
+        let ponto = SimboloPonto { raio, cor: Some(0), ..Default::default() };
         let com_pontos = SimboloLinha { cor: Some(0), largura: 210.0, meio: Some(Meio { ponto, passo: 2000.0, fim: 1000.0, sempre: true }), ..Default::default() };
         let liso = SimboloLinha { cor: Some(0), largura: 210.0, ..Default::default() };
         let por_codigo = HashMap::from([("518", com_pontos), ("515", liso)].map(|(c, s)| (c.to_string(), Arc::new(Simbolo::Linha(s)))));
@@ -333,6 +364,27 @@ mod testes {
         assert_eq!(feito.iter().map(|v| v.p()).collect::<Vec<_>>(), [[0.0, 0.0], [50.0, 0.0], [50.0, 40.0]]);
         let feito = emendada(&v(&[[0.0, 0.0], [48.0, 0.0]]), &v(&[[50.0, 0.0], [90.0, 0.0]]), 8.0);
         assert_eq!(feito[1].p(), [49.0, 0.0]);
+    }
+
+    #[test]
+    fn uma_vedacao_de_poucos_riscos_nao_passa_a_muro_liso() {
+        let certos = [linha("518", &[[20.0, 20.0], [90.0, 20.0]]), linha("515", &[[90.0, 20.0], [170.0, 20.0], [170.0, 60.0]])];
+        for raio in [125.0, 130.0] {
+            let feito = conferidos_com(raio, &certos, &certos);
+            let mut codigos: Vec<_> = feito.iter().map(|o| o.codigo.as_str()).collect();
+            codigos.sort();
+            assert_eq!(codigos, ["515", "518"], "{raio} {feito:?}");
+        }
+    }
+
+    #[test]
+    fn um_muro_com_riscos_soltos_e_uma_vedacao() {
+        let certo = linha("518", &[[20.0, 20.0], [160.0, 20.0]]);
+        let mut lidos = vec![linha("515", &[[20.0, 20.0], [160.0, 20.0]])];
+        // Os pontos da vedação, lidos como traços muito curtos.
+        lidos.extend((0..4).map(|k| { let x = 20.0 + 17.5 + 35.0 * k as f64; linha("515", &[[x - 6.0, 20.0], [x + 6.0, 20.0]]) }));
+        let feito = conferidos(&[certo], &lidos);
+        assert_eq!(feito.iter().map(|o| o.codigo.as_str()).collect::<Vec<_>>(), ["518"], "{feito:?}");
     }
 
     #[test]
