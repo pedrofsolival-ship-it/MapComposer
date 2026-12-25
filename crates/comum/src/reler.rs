@@ -18,6 +18,7 @@ use crate::mapa::{Mapa, Peca, Rgb, Vista};
 use crate::medida::medir;
 use crate::omap::{Objeto, Tipo};
 use crate::refino::Fixo;
+use crate::regras::{absurdos, cruzamentos};
 
 /// O que se pode ajustar no ciclo. Os valores por omissão são os que melhor serviram nos mapas de ensaio.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,11 +46,13 @@ pub struct Ciclo {
     pub ganho: f64,
     /// Quanto custa cada objeto, em píxeis errados: entre dois desenhos quase iguais, fica o mais simples.
     pub objeto: f64,
+    /// Quanto custa cada coisa sem sentido num mapa (`regras.rs`), em píxeis errados. Com zero, não contam.
+    pub regra: f64,
 }
 
 impl Default for Ciclo {
     fn default() -> Self {
-        Ciclo { niveis: vec![1, 2], hipoteses: 4, voltas: 4, zonas: 400, meta: 0.05, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5 }
+        Ciclo { niveis: vec![1, 2], hipoteses: 4, voltas: 4, zonas: 400, meta: 0.05, diferenca: 90, minimo: 8, lado: 110, margem: 64.0, ganho: 2.0 * GANHO, objeto: 1.5, regra: 4.0 }
     }
 }
 
@@ -75,6 +78,7 @@ impl Ciclo {
                 "margem" => self.margem = numero()?,
                 "ganho" => self.ganho = numero()?,
                 "objeto" => self.objeto = numero()?,
+                "regra" => self.regra = numero()?,
                 _ => return Err(mau()),
             }
         }
@@ -242,12 +246,22 @@ impl Mapa {
             p.formas.iter().for_each(|f| t.pintar(f));
             t
         }).collect();
+        // O que não faz sentido em cada objeto e com o que fica no mapa, e depois entre cada dois dos que se escolhem.
+        let de_fora: Vec<&Peca> = vista.indices(janela).filter(|i| !antigos.contains(i)).filter_map(|i| self.pecas[i].as_deref()).collect();
+        let (mut sozinhos, mut juntos) = (vec![0.0; total], Vec::new());
+        if ciclo.regra > 0.0 {
+            for (i, p) in pecas.iter().enumerate() {
+                sozinhos[i] = ciclo.regra * (absurdos(p, self.mm) + usize::from(p.tracejada() && !self.falhas_a_vista(p)) + de_fora.iter().map(|q| cruzamentos(p, q)).sum::<usize>()) as f64;
+                juntos.extend(pecas[..i].iter().enumerate().map(|(j, q)| (i, j, ciclo.regra * cruzamentos(p, q) as f64)).filter(|c| c.2 > 0.0));
+            }
+        }
         let custo = |sim: &[bool]| {
             let mut t = resto.clone();
             telas.iter().zip(sim).filter(|t| *t.1).for_each(|x| t.juntar(x.0));
             let cores: Vec<Rgb> = self.colorir(&t);
             vista.erro_das_cores(janela, &cores, Mapa::erro).iter().map(|&v| v as f64).sum::<f64>()
-                + ciclo.objeto * sim.iter().filter(|&&s| s).count() as f64
+                + sim.iter().zip(&sozinhos).filter(|s| *s.0).map(|s| ciclo.objeto + s.1).sum::<f64>()
+                + juntos.iter().filter(|c| sim[c.0] && sim[c.1]).map(|c| c.2).sum::<f64>()
         };
         let n = antigos.len();
         let antes: Vec<bool> = (0..total).map(|i| i < n).collect();
@@ -328,7 +342,7 @@ impl Mapa {
             let mut provas: Vec<(f64, Arc<Peca>)> = usados.iter().filter(|u| u.1 == p.tipo && *u.0 != p.codigo).filter_map(|(codigo, _)| {
                 let simbolo = self.conjunto.por_codigo.get(&***codigo)?;
                 let nova = Peca::nova(&self.desenhador, (*codigo).clone(), simbolo.clone(), p.tipo, p.aneis.clone(), p.angulo);
-                let cabe = !nova.formas.is_empty() && janela.caixa().unir(nova.caixa) == janela.caixa();
+                let cabe = !nova.formas.is_empty() && (!nova.tracejada() || self.falhas_a_vista(&nova)) && janela.caixa().unir(nova.caixa) == janela.caixa();
                 cabe.then(|| (erro_com(&nova), Arc::new(nova)))
             }).collect();
             provas.sort_by(|a, b| a.0.total_cmp(&b.0));

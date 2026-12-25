@@ -76,6 +76,10 @@ impl Peca {
         self.caixa = self.formas.iter().fold(Caixa::VAZIA, |c, f| c.unir(f.caixa));
     }
 
+    pub(crate) fn tracejada(&self) -> bool {
+        self.tipo == Tipo::Linha && matches!(&*self.simbolo, Simbolo::Linha(l) if l.tracejado.is_some())
+    }
+
     pub fn com_simbolo(&self, d: &Desenhador, simbolo: Arc<Simbolo>) -> Self {
         Peca::nova(d, self.codigo.clone(), simbolo, self.tipo, self.aneis.clone(), self.angulo)
     }

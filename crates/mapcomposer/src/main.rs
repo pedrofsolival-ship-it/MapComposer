@@ -45,7 +45,8 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
   --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
                          niveis (divisões do píxel em cada leitura, 1,2; 0 para não reler), hipoteses (soluções a
-                         experimentar por objeto, 4), diferenca, minimo, lado, margem, ganho, objeto
+                         experimentar por objeto, 4), diferenca, minimo, lado, margem, ganho, objeto,
+                         regra (custo de cada coisa sem sentido num mapa, 4)
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado

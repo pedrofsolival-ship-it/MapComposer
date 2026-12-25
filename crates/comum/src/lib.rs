@@ -22,6 +22,7 @@ pub mod medida;
 pub mod nitidez;
 pub mod ocd;
 pub mod omap;
+pub mod regras;
 pub mod refino;
 pub mod reler;
 mod riscos;
