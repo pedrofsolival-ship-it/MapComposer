@@ -40,6 +40,10 @@ pub struct Norma {
     pub areas: Vec<&'static str>,
     pub linhas: Vec<&'static str>,
     pub pontos: Vec<&'static str>,
+    /// Pedras: nunca estão em cima de um muro nem umas nas outras.
+    pub pedras: Vec<&'static str>,
+    /// Símbolos pontuais que se confundem com uma pedra e outras coisas à volta dela.
+    pub inteiros: Vec<&'static str>,
     /// Áreas com contorno: o símbolo completo, a área sem ele e a linha do contorno.
     pub contornados: Vec<[&'static str; 3]>,
 }

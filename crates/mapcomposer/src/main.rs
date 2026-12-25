@@ -34,7 +34,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
                          c: conferência e acerto do que mudou;
-                         u: unir as partes da mesma curva de nível num só objeto;
+                         u: unir as partes da mesma curva de nível num só objeto, e as pedras em cima de muros aos muros;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
                          n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
@@ -183,8 +183,10 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
                 println!("         {} alterados, {} retirados, {} acrescentados", contas.mudados, contas.tirados, contas.novos);
                 mapa.refinar(1, Some(mexidos), &fixo);
             }
-            // As partes da mesma curva passam a um só objeto.
+            // As partes da mesma curva passam a um só objeto, e as bolas dos muros deixam de ser pedras.
             'u' => {
+                let trocados = mapa.pedras_em_muros(&norma, &fixo);
+                println!("         {} símbolos no lugar de pedras em cima de muros", trocados.len());
                 let antes = mapa.pecas.iter().flatten().count();
                 let mexidos = mapa.unir(&norma.lisos);
                 println!("         {} linhas unidas a outras, {} objetos mudados", antes - mapa.pecas.iter().flatten().count(), mexidos.len());

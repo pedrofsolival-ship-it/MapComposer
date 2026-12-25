@@ -23,6 +23,7 @@ pub mod nitidez;
 pub mod ocd;
 pub mod omap;
 pub mod regras;
+mod pedras;
 pub mod refino;
 pub mod reler;
 mod riscos;
