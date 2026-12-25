@@ -151,9 +151,9 @@ impl Mapa {
     }
 
     /// Passa a desenhar com os pontos nos nós da grelha e a pena do Windows, ou deixa de o fazer. Só tem efeito quando
-    /// os traços têm larguras inteiras.
+    /// os traços têm larguras inteiras e cada píxel as partes com que a procura nos nós trabalha.
     pub fn por_nos_nos(&mut self, sim: bool) {
-        self.desenhador.inteiro = sim && self.desenhador.grao > 0.0;
+        self.desenhador.inteiro = sim && self.desenhador.grao > 0.0 && self.fino == crate::mascara::PARTES;
         self.preparar();
     }
 
@@ -356,5 +356,23 @@ impl Vista<'_> {
             p.formas.iter().for_each(|f| tela.pintar(f));
         }
         tela
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn so_se_usam_os_nos_com_as_partes_da_procura() {
+        let imagem = Imagem { largura: 20, altura: 20, rgb: vec![[255; 3]; 400] };
+        let conjunto = Conjunto { por_codigo: HashMap::new(), cores: [(0, [0; 3])].into(), nomes_das_cores: HashMap::new() };
+        let mut mapa = Mapa::novo(imagem, None, Arc::new(conjunto), &[], 300.0).unwrap();
+        // Uma imagem sem orlas suavizadas lê-se sem dividir os píxeis: a procura nos nós não serve.
+        for (fino, serve) in [(1, false), (2, true), (3, false)] {
+            mapa.amostrar(fino, true);
+            mapa.por_nos_nos(true);
+            assert_eq!(mapa.nos_nos(), serve, "{fino}");
+        }
     }
 }
