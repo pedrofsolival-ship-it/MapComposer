@@ -22,7 +22,7 @@ use crate::desenhar::{desenhar, Pedido};
 const FORMATO: &str = "rafaires-relatorio-de-erros";
 const VERSAO: u32 = 1;
 const UNIDADES: &str = "Os valores em px são píxeis da imagem inteira, contados do canto de cima, à esquerda. Os valores em mm são os do mapa impresso, \
-    contados da origem do ficheiro .omap ou .ocd, com y para baixo. As caixas são [x mínimo, y mínimo, x máximo, y máximo]. Os recortes são PNG em base64.";
+    contados da origem do ficheiro .omap, com y para baixo. As caixas são [x mínimo, y mínimo, x máximo, y máximo]. Os recortes são PNG em base64.";
 /// Do ponto até à margem do recorte, em milímetros do mapa.
 const RECORTE: f64 = 6.0;
 /// Até onde se procuram os símbolos à volta do ponto, em milímetros do mapa.
