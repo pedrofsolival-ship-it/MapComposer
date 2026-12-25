@@ -55,14 +55,18 @@ pub struct Reconhecido {
 }
 
 impl Observada {
+    /// A imagem, com as cores que ela tem, e quantas vezes se ampliou.
     pub fn nova(imagem: &Imagem, ppp: f64) -> (Self, usize) {
         let k = (PPP_MINIMO / ppp).ceil().max(1.0) as usize;
-        let paleta = Paleta::aprender(imagem);
+        (Observada::ampliada(imagem, ppp, k, Paleta::aprender(imagem)), k)
+    }
+
+    fn ampliada(imagem: &Imagem, ppp: f64, k: usize, paleta: Paleta) -> Self {
         let rgb = ampliar(imagem, k);
         let cores = classificar(&rgb, &paleta);
         let claridade = rgb.de(|c| c[0].max(c[1]).max(c[2]));
         let apagado = Mascara::nova(rgb.largura, rgb.altura, false);
-        (Observada { mm: ppp / 25.4 * k as f64, rgb, paleta, cores, claridade, apagado }, k)
+        Observada { mm: ppp / 25.4 * k as f64, rgb, paleta, cores, claridade, apagado }
     }
 
     pub fn largura(&self) -> usize {
@@ -189,7 +193,26 @@ fn origens(tirar: &Mascara, lisa: &Mascara, alcance: i32) -> HashMap<usize, usiz
 /// Os objetos reconhecidos na imagem, em píxeis dela. As medidas de símbolos que forem próprias deste
 /// mapa ficam escritas no ficheiro.
 pub fn reconhecer(imagem: &Imagem, ppp: f64, ficheiro: &mut Ficheiro) -> Resultado<Reconhecido> {
-    let (mut o, k) = Observada::nova(imagem, ppp);
+    let (o, k) = Observada::nova(imagem, ppp);
+    interpretar(o, k, ppp, ficheiro)
+}
+
+/// Uma função que lê só uma parte da imagem, com cada píxel dividido em tantas partes de lado, para reler as zonas
+/// problemáticas. As cores são as do mapa inteiro.
+pub fn leitor(imagem: &Imagem, ppp: f64, ficheiro: &Ficheiro) -> impl Fn(Janela, usize) -> Vec<Objeto> + Sync {
+    let paleta = Paleta::aprender(imagem);
+    let (imagem, ficheiro) = (imagem.recortar(Janela { x0: 0, y0: 0, x1: imagem.largura as i32, y1: imagem.altura as i32 }), ficheiro.so_simbolos());
+    move |j, k| {
+        let o = Observada::ampliada(&imagem.recortar(j), ppp, k, paleta.clone());
+        let mut objetos = interpretar(o, k, ppp, &mut ficheiro.clone()).map_or_else(|_| Vec::new(), |r| r.objetos);
+        for v in objetos.iter_mut().flat_map(|o| &mut o.aneis).flatten() {
+            (v.x, v.y) = (v.x + j.x0 as f64, v.y + j.y0 as f64);
+        }
+        objetos
+    }
+}
+
+fn interpretar(mut o: Observada, k: usize, ppp: f64, ficheiro: &mut Ficheiro) -> Resultado<Reconhecido> {
     let (ferrovias, sobre_ferrovias) = ferrovia::extrair(&mut o, ficheiro);
     let contornos = linhas::contornos_roxos(&o);
     let tramas = tramas::extrair(&mut o, &contornos);

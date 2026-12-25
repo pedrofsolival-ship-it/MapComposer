@@ -87,7 +87,12 @@ impl Sitio<'_> {
     fn media(&self, tinta: &Grelha<f32>, setor: &Setor) -> (f32, f32) {
         let (mut soma, mut vista) = (0.0, 0.0);
         for &(dx, dy, w) in &setor.0 {
-            let k = (self.y + dy) as usize * tinta.largura + (self.x + dx) as usize;
+            // O que fica fora da imagem não se vê.
+            let (x, y) = (self.x + dx, self.y + dy);
+            if x < 0 || y < 0 || x as usize >= tinta.largura || y as usize >= tinta.altura {
+                continue;
+            }
+            let k = y as usize * tinta.largura + x as usize;
             let v = w * self.livre.v[k];
             soma += v * tinta.v[k];
             vista += v;
@@ -184,7 +189,7 @@ impl Observada {
         let livre = self.livre(&[Cor::Preto, Cor::Castanho, Cor::Azul], &verde);
         let branco = self.rgb.de(|c| (1.0 - (255.0 - c[0].min(c[1]).min(c[2])) / 70.0).clamp(0.0, 1.0));
         let volta = verde.media(0.45 * mm);
-        let margem = (1.0 * mm).ceil() as i32 + 2;
+        let margem = 0;
 
         // 417: aro verde com o centro branco.
         let (aro, centro, fora) = (Setor::aro(mm, 0.35, 0.51, 12), Setor::disco(mm, 0.18), Setor::aro(mm, 0.63, 0.73, 8));
@@ -301,7 +306,7 @@ impl Observada {
         let livre = self.livre(&[Cor::Azul, Cor::Verde], &preto);
         let volta = preto.media(0.4 * mm);
         let onde = volta.com(&preto.media(0.05 * mm), |v, p| p > 0.75 && v > 0.25 && v < 0.8);
-        let margem = (1.0 * mm).ceil() as i32 + 2;
+        let margem = 0;
         const CANTOS: [[f64; 2]; 4] = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
         const LADOS: [[f64; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
         let mut todas: Vec<(f32, f64, f64, f64)> = (0..9).flat_map(|k| {
@@ -341,7 +346,7 @@ impl Observada {
         let livre = self.livre(&[Cor::Azul, Cor::Verde], &preto);
         let (aro, meio) = (Setor::aro(mm, 0.31, 0.46, 12), Setor::aro(mm, 0.13, 0.23, 4));
         let (centro, fora) = (Setor::disco(mm, 0.07), Setor::aro(mm, 0.56, 0.66, 12));
-        let margem = (1.0 * mm).ceil() as i32 + 2;
+        let margem = 0;
         let onde = preto.media(0.45 * mm).de(|v| v > 0.3 && v < 0.85);
         let mut achados: Vec<Achado> = procurar(&onde, &livre, margem, 0.6 * mm, 0.75, |s| {
             let p = s.pintados(&preto, &aro, 0.75, 0.62, 0)?;
@@ -399,7 +404,7 @@ impl Observada {
         };
         let pontas: Vec<Setor> = (0..5).map(|k| raio(2.0 * k as f64, 0.0, 0.57, 0.18)).collect();
         let vaos: Vec<Setor> = (0..5).map(|k| raio(2.0 * k as f64 + 1.0, 0.36, 0.55, 0.16)).collect();
-        let margem = (1.0 * mm).ceil() as i32 + 2;
+        let margem = 0;
         procurar(&azul.media(0.4 * mm).de(|v| v > 0.12), &livre, margem, 0.6 * mm, 0.8, |s| {
             let p = s.pintados(&azul, &pontas, 0.5, 0.6, 0)?;
             let sujos = s.sujos(&azul, &vaos, 0.35).0;

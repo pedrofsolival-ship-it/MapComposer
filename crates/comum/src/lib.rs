@@ -4,6 +4,7 @@
 
 pub mod calibrar;
 pub mod caneta;
+mod completar;
 pub mod conferir;
 pub mod cores;
 pub mod desenho;
@@ -22,6 +23,7 @@ pub mod nitidez;
 pub mod ocd;
 pub mod omap;
 pub mod refino;
+pub mod reler;
 mod riscos;
 pub mod simbolos;
 pub mod vetor;

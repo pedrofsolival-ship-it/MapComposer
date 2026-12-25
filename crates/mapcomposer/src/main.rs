@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use mapcomposer_comum::reler::Ciclo;
 use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
@@ -35,12 +36,23 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                          c: conferência e acerto do que mudou;
                          e: endireitar, tirando os vértices que a imagem não pede;
                          d: descobrir como a imagem foi feita; t: descobrir as tintas que se somam às de baixo;
+                         n: pontos nos nós da grelha e pena do Windows, se a imagem foi feita assim (N: deixar);
+                         G: procurar para cada vértice o melhor nó da grelha, depois de n; g: o mesmo, por aproximação;
                          1 a 8: subdivisões do píxel
-                         (por omissão: rrdtrscrcrpep em converter, rrdtrrccr em acertar)
+                         f: acrescentar o que falta onde a imagem e o mapa não coincidem;
+                         z: reler essas zonas com cada píxel dividido;
+                         a: o remate que serve à imagem, sGfG ou rpepfr;
+                         (por omissão: rrdtrscrca em converter, rrdtrrccr em acertar)
+  --ciclo AJUSTES        por exemplo voltas=6 niveis=1,2: ajustes dos passos f e z: voltas, zonas (as piores em cada volta), meta (erro em %),
+                         niveis (divisões do píxel, 1,2,3,4), diferenca, minimo, lado, margem, ganho, objeto
   --saida FICHEIRO       mapa a criar, .omap ou .ocd
   --comparacao FICHEIRO  PNG com as diferenças: vermelho, só na imagem; azul, só no mapa
   --desenho FICHEIRO     PNG com o mapa desenhado
   --relatorio N          os N símbolos com mais erro";
+
+/// Os passos do remate, quando a imagem mostra que os traços foram feitos em nós de uma grelha e quando não.
+const EXATO: &str = "sGfG";
+const APROXIMADO: &str = "rpepfr";
 
 struct Opcoes(HashMap<String, String>);
 
@@ -101,20 +113,30 @@ fn natural(codigo: &str) -> bool {
 }
 
 /// Aproxima os objetos da imagem, passo a passo, e grava o que se pediu.
+///
+/// Sem passos pedidos, `passos` faz-se sempre; o resto depende de se saber, ou não, como a imagem foi desenhada.
 fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec<bool>>, objetos: &[Objeto], passos: &str) -> Resultado<()> {
     let inicio = Instant::now();
     let ppp = o.ppp()?;
     let mut mapa = Mapa::novo(imagem, conta, ficheiro.conjunto.clone(), objetos, ppp)?;
     mapa.aprender_cores();
     let norma = norma();
+    let ciclo = Ciclo::default().com(o.opcional("ciclo").unwrap_or(""))?;
     let mostrar = |mapa: &Mapa, passo: &str| {
         let m = medir(mapa, &mapa.desenhar());
         println!("{passo:8} erro {:.3} % (falta {:.3}, sobra {:.3}, sem folga {:.3}), {} objetos, {:.1} s", m.erro,
             m.so_na_imagem, m.so_no_desenho, m.sem_folga, mapa.pecas.iter().flatten().count(), inicio.elapsed().as_secs_f64());
     };
     mostrar(&mapa, "início");
-    for passo in o.opcional("passos").unwrap_or(passos).chars() {
+    let mut passos: Vec<char> = o.opcional("passos").unwrap_or(passos).chars().rev().collect();
+    while let Some(passo) = passos.pop() {
         match passo {
+            // O remate: vértice a vértice se a imagem se deixa refazer tal e qual, por aproximação se não.
+            'a' => {
+                mapa.por_nos_nos(true);
+                passos.extend(if mapa.nos_nos() { EXATO } else { APROXIMADO }.chars().rev());
+                continue;
+            }
             'r' => {
                 mapa.refinar(1, None, &fixo);
             }
@@ -136,6 +158,21 @@ fn ajustar(o: &Opcoes, mut ficheiro: Ficheiro, imagem: Imagem, conta: Option<Vec
             'G' => {
                 let (tirados, mexidos) = mapa.procurar_nos(&fixo);
                 println!("         {tirados} vértices retirados, {} objetos mudados", mexidos.len());
+            }
+            'z' => {
+                let ler = mapcomposer_issprom::reconhecer::leitor(&mapa.imagem, ppp, &ficheiro);
+                let (contas, novos) = mapa.reler(&ler, &ciclo, &fixo);
+                println!("         {} zonas relidas, {} melhoradas, {:.0} píxeis", contas.zonas, contas.melhoradas, contas.ganho);
+                if !mapa.nos_nos() {
+                    mapa.refinar(1, Some(novos), &fixo);
+                }
+            }
+            'f' => {
+                let mexidos = mapa.completar(&norma, &ciclo);
+                let mut conta: std::collections::BTreeMap<&str, usize> = Default::default();
+                mexidos.iter().filter_map(|&i| mapa.pecas[i].as_ref()).for_each(|p| *conta.entry(&*p.codigo).or_default() += 1);
+                println!("         {} objetos acrescentados ou abertos: {}", mexidos.len(),
+                    conta.iter().map(|(c, n)| format!("{c} ({n})")).collect::<Vec<_>>().join(", "));
             }
             'c' => {
                 let (contas, mexidos) = mapa.conferir(&norma, &fixo);
@@ -204,7 +241,7 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     if ajuste {
         let conta = achado.tramas.v.iter().map(|t| !t).collect();
-        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrcrpep")
+        ajustar(o, ficheiro, imagem, Some(conta), &objetos, "rrdtrscrca")
     } else {
         ficheiro.gravar(saida, &objetos, ppp)
     }

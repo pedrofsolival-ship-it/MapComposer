@@ -78,7 +78,7 @@ impl Cor {
 }
 
 /// As cores do mapa com o valor que têm nesta imagem.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Paleta {
     /// As cores de referência que mais se parecem com as da imagem.
     referencia: &'static [(Cor, [u8; 3]); 21],
@@ -172,6 +172,14 @@ impl Paleta {
         // As sebes desta cor são tão estreitas que podem não ter nenhum píxel cercado de iguais.
         if cores.iter().all(|c| c.0 != VerdeEscuro) {
             cores.extend(estreita(imagem, referencia, VerdeEscuro).map(|c| (VerdeEscuro, c)));
+        }
+        // O verde médio aparece em canteiros com dois ou três píxeis de largura, onde só o do meio tem a cor inteira.
+        if cores.iter().all(|c| c.0 != Verde60) {
+            let r = referencia.iter().find(|r| r.0 == Verde60).unwrap().1.map(f32::from);
+            let mut contagem: HashMap<[u8; 3], usize> = HashMap::new();
+            imagem.rgb.iter().filter(|c| euclides(c.map(f32::from), r) < 20.0).for_each(|c| *contagem.entry(*c).or_default() += 1);
+            let mais = contagem.into_iter().filter(|c| c.1 >= 60).max_by_key(|&(c, n)| (n, c));
+            cores.extend(mais.map(|(c, _)| (Verde60, c.map(f32::from))));
         }
         // Os traços podem não ter nenhuma zona lisa: a cor é a mais repetida perto da de referência.
         for &(cor, r) in &referencia[..TRACOS] {
