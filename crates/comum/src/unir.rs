@@ -5,9 +5,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::conferir::GANHO;
+use crate::desenho::{com_ponto_de_traco, falhas_em};
 use crate::geometria::*;
 use crate::mapa::{Mapa, Peca};
 use crate::omap::Tipo;
+use crate::simbolos::Simbolo;
 
 /// Até que distância, em mm, uma linha pode estar interrompida.
 const ALCANCE: f64 = 1.8;
@@ -16,6 +18,13 @@ const TOCAM: f64 = 0.25;
 /// Maior viragem, em graus, entre cada linha e o que as liga, e entre duas linhas que se tocam.
 const VIRAGEM: f64 = 35.0;
 const QUINA: f64 = 60.0;
+/// Maior falha, em mm, entre dois traços da mesma linha tracejada.
+const FALHA: f64 = 0.6;
+/// Área errada, em mm2, que se aceita para que dois traços sejam a mesma linha: as falhas do símbolo não têm todas o
+/// tamanho das da imagem.
+const DEFEITO: f64 = 0.022;
+/// Distância, em mm, a que as pontas de dois troços se tocam.
+const ENCOSTADAS: f64 = 0.12;
 
 /// Duas pontas que podem ser o mesmo sítio de uma linha: em cada uma, o objeto e se a ponta é o fim dele.
 type Par = (f64, [(usize, bool); 2]);
@@ -23,12 +32,22 @@ type Par = (f64, [(usize, bool); 2]);
 impl Mapa {
     /// Une as linhas dos símbolos dados que continuam umas nas outras. Devolve os objetos mudados.
     pub fn unir(&mut self, codigos: &[&str]) -> HashSet<usize> {
+        self.unir_com(codigos, f64::INFINITY, &|m, par| m.unida(par))
+    }
+
+    /// Une os traços soltos da mesma linha tracejada: ficam um só objeto, com pontos de traço que põem cada falha onde
+    /// a imagem a tem. Devolve os objetos mudados.
+    pub fn unir_tracos(&mut self, codigos: &[&str]) -> HashSet<usize> {
+        self.unir_com(codigos, FALHA * self.mm, &|m, par| m.tracejada(par))
+    }
+
+    fn unir_com(&mut self, codigos: &[&str], alcance: f64, juntar: &dyn Fn(&Mapa, [(usize, bool); 2]) -> Option<Peca>) -> HashSet<usize> {
         let mut mudados = HashSet::new();
         // Cada união pode dar lugar a outra; as que não serviram não voltam a servir.
         let mut recusados: HashSet<[(usize, bool); 2]> = HashSet::new();
         loop {
             let mut pares = self.pares(codigos);
-            pares.retain(|p| !recusados.contains(&p.1));
+            pares.retain(|p| p.0 < alcance && !recusados.contains(&p.1));
             pares.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             let mut usadas = HashSet::new();
             let mut unidas = 0;
@@ -37,7 +56,7 @@ impl Mapa {
                 if usadas.contains(&i) || usadas.contains(&k) {
                     continue;
                 }
-                match self.unida(par) {
+                match juntar(self, par) {
                     Some(nova) => {
                         usadas.extend([i, k]);
                         // Os índices voltam a ser outros objetos: o que se recusou deles pode agora servir.
@@ -94,6 +113,49 @@ impl Mapa {
         saida
     }
 
+    /// Dois troços tracejados num só, com a falha entre eles no sítio.
+    fn tracejada(&self, [(i, fim_i), (k, fim_k)]: [(usize, bool); 2]) -> Option<Peca> {
+        let (primeira, segunda) = (self.pecas[i].as_ref()?, self.pecas[k].as_ref()?);
+        let Simbolo::Linha(l) = &*primeira.simbolo else { return None };
+        let (traco, falha) = l.tracejado.map(|t| (t.traco * self.mm / 1000.0, t.falha * self.mm / 1000.0))?;
+        let a = if fim_i { primeira.aneis[0].clone() } else { invertida(&primeira.aneis[0]) };
+        let b = if fim_k { invertida(&segunda.aneis[0]) } else { segunda.aneis[0].clone() };
+        let comprimento = |a: &[Vertice]| achatar(a).windows(2).map(|s| norma(menos(s[1], s[0]))).sum::<f64>();
+        let (ca, cb) = (comprimento(&a), comprimento(&b));
+        let entre = norma(menos(b[0].p(), a[a.len() - 1].p()));
+        let janela = self.janela(primeira.caixa.unir(segunda.caixa).alargar(self.mm))?;
+        let mut vista = self.vista();
+        let total = |v: &crate::mapa::Vista| v.erro(janela).iter().map(|&e| f64::from(e)).sum::<f64>();
+        let antes = total(&vista);
+        vista.mudadas.insert(k, None);
+        let mut inteiro = a.clone();
+        inteiro.extend_from_slice(&b);
+        let ultimo = |anel: &[Vertice]| anel.iter().rposition(|v| v.marca & TRACO != 0).map(|i| comprimento(&anel[i..]));
+        let (ta, tb) = (ultimo(&a), ultimo(&invertida(&b)));
+        let (ma, mb) = (meio_do_traco(ca, ta, traco, falha), meio_do_traco(cb, tb, traco, falha));
+        let mut melhor: Option<(f64, Peca)> = None;
+        // Com o ponto à mesma distância dos dois lados, a falha fica mesmo a meio.
+        // Encostadas, podem ser duas metades do mesmo traço, sem falha nenhuma.
+        let encostadas = (entre < ENCOSTADAS * self.mm).then_some(0.0);
+        for limite in [f64::INFINITY, ma.min(mb)].into_iter().chain(encostadas) {
+            let mut anel = inteiro.clone();
+            for d in pontos_ate(cb, tb, traco, falha, mb.min(limite)).into_iter().rev() {
+                anel = com_ponto_de_traco(&anel, ca + entre + d);
+            }
+            for d in pontos_ate(ca, ta, traco, falha, ma.min(limite)) {
+                anel = com_ponto_de_traco(&anel, ca - d);
+            }
+            let nova = primeira.com_aneis(&self.desenhador, vec![anel]);
+            let nova = vista.ajustada(&nova, Some(i), 0.1).unwrap_or(nova);
+            vista.mudadas.insert(i, Some(Arc::new(nova.clone())));
+            let custo = total(&vista);
+            if melhor.as_ref().is_none_or(|m| custo < m.0 - 0.01) {
+                melhor = Some((custo, nova));
+            }
+        }
+        melhor.filter(|m| m.0 < antes + DEFEITO * self.mm * self.mm).map(|m| m.1)
+    }
+
     /// As duas linhas numa só, se a imagem não se opuser.
     fn unida(&self, [(i, fim_i), (k, fim_k)]: [(usize, bool); 2]) -> Option<Peca> {
         let (primeira, segunda) = (self.pecas[i].as_ref()?, self.pecas[k].as_ref()?);
@@ -137,6 +199,33 @@ impl Mapa {
     }
 }
 
+/// Quantas falhas desenha o símbolo entre a ponta de uma linha e o último ponto de traço dela (ou a outra ponta).
+fn falhas_na_ponta(total: f64, ultimo: Option<f64>, traco: f64, falha: f64) -> f64 {
+    ultimo.map_or_else(|| falhas_em(total, traco, falha, false), |d| ((d - 0.5 * traco) / (traco + falha)).round().max(0.0))
+}
+
+/// A que distância da ponta se põe o ponto de traço: a meio traço do símbolo ou, num traço curto, ao meio dele, para
+/// que o mesmo ponto sirva as duas falhas.
+fn meio_do_traco(total: f64, ultimo: Option<f64>, traco: f64, falha: f64) -> f64 {
+    if falhas_na_ponta(total, ultimo, traco, falha) > 0.0 { 0.5 * traco } else { (0.5 * traco).min(ultimo.unwrap_or(0.5 * total)) }
+}
+
+/// Os pontos de traço a acrescentar, contados da ponta: o primeiro a `inicio` e, num traço comprido, os que forem
+/// precisos para que o símbolo não lhe abra falhas.
+fn pontos_ate(total: f64, ultimo: Option<f64>, traco: f64, falha: f64, inicio: f64) -> Vec<f64> {
+    let passo = 0.45 * (traco + falha);
+    let (fim, folga) = ultimo.map_or((total, 0.5 * traco + passo), |d| (d, passo));
+    let mut pontos = if ultimo.is_some_and(|d| inicio > d - 0.5) { vec![] } else { vec![inicio] };
+    if falhas_na_ponta(total, ultimo, traco, falha) == 0.0 {
+        while let Some(&d) = pontos.last().filter(|&&d| fim - d > folga) {
+            pontos.push(d + passo);
+        }
+    } else if inicio < 0.5 * traco {
+        pontos.push(0.5 * traco);
+    }
+    pontos
+}
+
 #[cfg(test)]
 mod testes {
     use std::collections::HashMap;
@@ -144,7 +233,7 @@ mod testes {
     use super::*;
     use crate::mapa::Imagem;
     use crate::omap::Objeto;
-    use crate::simbolos::{Conjunto, Simbolo, SimboloLinha, SimboloPonto};
+    use crate::simbolos::{Conjunto, SimboloLinha, SimboloPonto, Tracejado};
 
     fn objeto(codigo: &str, p: &[Ponto]) -> Objeto {
         let tipo = if p.len() > 1 { Tipo::Linha } else { Tipo::Ponto };
@@ -186,5 +275,44 @@ mod testes {
             objeto("101", &[[180.0, 100.0], [131.0, 60.8]]),
         ];
         assert_eq!(ficam(&certos, &lidos), 1);
+    }
+
+    #[test]
+    fn os_tracos_de_uma_curva_auxiliar_sao_uma_so_linha() {
+        let tracejado = Some(Tracejado { traco: 2000.0, falha: 200.0, meias_pontas: false });
+        let curva = Simbolo::Linha(SimboloLinha { cor: Some(1), largura: 210.0, tracejado, ..Default::default() });
+        let conjunto = Arc::new(Conjunto { por_codigo: [("103".to_string(), Arc::new(curva))].into(), cores: [(1, [180, 90, 0])].into(), nomes_das_cores: HashMap::new() });
+        let branca = Imagem { largura: 200, altura: 80, rgb: vec![[255; 3]; 200 * 80] };
+        // Três traços de tamanhos diferentes, e outro que não está na mesma linha.
+        let lidos = [[20.0, 58.0], [62.0, 90.0], [94.0, 134.0]].map(|[a, b]| objeto("103", &[[a, 30.0], [b, 30.0]]));
+        let outro = objeto("103", &[[100.0, 60.0], [140.0, 60.0]]);
+        let todos = [lidos.to_vec(), vec![outro]].concat();
+        let imagem = Mapa::novo(branca, None, conjunto.clone(), &todos, 495.3).unwrap().desenhar();
+        let mut mapa = Mapa::novo(imagem, None, conjunto, &todos, 495.3).unwrap();
+        mapa.unir_tracos(&["103"]);
+        assert_eq!(mapa.objetos().len(), 2);
+    }
+
+    #[test]
+    fn um_traco_comprido_fica_inteiro() {
+        // Traço de 40 e falha de 4: num de 60, sem outros pontos, o símbolo abriria uma falha.
+        assert_eq!(pontos_ate(60.0, None, 40.0, 4.0, 20.0), vec![20.0, 20.0 + 0.45 * 44.0]);
+        assert_eq!(pontos_ate(30.0, None, 40.0, 4.0, 15.0), vec![15.0]);
+        assert_eq!(pontos_ate(90.0, None, 40.0, 4.0, 20.0), vec![20.0]);
+        assert!(pontos_ate(80.0, Some(15.0), 40.0, 4.0, 15.0).is_empty());
+    }
+
+    #[test]
+    fn duas_metades_do_mesmo_traco_nao_ficam_com_uma_falha() {
+        let tracejado = Some(Tracejado { traco: 2000.0, falha: 200.0, meias_pontas: false });
+        let curva = |tracejado| Simbolo::Linha(SimboloLinha { cor: Some(1), largura: 210.0, tracejado, ..Default::default() });
+        let conjunto = Arc::new(Conjunto { por_codigo: [("103".to_string(), Arc::new(curva(tracejado))), ("101".to_string(), Arc::new(curva(None)))].into(), cores: [(1, [180, 90, 0])].into(), nomes_das_cores: HashMap::new() });
+        let branca = || Imagem { largura: 200, altura: 80, rgb: vec![[255; 3]; 200 * 80] };
+        let imagem = Mapa::novo(branca(), None, conjunto.clone(), &[objeto("101", &[[20.0, 30.0], [120.0, 30.0]])], 495.3).unwrap().desenhar();
+        let mut mapa = Mapa::novo(imagem, None, conjunto, &[objeto("103", &[[20.0, 30.0], [70.0, 30.0]]), objeto("103", &[[120.0, 30.0], [70.0, 30.0]])], 495.3).unwrap();
+        mapa.unir_tracos(&["103"]);
+        assert_eq!(mapa.objetos().len(), 1);
+        let desenho = mapa.desenhar();
+        assert!((25..115).all(|x| desenho.rgb[30 * 200 + x][2] < 60), "a linha tem uma falha");
     }
 }

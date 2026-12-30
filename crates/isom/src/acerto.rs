@@ -77,6 +77,7 @@ fn nome(passo: char) -> &'static str {
         'j' => "Ligar as linhas",
         'p' => "Afinar as posições",
         'k' => "Rever as rochas",
+        't' => "Unir os traços das curvas auxiliares",
         'l' => "Tirar as linhas curtas de mais",
         'm' => "Sair dos patamares",
         'f' => "Acrescentar o que falta",
@@ -104,7 +105,7 @@ fn norma_do_que_falta() -> Norma {
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações, p é polimento e m desarruma os vértices e volta a acertá-los, para sair de
-/// posições de que o acerto não sai sozinho, k explica de novo as rochas que se tocam e
+/// posições de que o acerto não sai sozinho, k explica de novo as rochas que se tocam, t une os traços da mesma curva auxiliar e
 /// l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
 /// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
@@ -163,6 +164,10 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
                 let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
                 m.esticar_pontos("108", 0.03 * unidade / m.mm);
                 eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
+            }
+            't' => {
+                let mexidos = m.unir_tracos(&["103"]);
+                eprintln!("  curvas auxiliares unidas: {}", mexidos.len());
             }
             'k' => {
                 let mm = |v: f64| v * unidade / m.mm;
