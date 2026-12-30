@@ -82,6 +82,13 @@ fn main() -> std::process::ExitCode {
     arranque::abrir(std::env::args_os().skip(1).collect(), janela_do_programa)
 }
 
+/// Onde os relatórios por acabar se guardam sozinhos, na conta de quem usa o computador.
+fn pasta_dos_rascunhos() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    Some(base.join("Rafaires").join("relatorios"))
+}
+
 fn janela_do_programa(opcoes: eframe::NativeOptions, ficheiros: Vec<std::ffi::OsString>) -> eframe::Result {
     let icone = image::load_from_memory_with_format(include_bytes!("../icone-64.png"), image::ImageFormat::Png).map(|i| i.into_rgba8()).ok();
     let mut ecra = egui::ViewportBuilder::default().with_title("Rafaires").with_app_id("rafaires")
@@ -91,6 +98,7 @@ fn janela_do_programa(opcoes: eframe::NativeOptions, ficheiros: Vec<std::ffi::Os
     }
     eframe::run_native("Rafaires", eframe::NativeOptions { viewport: ecra, ..opcoes }, Box::new(move |cc| {
         let mut janela = Janela::nova(&cc.egui_ctx);
+        janela.rascunhos = pasta_dos_rascunhos();
         ficheiros.into_iter().for_each(|f| janela.abrir(&cc.egui_ctx, f.into()));
         Ok(Box::new(Programa { janela, titulo: String::new(), vezes: 0 }))
     }))

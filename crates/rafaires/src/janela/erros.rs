@@ -20,7 +20,60 @@ impl Janela {
         }
     }
 
+    /// Fecha o relatório e apaga o rascunho dele.
     pub(super) fn fechar_relatorio(&mut self) {
+        if let Some(r) = self.rascunho() {
+            let _ = std::fs::remove_file(r);
+        }
+        self.largar_relatorio();
+        self.revisao = None;
+        self.relatorio.imagem = self.imagem.as_ref().map(|i| DaImagem::de(i));
+    }
+
+    /// Onde o relatório desta imagem se guarda sozinho.
+    fn rascunho(&self) -> Option<PathBuf> {
+        let i = self.relatorio.imagem.as_ref()?;
+        Some(self.rascunhos.as_ref()?.join(format!("{}-{}x{}-erros.json", i.nome, i.largura, i.altura)))
+    }
+
+    pub(super) fn guardar_rascunho(&mut self) {
+        let Some(r) = self.rascunho().filter(|_| self.relatorio.por_guardar) else { return };
+        self.guardado = Instant::now();
+        if let Err(e) = self.relatorio.guardar(&r) {
+            self.aviso = format!("O relatório não se guardou sozinho: exporte-o. {}", e.replace('\n', ": "));
+        }
+    }
+
+    /// Guarda o relatório pouco depois de cada alteração, sem o fazer a cada letra.
+    pub(super) fn guardar_de_vez_em_quando(&mut self, ctx: &egui::Context) {
+        const ESPERA: Duration = Duration::from_secs(3);
+        if self.relatorio.por_guardar && self.rascunhos.is_some() {
+            if self.guardado.elapsed() >= ESPERA {
+                self.guardar_rascunho();
+            }
+            ctx.request_repaint_after(ESPERA);
+        }
+    }
+
+    /// Volta a mostrar os pontos que esta imagem já tinha.
+    pub(super) fn recuperar_rascunho(&mut self) {
+        let (Some(i), None) = (&self.imagem, &self.relatorio.imagem) else { return };
+        self.relatorio.imagem = Some(DaImagem::de(i));
+        let Some(r) = self.rascunho().filter(|r| r.exists()) else { return };
+        match Relatorio::abrir(&r) {
+            Ok(lido) => {
+                self.aviso = format!("Relatório retomado: {}.", pontos(lido.pontos.len()));
+                self.relatorio = Relatorio { por_exportar: !lido.pontos.is_empty(), por_guardar: false, ..lido };
+            }
+            Err(e) => {
+                // Não se escreve por cima do que não se conseguiu ler.
+                let _ = std::fs::rename(&r, r.with_extension("ilegivel"));
+                self.aviso = e.replace('\n', " ");
+            }
+        }
+    }
+
+    pub(super) fn largar_relatorio(&mut self) {
         self.relatorio = Relatorio::default();
         self.escolhido = None;
     }
@@ -134,8 +187,10 @@ impl Janela {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| dentro.show(ui, |ui| {
             let mut ir = None;
             for p in &self.relatorio.pontos {
-                let descricao = p.descricao.split_whitespace().collect::<Vec<_>>().join(" ");
+                let texto = [&p.descricao, &p.como_devia_ser].into_iter().find(|t| !t.trim().is_empty()).map_or("", |t| t);
+                let descricao = texto.split_whitespace().collect::<Vec<_>>().join(" ");
                 let texto = match (p.tipo, descricao.as_str()) {
+                    (TipoDeErro::PorIndicar, "") => "Por descrever".to_string(),
                     (t, "") => t.nome().to_string(),
                     (TipoDeErro::PorIndicar, d) => d.to_string(),
                     (t, d) => format!("{}: {d}", t.nome()),
@@ -163,21 +218,57 @@ impl Janela {
         Self::titulo(ui, &format!("Ponto {numero}"), "");
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                let r = ui.label("Tipo de erro");
-                egui::ComboBox::from_id_salt("tipo-de-erro").selected_text(p.tipo.nome()).width(ui.available_width()).show_ui(ui, |ui| {
-                    for t in TipoDeErro::TODOS {
-                        mudou |= ui.selectable_value(&mut p.tipo, t, t.nome()).changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for t in TipoDeErro::TODOS.into_iter().filter(|t| *t != TipoDeErro::PorIndicar) {
+                    if ui.add(egui::Button::new(t.nome()).selected(p.tipo == t)).clicked() {
+                        p.tipo = if p.tipo == t { TipoDeErro::PorIndicar } else { t };
+                        mudou = true;
                     }
-                }).response.labelled_by(r.id);
+                }
             });
-            let nome = ui.label("Descrição");
-            let r = ui.add(egui::TextEdit::multiline(&mut p.descricao).id_salt(numero).desired_rows(4).desired_width(f32::INFINITY)
-                .hint_text("O que está mal e como devia ficar")).labelled_by(nome.id);
-            mudou |= r.changed();
-            if std::mem::take(&mut self.focar) {
-                r.request_focus();
+            // Enter passa ao campo seguinte; Shift+Enter muda de linha.
+            let mut acabou = [false; 2];
+            let mut campos = Vec::new();
+            for (n, (nome, dica, texto)) in [("O que está mal", "Ex.: falta o muro do lado norte", &mut p.descricao),
+                ("Como devia ser", "Ex.: muro contínuo até à rua", &mut p.como_devia_ser)].into_iter().enumerate() {
+                let r = ui.label(nome);
+                let r = ui.add(egui::TextEdit::multiline(texto).id_salt((numero, n)).desired_rows(2).desired_width(f32::INFINITY).hint_text(dica)
+                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))).labelled_by(r.id);
+                mudou |= r.changed();
+                acabou[n] = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+                campos.push(r);
             }
+            if std::mem::take(&mut self.focar) {
+                campos[0].request_focus();
+            } else if acabou[0] {
+                campos[1].request_focus();
+            } else if acabou[1] {
+                campos[1].surrender_focus();
+            }
+            ui.label("Símbolo certo");
+            let escolha = p.simbolo_certo.clone().unwrap_or("Por indicar".into());
+            ui.add_enabled_ui(self.mapa.is_some(), |ui| {
+                let r = egui::ComboBox::from_id_salt("simbolo-certo").selected_text(escolha).truncate().width(ui.available_width()).height(300.0)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.procura).hint_text("Procurar pelo nome ou pelo número").desired_width(f32::INFINITY));
+                        if !r.has_focus() && self.procura.is_empty() {
+                            r.request_focus();
+                        }
+                        let procura = simples(&self.procura);
+                        let servem = self.mapa.iter().flat_map(|m| &m.da_norma).filter(|s| { let s = simples(s); procura.split(' ').all(|p| s.contains(p)) });
+                        for s in servem {
+                            if ui.selectable_label(p.simbolo_certo.as_ref() == Some(s), s).clicked() {
+                                p.simbolo_certo = if p.simbolo_certo.as_ref() == Some(s) { None } else { Some(s.clone()) };
+                                mudou = true;
+                                ui.close();
+                            }
+                        }
+                    });
+                if r.inner.is_none() {
+                    self.procura.clear();
+                }
+            });
             ui.label("Símbolos neste sítio");
             for s in p.simbolos_no_local.iter().take(4) {
                 let texto = if s.distancia_mm == 0.0 { format!("{} {}", s.codigo, s.nome) } else { format!("{} {}, a {} mm", s.codigo, s.nome, decimal(s.distancia_mm, 1)) };
@@ -192,7 +283,9 @@ impl Janela {
             });
         });
         let em = p.posicao_px;
-        self.relatorio.por_exportar |= mudou;
+        if mudou {
+            self.relatorio.mudou();
+        }
         if ir {
             self.ir_para(em);
         }
@@ -206,4 +299,17 @@ impl Janela {
 
 fn pontos(n: usize) -> String {
     if n == 1 { "1 ponto".into() } else { format!("{n} pontos") }
+}
+
+/// Minúsculas e sem acentos, para procurar.
+fn simples(t: &str) -> String {
+    t.trim().to_lowercase().chars().map(|c| match c {
+        'á' | 'à' | 'â' | 'ã' => 'a',
+        'é' | 'ê' => 'e',
+        'í' => 'i',
+        'ó' | 'ô' | 'õ' => 'o',
+        'ú' => 'u',
+        'ç' => 'c',
+        c => c,
+    }).collect()
 }

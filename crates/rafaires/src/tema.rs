@@ -84,6 +84,7 @@ pub enum Icone {
     Pasta,
     Gravar,
     Erro,
+    Rever,
 }
 
 impl Icone {
@@ -100,6 +101,7 @@ impl Icone {
             Icone::Pasta => ("pasta", "M2 14V4h5l1.500 2H16v8zM5 10h6l-2-2M11 10l-2 2"),
             Icone::Gravar => ("gravar", "M3 3h9l3 3v9H3zM6 3v4h5V3M6 15v-5h6v5"),
             Icone::Erro => ("erro", "M4 16V2.500h10l-2.500 3.500 2.500 3.500H4"),
+            Icone::Rever => ("rever", "M3 3h5v5H3zM10 3h5v5h-5zM3 10h5v5H3zM10.500 12.500l2 2 3-4"),
             Icone::Inteiro => ("inteiro", "M3 7V3h4M11 3h4v4M15 11v4h-4M7 15H3v-4"),
         };
         let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18' fill='none' stroke='#dcdcdc' \

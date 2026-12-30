@@ -1,4 +1,4 @@
-# Rafaires, versão 0.4.0
+# Rafaires, versão 0.5.0
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado. Também converte de seguida todas as imagens de uma pasta.
 
@@ -44,22 +44,30 @@ Os `.ocd` ficam na subpasta `convertidos`, com um `resumo.csv` que abre no Excel
 
 Depois da primeira conversão, o programa volta a ler as zonas em que o mapa mais difere da imagem. Em "Repasse das zonas com mais erro", nas opções da conversão, ajustam-se as voltas, as zonas por volta, as hipóteses por objeto, as divisões do píxel e o erro em que pode parar. "Repor os valores normais" volta ao início.
 
-## Assinalar erros
+## Rever o mapa e assinalar os erros
 
-1. Com a imagem e o mapa abertos, carregue em "Assinalar erro" (E).
-2. Carregue no sítio do erro, na imagem ou no mapa. O ponto fica com um número nos dois lados.
-3. No painel da direita, escolha o tipo de erro e escreva o que está mal e como devia ficar. Pode assinalar o seguinte logo a seguir; arrastar e ampliar continuam a funcionar.
-4. No fim, carregue em "Exportar relatório". Fica um ficheiro `.json` com todos os pontos.
+1. Abra a imagem e o mapa convertido, ou converta a imagem, e carregue em "Rever mapa" (R).
+2. O programa mostra uma zona de cada vez, com o correto (a imagem) à esquerda e o convertido à direita. As zonas em branco não aparecem. Uma cruz marca, no outro lado, o sítio onde está o rato.
+3. Se houver um erro, carregue nele, em qualquer dos lados. No painel da direita, escolha o tipo e escreva "O que está mal" e "Como devia ser". Enter passa ao campo seguinte. Se souber qual é o símbolo certo da norma, procure-o pelo nome ou pelo número.
+4. Carregue em "Zona seguinte" (Espaço) quando tiver visto tudo.
+5. No fim, carregue em "Exportar relatório". Fica um ficheiro `.json` com todos os pontos.
+
+Para tirar dúvidas, segure a tecla X: a imagem e o mapa trocam de lado enquanto a segura.
+
+O relatório guarda-se sozinho. Pode fechar o programa a meio: ao abrir a mesma imagem, os pontos voltam, e "Rever mapa" continua nas zonas por ver. "Fechar relatório", no menu "Relatório", apaga-os para começar de novo.
+
+Para marcar um erro solto, sem percorrer o mapa, use "Assinalar erro" (E).
 
 Cada ponto guarda a posição, os símbolos que lá estão, a norma, a escala, a resolução, o modo, o repasse e a zona com que o mapa foi convertido, a versão do programa e um recorte de 12 x 12 mm da imagem e do mapa. Quem receber o ficheiro fica com esses recortes: tenha-o em conta se o mapa não for seu.
-
-Para continuar mais tarde, abra a imagem e depois o relatório, em "Relatório", "Abrir relatório".
 
 ## Comandos
 
 | Ação | Como |
 | --- | --- |
 | Selecionar zona, converter | Z, C |
+| Rever mapa | R |
+| Zona seguinte, zona anterior | Espaço, Backspace |
+| Trocar os lados | Segurar X |
 | Assinalar erro | E |
 | Gravar | Ctrl+S |
 | Ampliar e reduzir | Roda do rato, ou + e - |
@@ -79,7 +87,7 @@ Ao abrir, o programa experimenta até três modos de desenho e escreve o que aco
 
 ## Ainda não faz
 
-Rever e corrigir (fases seguintes), abrir `.ocd` (use o `.omap` do mesmo mapa) e mostrar os textos do mapa.
+Corrigir o mapa (fases seguintes), abrir `.ocd` (use o `.omap` do mesmo mapa) e mostrar os textos do mapa.
 
 ## Compilar
 
