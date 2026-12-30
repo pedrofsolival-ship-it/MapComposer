@@ -154,7 +154,8 @@ struct Marcada {
 
 impl Marcada {
     fn nova(codigo: &'static str, l: &Linha, marcas: Vec<P>) -> Self {
-        Marcada { codigo, l: poligonal(&l.l, 2.5), fechada: l.fechada, marcas }
+        // Uma vedação é fina: metade da largura dela já se vê fora do sítio.
+        Marcada { codigo, l: poligonal(&l.l, if codigo == "516" { 1.8 } else { 2.5 }), fechada: l.fechada, marcas }
     }
 
     /// O canto onde o fim desta linha encontra o início da outra, se estiverem juntos.
@@ -830,7 +831,7 @@ impl<'a> Conversor<'a> {
         let desenhar = |c: &str, p: P, g: f64| d.imagem(&[Objeto::ponto(c, p, g)], LADO, LADO).mapa(|c| 1.0 - c[0] as f64 / 255.0);
         // Os triângulos dos campos de blocos e os edifícios têm qualquer direção.
         let voltas = |c: &str| match c {
-            "208.1" => 24,
+            "208.1" | "208.2" => 24,
             "521.1" => 6,
             _ => 1,
         };
@@ -1089,7 +1090,7 @@ impl<'a> Conversor<'a> {
             let filas = self.tirar_pontos(&mut m, &tinta, 0.11 * u, 0.45 * u, &tudo);
             self.objetos.extend(filas.into_iter().map(|a| Objeto::linha("416", a)));
         }
-        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "210.1", "521.1", "207", "208.1", "203.1", "203.2"]);
+        self.pontuais(&mut m, &tinta, Preto, &["525", "524", "526", "527", "530", "531", "204", "205", "210.1", "521.1", "207", "207.1", "208.1", "208.2", "203.1", "203.2"]);
         self.pontinhos(&mut m, &tinta, &tudo);
         // Pedras e pontos dos muros que tocam noutras coisas.
         let mut tinta = tinta;
@@ -1218,7 +1219,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             let longe = |p: P| finos.iter().map(|g| (a_linha(p, g), dist(p, g[0]).min(dist(p, g[g.len() - 1])))).min_by(|x, y| x.0.total_cmp(&y.0)).unwrap_or((f64::MAX, 0.0));
             let ((da, pa), (db, pb)) = (longe(a), longe(b));
             let (base, ponta, d, da_ponta) = if da < db { (a, b, da, pa) } else { (b, a, db, pb) };
-            let dente = d < 0.2 * u && da.max(db) > 0.2 * u && da_ponta > 0.3 * u;
+            let dente = d < 0.2 * u && da.max(db) > 0.2 * u && da_ponta > 0.15 * u;
             if dente {
                 farpas.push(Farpa { base, direcao: unit(sub(ponta, base)), comprimento: dist(a, b) + d, largura: l.largura });
             }
@@ -1289,7 +1290,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                     let i = (0..l.l.len() - 1).min_by(|&i, &j| dist(l.l[i], f.base).total_cmp(&dist(l.l[j], f.base)))?;
                     let d = unit(sub(l.l[(i + 6).min(l.l.len() - 1)], l.l[i.saturating_sub(6)]));
                     let lado = cruz(d, f.direcao);
-                    (f.comprimento > 0.24 * u && lado.abs() > 0.6).then_some((*f, lado.signum()))
+                    ((0.24 * u..0.75 * u).contains(&f.comprimento) && lado.abs() > 0.6).then_some((*f, lado.signum()))
                 }).collect();
                 let lado = inclinados.iter().map(|f| f.1).sum::<f64>();
                 let certos = inclinados.iter().filter(|f| f.1 == lado.signum()).count();
@@ -1338,6 +1339,14 @@ if let Some(eixo) = ponte(&k, m.w, u) {
         for (d, _) in bolas.iter().zip(&de_muro).filter(|(_, &muro)| !muro) {
             self.objetos.push(Objeto::ponto(if d.r > 0.25 * u { "205" } else { "204" }, d.c, 0.0));
         }
+        // Um lado inteiro da vedação que parte de um canto parece um dente comprido.
+        farpas.retain(|f| {
+            let lado = f.comprimento >= 0.75 * u && f.largura < 0.2 * u;
+            if lado {
+                finas.push(Linha::inteira(reamostrar(&[f.base, som(f.base, vezes(f.direcao, f.comprimento))], 1.0), f.largura, false));
+            }
+            !lado
+        });
         // Um traço fino que continua uma vedação é dela, mesmo sem dentes à vista.
         loop {
             let pontas: Vec<P> = marcadas.iter().filter(|m| m.codigo == "516" && !m.fechada).flat_map(|m| [m.l[0].p, m.l[m.l.len() - 1].p]).collect();

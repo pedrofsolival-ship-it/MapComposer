@@ -9,7 +9,7 @@ use mapcomposer_comum::medida::{medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Tipo};
 use mapcomposer_comum::reler::{Ciclo, Leitor};
 use mapcomposer_comum::rochas::Rochas;
-use mapcomposer_comum::{geometria::Vertice, omap};
+use mapcomposer_comum::{geometria::{achatar, ao_segmento, Vertice}, omap};
 use std::collections::{BTreeMap, HashMap};
 use xmltree::Element;
 
@@ -24,7 +24,7 @@ fn norma() -> Norma {
         areas: vec!["410", "408", "406", "401", "403"],
         linhas: vec!["101", "103", "102"],
         pontos: vec!["109"],
-        pedras: vec!["204", "205", "207"],
+        pedras: vec!["204", "205", "207", "207.1"],
         inteiros: vec![],
         contornados: vec![],
     }
@@ -36,6 +36,33 @@ const COM_MARCAS: [&str; 6] = ["510", "515", "516", "518", "108", "416"];
 /// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
     matches!(&*p.codigo, "407" | "409" | "307.1" | "308" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
+}
+
+/// Uma linha fina e curta que parte da ponta de uma vedação é um bocado dela. Um caminho mais curto do que qualquer traço
+/// de caminho, encostado a ela, é um dente que se leu duas vezes.
+fn bocados_de_vedacao(m: &mut Mapa, perto: f64, curta: f64) -> usize {
+    let Some(simbolo) = m.conjunto.por_codigo.get("516").cloned() else { return 0 };
+    let pontas = |p: &Peca| [p.aneis[0][0].p(), p.aneis[0][p.aneis[0].len() - 1].p()];
+    let dist = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let vedacoes: Vec<P> = m.pecas.iter().flatten().filter(|p| &*p.codigo == "516").flat_map(|p| pontas(p)).collect();
+    let bocados: Vec<usize> = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| {
+        let comprimento: f64 = achatar(&p.aneis[0]).windows(2).map(|s| dist(s[0], s[1])).sum();
+        matches!(&*p.codigo, "501.2" | "520.1") && p.tipo == Tipo::Linha && comprimento < curta && comprimento > 0.4 * curta
+            && pontas(p).iter().any(|&a| vedacoes.iter().any(|&b| dist(a, b) < perto))
+    })).collect();
+    let linhas: Vec<Vec<P>> = m.pecas.iter().flatten().filter(|p| &*p.codigo == "516").map(|p| achatar(&p.aneis[0])).collect();
+    let dentes: Vec<usize> = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| {
+        let comprimento: f64 = achatar(&p.aneis[0]).windows(2).map(|s| dist(s[0], s[1])).sum();
+        matches!(&*p.codigo, "504" | "505" | "506") && comprimento < 0.55 * curta
+            && pontas(p).iter().any(|&a| linhas.iter().any(|l| l.windows(2).any(|s| ao_segmento(a, s[0], s[1]) < 0.6 * perto)))
+    })).collect();
+    dentes.iter().for_each(|&i| m.trocar(i, None));
+    for &i in &bocados {
+        let p = m.pecas[i].clone().unwrap();
+        let nova = Peca::nova(&m.desenhador, "516".into(), simbolo.clone(), p.tipo, p.aneis.clone(), p.angulo);
+        m.trocar(i, Some(nova));
+    }
+    bocados.len() + dentes.len()
 }
 
 /// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também; um muro ou uma vedação, com
@@ -166,6 +193,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
                 let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
                 // As zonas relidas e o que se acrescentou deixam pontas novas.
                 m.sem_repetidas(&norma().linhas);
+                eprintln!("  bocados de vedação: {}", bocados_de_vedacao(&mut m, 0.35 * unidade, 1.5 * unidade));
                 eprintln!("  curvas ligadas: {} e {}", m.juntar(&["101", "102"]), m.juntar_ate(&["101", "102"], 6.0, 0.5));
                 let curvas = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| matches!(&*p.codigo, "101" | "102"))).collect();
                 m.refinar(1, Some(curvas), &fixo);
@@ -182,10 +210,10 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
                 m.conta.fill(true);
                 let contas = m.rever_rochas(&Rochas {
                     girar: &["208.1", "208.2"],
-                    direitas: &["204", "205", "207"],
+                    direitas: &["204", "205", "207", "207.1"],
                     falesias: &["201.3", "202"],
                     caminhos: &[("503", mm(3.0)), ("504", mm(3.0)), ("505", mm(2.0)), ("506", mm(1.0))],
-                    continuam: &["501.2", "503", "504", "505", "506", "507", "508", "520.1", "513", "514", "515", "516", "518"],
+                    continuam: &["501.2", "503", "504", "505", "506", "507", "508", "520.1", "513", "514", "515", "516", "518", "510"],
                     gigante: ("521", "206"),
                 });
                 eprintln!("  rochas: {contas:?}");
