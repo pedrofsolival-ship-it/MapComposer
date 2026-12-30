@@ -110,7 +110,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
     u *= f;
     let grande = if f == 1.0 { i.clone() } else { imagem::ampliar(&i, f) };
     let mut modelo = omap::Modelo::abrir(simbolos, escala, ppp * f)?;
-    let (mut objetos, paleta, outros_tons, tramas, pontos, na_orla, limpa, malhas) = {
+    let (mut objetos, paleta, outros_tons, tramas, pontos, na_orla, limpa, malhas, limites_a_verde) = {
         let mut c = converter::Conversor::novo(&grande, u, &mut modelo);
         c.converter();
         let reduzir = |m: &imagem::Mascara| imagem::reduzir(m, f, i.w, i.h);
@@ -120,7 +120,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
             let em = |p: usize| c.limpa.em(((p % i.w) as f64 * f).round() as usize, ((p / i.w) as f64 * f).round() as usize);
             imagem::Grelha { w: i.w, h: i.h, v: (0..i.v.len()).map(|p| if mudou.v[p] { em(p) } else { i.v[p] }).collect() }
         };
-        (std::mem::take(&mut c.objetos), c.t.paleta, std::mem::take(&mut c.t.outros_tons), dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa, c.malhas)
+        (std::mem::take(&mut c.objetos), c.t.paleta, std::mem::take(&mut c.t.outros_tons), dilatar(&reduzir(&c.tramas), 2.0), dilatar(&reduzir(&c.pontos), 2.0), reduzir(&c.na_orla), limpa, c.malhas, c.limites_a_verde)
     };
     modelo.reduzir(f);
     objetos.iter_mut().for_each(|o| o.reduzir(f));
@@ -141,6 +141,8 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
             !matches!(tintas::TINTAS[(0..tintas::TINTAS.len()).min_by_key(|&t| longe(t)).unwrap()], tintas::Tinta::Preto | tintas::Tinta::Castanho)
         };
         let sem_tramas = limpa.com(&tramas, |c, t| if t && fundo(c) { paleta[tintas::Tinta::Branco as usize] } else { c });
+        // As linhas pretas e castanhas veem-se bem por cima das tramas, e aí também têm de ficar no sítio.
+        let linhas = limpa.mapa(|c| [tintas::Tinta::Preto, tintas::Tinta::Castanho].iter().any(|&t| (0..3).all(|e| (c[e] as i32 - paleta[t as usize][e] as i32).abs() < 48)));
         let modelos: Vec<omap::Modelo> = ciclo.niveis.iter().map(|&n| omap::Modelo::abrir(simbolos, escala, ppp * n as f64)).collect::<Result<_, _>>()?;
         let ler = |j: Janela, n: usize| -> Vec<mapcomposer_comum::omap::Objeto> {
             let (w, h) = (j.largura(), j.altura());
@@ -150,6 +152,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
             let mut modelo = modelos[ciclo.niveis.iter().position(|&m| m == n).unwrap_or(0)].clone();
             let t = tintas::Tintas::separar_com(&bocado, paleta, outros_tons.clone());
             let mut c = converter::Conversor::com_tintas(&bocado, t, pixeis_por_unidade(ppp, escala) * f, &mut modelo);
+            c.limites_a_verde = limites_a_verde;
             c.converter();
             std::mem::take(&mut c.objetos).into_iter().map(|mut o| {
                 o.reduzir(f);
@@ -160,7 +163,7 @@ pub fn converter_com(original: &imagem::Imagem, simbolos: &Path, ppp: f64, escal
         let mut limpa = imagem::avivar(&limpa, k);
         (0..limpa.v.len()).filter(|&p| !mudou.v[p]).for_each(|p| limpa.v[p] = original.v[p]);
         let comecar = |n: usize, nome: &str| progresso::etapa(nome, ate(n + 1), ate(n + 2));
-        let (novos, medidos, diferenca) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, &tramas.ou_tambem(&na_orla), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
+        let (novos, medidos, diferenca) = acerto::acertar(&ficheiro.to_string_lossy(), &limpa, (&tramas.ou_tambem(&na_orla), &linhas), &pontos, &malhas, ppp, pixeis_por_unidade(ppp, escala), passos, (&ler, ciclo), &comecar)?;
         objetos = novos;
         erro = diferenca;
         igual.trocar(medidos);

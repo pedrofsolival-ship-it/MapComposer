@@ -31,16 +31,17 @@ fn norma() -> Norma {
 }
 
 /// Símbolos cujas marcas já ficaram no sítio certo.
-const COM_MARCAS: [&str; 4] = ["515", "518", "108", "416"];
+const COM_MARCAS: [&str; 6] = ["510", "515", "516", "518", "108", "416"];
 
 /// Tramas, muros, vedações e pontilhados têm a posição marcada à partida.
 fn fixo(p: &Peca) -> bool {
     matches!(&*p.codigo, "407" | "409" | "307.1" | "308" | "310" | "709") || COM_MARCAS.contains(&&*p.codigo)
 }
 
-/// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também.
+/// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também; um muro ou uma vedação, com
+/// todas as marcas.
 fn das_tramas(p: &Peca) -> bool {
-    matches!(&*p.codigo, "402" | "402.1" | "404" | "404.1" | "407" | "409" | "307.1" | "308" | "310" | "709" | "601.1" | "601.3")
+    matches!(&*p.codigo, "402" | "402.1" | "404" | "404.1" | "407" | "409" | "307.1" | "308" | "310" | "709" | "601.1" | "601.3" | "510" | "515" | "516" | "518")
 }
 
 /// Os muros de terra arruinados só se deslocam: os traços já estão bem contados.
@@ -102,19 +103,20 @@ fn norma_do_que_falta() -> Norma {
 
 /// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem e o erro.
 ///
-/// Em `passos`, d descobre como a imagem foi feita, r é
+/// Nas `tramas` só contam as `linhas` que lhes passam por cima. Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
 /// interrompidas e endireita as bifurcações, p é polimento e m desarruma os vértices e volta a acertá-los, para sair de
 /// posições de que o acerto não sai sozinho, k explica de novo as rochas que se tocam, t une os traços da mesma curva auxiliar e
 /// l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
 /// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element, f64), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Mascara), pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element, f64), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
-    let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
+    let fora: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
+    let conta: Vec<bool> = fora.iter().zip(&linhas.v).map(|(&f, &l)| f || l).collect();
     // Na medida os pontos não contam, nem a favor nem contra.
-    let medida: Vec<bool> = conta.iter().zip(&pontos.v).map(|(&c, p)| c && !p).collect();
+    let medida: Vec<bool> = fora.iter().zip(&pontos.v).map(|(&c, p)| c && !p).collect();
     let mut m = Mapa::novo(i, Some(conta.clone()), f.conjunto.clone(), &f.objetos(ppp), ppp)?;
     // As riscas da ISOM são finas e com muito branco entre elas: aqui a regra prende mais caminhos do que corrige.
     m.ver_preto_nas_tramas = false;
@@ -162,6 +164,11 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
             'l' => {
                 // O dobro da largura de uma curva de nível (0,14 mm), à escala do mapa.
                 let (tiradas, prolongadas) = m.tirar_curtas(&["101", "102", "103"], 0.28 * unidade / m.mm);
+                // As zonas relidas e o que se acrescentou deixam pontas novas.
+                m.sem_repetidas(&norma().linhas);
+                eprintln!("  curvas ligadas: {} e {}", m.juntar(&["101", "102"]), m.juntar_ate(&["101", "102"], 6.0, 0.5));
+                let curvas = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| matches!(&*p.codigo, "101" | "102"))).collect();
+                m.refinar(1, Some(curvas), &fixo);
                 m.esticar_pontos("108", 0.03 * unidade / m.mm);
                 eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
             }

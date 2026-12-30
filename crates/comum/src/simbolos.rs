@@ -57,6 +57,8 @@ pub struct SimboloLinha {
     pub meio: Option<Meio>,
     /// Símbolos no início e no fim da linha.
     pub pontas: [Option<SimboloPonto>; 2],
+    /// Símbolo em cada ponto de traço, como os postes de uma linha elétrica.
+    pub no_traco: Option<SimboloPonto>,
 }
 
 impl SimboloLinha {
@@ -307,6 +309,7 @@ fn ler_linha(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloLinha 
             bordas.push((cor(b, "color"), numero(b, "width"), lado * desvio));
         }
     }
+    let ponto = |n: &str| filho(e, n).and_then(|m| filho(m, "symbol")).and_then(|s| filho(s, "point_symbol")).map(|p| ler_ponto(p, por_id));
     let meio = filho(e, "mid_symbol").and_then(|m| filho(m, "symbol")).and_then(|s| filho(s, "point_symbol")).map(|p| Meio {
         ponto: ler_ponto(p, por_id),
         passo: numero(e, "segment_length"),
@@ -329,8 +332,7 @@ fn ler_linha(e: &Element, por_id: &HashMap<&str, Arc<Simbolo>>) -> SimboloLinha 
         }),
         bordas,
         meio,
-        pontas: ["start_symbol", "end_symbol"].map(|n| {
-            filho(e, n).and_then(|m| filho(m, "symbol")).and_then(|s| filho(s, "point_symbol")).map(|p| ler_ponto(p, por_id))
-        }),
+        pontas: ["start_symbol", "end_symbol"].map(ponto),
+        no_traco: ponto("dash_symbol"),
     }
 }
