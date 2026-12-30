@@ -1405,13 +1405,24 @@ if let Some(eixo) = ponte(&k, m.w, u) {
             let sitios = d.marcas(codigo, a);
             let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(12.0, f64::min);
             minhas.iter().map(|&p| longe(p, &sitios)).sum::<f64>() + sitios.iter().map(|&p| longe(p, &minhas)).sum::<f64>()
+                // Um dente a mais ou a menos vê-se mais do que um desviado.
+                + 8.0 * minhas.len().abs_diff(sitios.len()) as f64
         };
         const OBJETO: f64 = 6.0;
         let melhor_troco = |a: &[No]| {
             let mut com = a.to_vec();
             marcar_cantos(&mut com);
-            let (x, y) = (nota(a), nota(&com));
-            if y <= x { (y, com) } else { (x, a.to_vec()) }
+            // Cada canto marcado recomeça a contagem: marcam-se só os que põem os dentes no sítio.
+            let cantos: Vec<usize> = (0..com.len()).filter(|&i| com[i].m & TRACO != 0).collect();
+            let todos = (1usize << cantos.len().min(6)) - 1;
+            let escolhas = (0..=todos).rev().filter(|&e| cantos.len() <= 6 || e == 0 || e == todos);
+            escolhas.map(|e| {
+                let mut b = com.clone();
+                if e != todos {
+                    cantos.iter().enumerate().filter(|(k, _)| *k >= 6 || e >> k & 1 == 0).for_each(|(_, &i)| b[i].m &= !TRACO);
+                }
+                (nota(&b), b)
+            }).min_by(|x, y| x.0.total_cmp(&y.0)).unwrap()
         };
         let mut melhor: Option<(f64, Vec<Anel>)> = None;
         for k in 0..if volta { base.len() } else { 1 } {

@@ -65,6 +65,19 @@ fn bocados_de_vedacao(m: &mut Mapa, perto: f64, curta: f64) -> usize {
     bocados.len() + dentes.len()
 }
 
+/// Um ponto castanho sozinho em cima de uma curva é um canto dela.
+fn pontos_nas_curvas(m: &mut Mapa, unidade: f64) -> usize {
+    let linha = |p: &Peca| achatar(&p.aneis[0]);
+    let curvas: Vec<Vec<P>> = m.pecas.iter().flatten().filter(|p| matches!(&*p.codigo, "101" | "102" | "103")).map(|p| linha(p)).collect();
+    let sobras: Vec<usize> = m.pecas.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| *p.codigo == *"108" && {
+        let l = linha(p);
+        l.windows(2).map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])).sum::<f64>() < 0.2 * unidade
+            && curvas.iter().flat_map(|c| c.windows(2)).any(|s| ao_segmento(l[0], s[0], s[1]) < 0.3 * unidade)
+    })).map(|(i, _)| i).collect();
+    sobras.iter().for_each(|&i| m.trocar(i, None));
+    sobras.len()
+}
+
 /// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também; um muro ou uma vedação, com
 /// todas as marcas.
 fn das_tramas(p: &Peca) -> bool {
@@ -197,6 +210,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
                 eprintln!("  curvas ligadas: {} e {}", m.juntar(&["101", "102"]), m.juntar_ate(&["101", "102"], 6.0, 0.5));
                 let curvas = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| matches!(&*p.codigo, "101" | "102"))).collect();
                 m.refinar(1, Some(curvas), &fixo);
+                eprintln!("  pontos em cima de curvas: {}", pontos_nas_curvas(&mut m, unidade));
                 m.esticar_pontos("108", 0.03 * unidade / m.mm);
                 eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
             }
