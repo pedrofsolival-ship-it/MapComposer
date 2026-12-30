@@ -23,7 +23,7 @@ fn correr() -> Result<(), String> {
     let ficheiro = format!("{saida}.omap");
     let c = converter_com(&original, Path::new(simbolos), ppp, escala, passos, &ciclo, Path::new(&ficheiro))?;
     gravar(&c.modelo.preencher(&c.objetos)?, Path::new(&ficheiro))?;
-    let Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i } = c;
+    let Convertido { modelo, igual, objetos, paleta, tramas, avivamento: k, limpa: i, .. } = c;
     let d = desenho::Desenho::novo(&igual, &paleta).imagem(&objetos, i.w, i.h);
     let d = imagem::avivar(&d, k);
     if std::env::var("VER").is_ok() {

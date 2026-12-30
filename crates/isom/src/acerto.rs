@@ -99,7 +99,7 @@ fn norma_do_que_falta() -> Norma {
     }
 }
 
-/// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem.
+/// Ajusta à imagem, já sem os pontos das malhas, os objetos do ficheiro; devolve também os símbolos com as medidas da imagem e o erro.
 ///
 /// Em `passos`, d descobre como a imagem foi feita, r é
 /// acerto fino, z relê as zonas problemáticas com mais pormenor, s mede os símbolos, a alivia os vértices, c é conferência, j liga as curvas de nível
@@ -108,7 +108,7 @@ fn norma_do_que_falta() -> Norma {
 /// l tira as curvas de nível curtas de mais. `unidade` são os píxeis por
 /// milímetro da norma. Nas imagens feitas no Windows, n desenha como ele (N deixa
 /// de o fazer), g põe os vértices nos nós da grelha e G tira e junta os que for preciso (q é o mesmo, mais depressa). `comecar` recebe o número e o nome de cada um.
-pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element), String> {
+pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Mascara, malhas: &HashMap<String, (f64, Vec<P>)>, ppp: f64, unidade: f64, passos: &str, (ler_zona, ciclo): (&Leitor, &Ciclo), comecar: &dyn Fn(usize, &str)) -> Result<(Vec<Objeto>, Element, f64), String> {
     let mut f = Ficheiro::abrir(ficheiro)?;
     let i = mapa::Imagem { largura: imagem.w, altura: imagem.h, rgb: imagem.v.clone() };
     let conta: Vec<bool> = tramas.v.iter().map(|t| !t).collect();
@@ -216,8 +216,10 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, tramas: &Mascara, pontos: &Masca
         m.conta.clone_from(&conta);
     }
     m.conta = medida;
-    for (codigo, erro, n) in por_simbolo(&m, &m.desenhar()).into_iter().take(16) {
+    let desenho = m.desenhar();
+    for (codigo, erro, n) in por_simbolo(&m, &desenho).into_iter().take(16) {
         eprintln!("  {codigo:6} {erro:.3} %  {n} objetos");
     }
-    Ok((m.objetos().into_iter().map(ler).collect(), f.raiz().clone()))
+    let erro = medir(&m, &desenho).erro;
+    Ok((m.objetos().into_iter().map(ler).collect(), f.raiz().clone(), erro))
 }

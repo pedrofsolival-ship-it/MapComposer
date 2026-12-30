@@ -8,3 +8,5 @@ __pycache__/
 !crates/issprom/simbolos/issprom-2019-4000.omap
 saida/
 /target/
+!/crates/rafaires/icone-64.png
+!/crates/rafaires/simbolos/*.omap
