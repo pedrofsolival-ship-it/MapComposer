@@ -23,6 +23,8 @@ const VOLTAS: usize = 24;
 const CURTO: f64 = 0.75;
 /// Quanto pode virar um caminho de um traço para o seguinte, em graus.
 const DESVIO: f64 = 60.0;
+/// A que distância do eixo de outra linha uma ponta lhe toca, em milímetros.
+const TOCA: f64 = 0.3;
 /// Símbolos por grupo.
 const MAXIMO: usize = 5;
 
@@ -105,7 +107,15 @@ impl Mapa {
                 })
             });
             let [a, b] = pontas(p);
-            em_fila(a, b) || em_fila(b, a) || [a, b].iter().any(|&q| perto.iter().any(|l| l.windows(2).any(|s| ao_segmento(q, s[0], s[1]) < alcance)))
+            em_fila(a, b) || em_fila(b, a) || [(a, b), (b, a)].iter().any(|&(q, para)| perto.iter().any(|l| {
+                // Continua a linha se lhe toca ou se está no prolongamento de uma ponta dela; ao lado, é outra coisa.
+                let fim = |p: Ponto, antes: Ponto| {
+                    let falha = menos(p, q);
+                    norma(falha) < alcance && viragem(menos(q, para), falha).abs() < DESVIO && viragem(menos(q, para), menos(antes, p)).abs() < DESVIO
+                };
+                let n = l.len() - 1;
+                l.windows(2).any(|s| ao_segmento(q, s[0], s[1]) < TOCA * self.mm) || n > 0 && (fim(l[0], l[1]) || fim(l[n], l[n - 1]))
+            }))
         };
         let mut membros: Vec<usize> = curtos.iter().copied().filter(|&i| self.pecas[i].as_deref().is_some_and(|p| !continua(p))).collect();
         membros.extend((0..self.pecas.len()).filter(|&i| self.pecas[i].as_deref().is_some_and(e_rocha)));

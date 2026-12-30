@@ -195,7 +195,7 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
             };
             // A ponta encostada a uma linha não tem as beiras à vista, mas é ainda a mesma risca.
             let verde = |y: i64| (a..=b).any(|x| fino.ou(x, y, false));
-            let mut t = trocos(h, e, 7, 14);
+            let mut t = trocos(h, e, 3, 14);
             for t in &mut t {
                 while verde((t.0 - 0.5) as i64) && t.0 > 0.0 {
                     t.0 -= 1.0;
@@ -207,6 +207,14 @@ pub fn verticais(verde: &Mascara, tapa: &Mascara, passo: f64, largura: f64, um: 
             t
         })
         .collect();
+    // Um troço curto, entre duas linhas que o tapam, só é de uma risca se houver outra comprida ao pé.
+    let comprido = |t: &(f64, f64)| t.1 - t.0 >= 7.0;
+    let perto = 0.75 * passo;
+    let colunas: Vec<Vec<(f64, f64)>> = (0..n).map(|i| {
+        colunas[i].iter().copied().filter(|t| comprido(t) || (i.saturating_sub(2)..=(i + 2).min(n - 1)).any(|j| {
+            colunas[j].iter().any(|q| comprido(q) && q.0 < t.1 + perto && t.0 < q.1 + perto)
+        })).collect()
+    }).collect();
     // A paridade das riscas largas é a mais comum entre as que não têm vizinhas a meio passo.
     let junto = |i: usize, t: (f64, f64)| {
         [i.wrapping_sub(1), i + 1].iter().any(|&j| {

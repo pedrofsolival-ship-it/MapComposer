@@ -38,9 +38,9 @@ fn ampliacao(u: f64) -> f64 {
 }
 
 /// Os passos do acerto de uma conversão completa.
-pub const PASSOS: &str = "rrdrzjscapfzjcapfkmpmpl";
+pub const PASSOS: &str = "rrdrzjscapftzjcapfkmptmpl";
 /// Os mesmos, sem reler as zonas problemáticas nem procurar sair dos patamares: o que mais demora para o que melhora.
-pub const PASSOS_RAPIDOS: &str = "rrdrjscapjcapfkpl";
+pub const PASSOS_RAPIDOS: &str = "rrdrjscapjcapfktpl";
 /// Quanto demora o reconhecimento, em segundos: medido, como os passos, no mapa de Mira Norte.
 const RECONHECER: f64 = 14.0;
 
@@ -50,7 +50,7 @@ fn tempo(passo: char) -> f64 {
         'z' => 95.0,
         'm' => 40.0,
         'a' => 30.0,
-        'p' => 20.0,
+        'p' | 't' => 20.0,
         'c' => 8.0,
         'r' => 5.0,
         'd' => 5.0,
