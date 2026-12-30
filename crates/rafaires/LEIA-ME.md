@@ -1,4 +1,4 @@
-# Rafaires, versão 0.5.0
+# Rafaires, versão 0.5.1
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado. Também converte de seguida todas as imagens de uma pasta.
 
