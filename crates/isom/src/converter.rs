@@ -391,6 +391,69 @@ fn partir_fila(f: &[P], passo: f64) -> Vec<Vec<P>> {
     s
 }
 
+/// O sinal de declive de uma curva tracejada pode sair de uma falha, sem lhe tocar: um risco solto, de través, ao lado dela.
+fn riscos_soltos(v: Vec<Linha>, u: f64) -> (Vec<Farpa>, Vec<Linha>) {
+    let sinal = |l: &Linha| {
+        let (a, b) = (l.l[0], l.l[l.l.len() - 1]);
+        if l.fechada || l.comprimento() > 0.36 * u || l.largura / u > 0.13 {
+            return None;
+        }
+        let meio = vezes(som(a, b), 0.5);
+        // O pé na curva mais próxima, longe das pontas dela.
+        let (d, base) = v.iter().filter(|o| o.comprimento() > 1.5 * u).flat_map(|o| {
+            let fim = o.l.len();
+            o.l.iter().enumerate().filter(move |(i, _)| *i > 6 && i + 6 < fim).map(|(_, &p)| (dist(p, meio), p))
+        }).min_by(|x, y| x.0.total_cmp(&y.0))?;
+        let (dir, risco) = (unit(sub(meio, base)), unit(sub(b, a)));
+        (d < 0.36 * u && d > 0.12 * u && (dir[0] * risco[0] + dir[1] * risco[1]).abs() > 0.85)
+            .then_some(Farpa { base, direcao: dir, comprimento: d + l.comprimento() / 2.0, largura: 0.1 * u })
+    };
+    let sinais: Vec<Option<Farpa>> = v.iter().map(sinal).collect();
+    let resto = v.into_iter().zip(&sinais).filter(|(_, s)| s.is_none()).map(|(l, _)| l).collect();
+    (sinais.into_iter().flatten().collect(), resto)
+}
+
+/// Escarpa de terra: quatro ou mais riscos do mesmo lado de uma linha, à mesma distância uns dos outros. Os riscos ficam à
+/// direita de quem anda ao longo dela.
+fn escarpas_de_terra(farpas: &mut Vec<Farpa>, linhas: &[Linha], u: f64) -> Vec<Vec<P>> {
+    let vizinhos = |a: &Farpa, b: &Farpa| {
+        let d = dist(a.base, b.base);
+        d > 0.33 * u && d < 0.68 * u && angulo(a.direcao, b.direcao) < 35.0 && {
+            let (n, t) = (a.direcao, unit(sub(b.base, a.base)));
+            // Riscos à direita: a normal é a direção rodada um quarto de volta.
+            -t[1] * n[0] + t[0] * n[1] > 0.7
+        }
+    };
+    let mut s = vec![];
+    let mut usadas = vec![false; farpas.len()];
+    for i in 0..farpas.len() {
+        // Começa no que não tem nenhum antes.
+        if usadas[i] || (0..farpas.len()).any(|k| vizinhos(&farpas[k], &farpas[i])) {
+            continue;
+        }
+        let mut fila = vec![i];
+        while let Some(k) = (0..farpas.len()).find(|k| !fila.contains(k) && vizinhos(&farpas[fila[fila.len() - 1]], &farpas[*k])) {
+            fila.push(k);
+        }
+        if fila.len() < 4 {
+            continue;
+        }
+        let mut b: Vec<P> = fila.iter().map(|&k| farpas[k].base).collect();
+        // O risco da ponta faz quina com a linha, e não é uma farpa.
+        let ultimo = farpas[fila[fila.len() - 1]];
+        if let Some(p) = linhas.iter().filter(|l| l.comprimento() < 0.7 * u).flat_map(|l| [l.l[0], l.l[l.l.len() - 1]])
+            .find(|&p| vizinhos(&ultimo, &Farpa { base: p, ..ultimo }))
+        {
+            b.push(p);
+        }
+        fila.iter().for_each(|&k| usadas[k] = true);
+        s.push(b);
+    }
+    let mut k = 0;
+    farpas.retain(|_| (!usadas[k], k += 1).0);
+    s
+}
+
 /// A parte da máscara que toca nesta mancha, até uma certa distância do centro.
 fn ligada(m: &Mascara, k: &Mancha, alcance: f64, c: P) -> Mascara {
     let mut parte = Grelha::nova(m.w, m.h, false);
@@ -582,7 +645,7 @@ impl<'a> Conversor<'a> {
                 // Entre dois nós muito próximos só fica o próprio cruzamento.
                 let c = comprimento(&t.l);
                 let presas = t.nos.iter().flatten().filter(|&&n| n != usize::MAX).count();
-                t.fechado && c > 8.0 || c > [2.0, 5.0, 9.0][presas]
+                t.fechado && c > 8.0 || c > [1.9, 5.0, 9.0][presas]
             })
             .map(|t| {
                 let (l, w) = afinar(&t, tinta, largura_maxima, [t.nos[0].is_none(), t.nos[1].is_none()]);
@@ -605,9 +668,14 @@ impl<'a> Conversor<'a> {
         self.pontuais(&mut m, &tinta, Castanho, &["111", "112", "115"]);
         self.muros_de_terra(&mut m, &tinta, &por_cima);
         self.colinas(&mut m, &tinta);
-        let (v, farpas) = self.eixos(&m, &tinta, 0.25 * u, 0.66 * u);
+        let (v, mut farpas) = self.eixos(&m, &tinta, 0.25 * u, 0.66 * u);
         let tapa = dilatar(&por_cima.ou_tambem(&m), 1.5);
         let v = ligar(v, &Ligar { tapa: &tapa, tapado: 34.0, coberto: 0.72, falha: (2.5, 0.55 * u), traco: 2.6 * u, largura: 1.3 });
+        let (soltos, v) = riscos_soltos(v, u);
+        farpas.extend(soltos);
+        for b in escarpas_de_terra(&mut farpas, &v, u) {
+            self.objetos.push(Objeto::linha("104", ajustar(&b, false, &EIXO)));
+        }
         for l in v {
             let w = l.largura / u;
             // Falhas que nenhuma outra linha tapa.
@@ -1588,6 +1656,7 @@ if let Some(eixo) = ponte(&k, m.w, u) {
     /// Centros dos anéis verdes de centro branco: grandes (417) e pequenos (418).
     fn arvores(&self, verde: &Mascara) -> Vec<(P, bool)> {
         let branco = self.t.cobertura(&[Branco]);
+        let com_o_de_cima = verde.ou_tambem(&self.t.mascara(&[Castanho, Preto]));
         let mut s = vec![];
         for k in manchas(&branco.mapa(|c| c > 0.4), false).0 {
             let c = k.centro(verde.w);
@@ -1596,7 +1665,9 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                 let n = k.area() as f64;
                 if (n - area).abs() < 0.45 * area + 3.0
                     && k.largura().abs_diff(k.altura()) <= 2
-                    && coroa(verde, c, r + 1.0, fora - 1.0) > 0.85
+                    // Uma curva ou um limite por cima tapa parte do anel, mas não a maior parte.
+                    && coroa(verde, c, r + 1.0, fora - 1.0) > if grande { 0.85 } else { 0.55 }
+                    && coroa(&com_o_de_cima, c, r + 1.0, fora - 1.0) > 0.85
                     && coroa(verde, c, fora + 0.8, fora + 2.0) < 0.75
                 {
                     s.push((c, grande));
@@ -1776,5 +1847,36 @@ mod testes {
         let c = cruzes(&verde, u);
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(dist(c[0], [50.0, 50.0]) < 1.5);
+    }
+
+    const U: f64 = 23.6;
+
+    fn risco(x: f64, y: f64, direcao: P) -> Farpa {
+        Farpa { base: [x, y], direcao, comprimento: 10.0, largura: 3.0 }
+    }
+
+    #[test]
+    fn riscos_seguidos_sao_uma_escarpa() {
+        // Riscos para baixo, a meio milímetro: anda-se para a direita. O quinto está longe e continua a ser um sinal de declive.
+        let mut f: Vec<Farpa> = [3.0, 1.0, 0.0, 2.0, 9.0].iter().map(|k| risco(k * 0.5 * U, 50.0, [0.0, 1.0])).collect();
+        let e = escarpas_de_terra(&mut f, &[], U);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].iter().map(|p| (p[0] / (0.5 * U)).round()).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(f.len(), 1);
+        let mut tres: Vec<Farpa> = (0..3).map(|k| risco(k as f64 * 0.5 * U, 50.0, [0.0, 1.0])).collect();
+        assert!(escarpas_de_terra(&mut tres, &[], U).is_empty());
+        assert_eq!(tres.len(), 3);
+    }
+
+    #[test]
+    fn risco_solto_de_traves_e_sinal_de_declive() {
+        let linha = |a: P, b: P| Linha::inteira(reamostrar(&[a, b], 1.0), 2.5, false);
+        let curva = || linha([0.0, 50.0], [80.0, 50.0]);
+        let (f, resto) = riscos_soltos(vec![curva(), linha([40.0, 42.0], [40.0, 46.0])], U);
+        assert_eq!((f.len(), resto.len()), (1, 1));
+        assert!(dist(f[0].base, [40.0, 50.0]) < 1.5 && f[0].direcao[1] < -0.99);
+        // Ao longo da curva é um traço de outra linha, e não um sinal.
+        let (f, resto) = riscos_soltos(vec![curva(), linha([38.0, 44.0], [43.0, 44.0])], U);
+        assert_eq!((f.len(), resto.len()), (0, 2));
     }
 }

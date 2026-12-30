@@ -78,6 +78,62 @@ fn pontos_nas_curvas(m: &mut Mapa, unidade: f64) -> usize {
     sobras.len()
 }
 
+/// Tira das curvas os bocados desenhados onde a imagem não tem castanho nem nada que as tape: sobre uma risca verde o erro não
+/// conta, e uma ligação errada passava despercebida. Devolve quantos tirou.
+fn curvas_sem_tinta(m: &mut Mapa, unidade: f64) -> usize {
+    let (w, h) = (m.imagem.largura as i64, m.imagem.altura as i64);
+    let dist = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let ha_tinta = |p: P| [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(a, b)| {
+        let (x, y) = (p[0].floor() as i64 + a, p[1].floor() as i64 + b);
+        x >= 0 && y >= 0 && x < w && y < h && {
+            let [r, g, b] = m.imagem.rgb[(y * w + x) as usize].map(i32::from);
+            r - b > 75 && r - g > 28 || r.max(g).max(b) < 130 || b - r > 60
+        }
+    });
+    let comprimento = |l: &[P]| l.windows(2).map(|s| dist(s[0], s[1])).sum::<f64>();
+    let curvas: Vec<(usize, Vec<P>)> = m.pecas.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?)))
+        .filter(|(_, p)| matches!(&*p.codigo, "101" | "102")).map(|(i, p)| (i, crate::curvas::reamostrar(&achatar(&p.aneis[0]), 0.5))).collect();
+    let mut tirados = 0;
+    let (mut inteiras, mut cortadas) = (vec![], vec![]);
+    for (i, l) in curvas {
+        let mut ficam: Vec<Vec<P>> = vec![vec![]];
+        for bocado in l.chunk_by(|&a, &b| ha_tinta(a) == ha_tinta(b)) {
+            if !ha_tinta(bocado[0]) && comprimento(bocado) > 0.5 * unidade {
+                ficam.push(vec![]);
+            } else {
+                ficam.last_mut().unwrap().extend(bocado);
+            }
+        }
+        if ficam.len() == 1 {
+            inteiras.push(l);
+        } else {
+            tirados += ficam.len() - 1;
+            cortadas.push((i, comprimento(&l), ficam));
+        }
+    }
+    // O que sobra em cima de outra curva só lá estava para fazer a ligação. De duas iguais, fica a que já era mais comprida.
+    cortadas.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut novas = vec![];
+    for (i, _, mut ficam) in cortadas {
+        let repetido = |b: &[P]| b.iter().filter(|&&p| inteiras.iter().flatten().any(|&q| dist(p, q) < 0.12 * unidade)).count() * 10 > b.len() * 6;
+        ficam.retain(|b| b.len() > 2 && comprimento(b) > 0.3 * unidade && !repetido(b));
+        inteiras.extend(ficam.iter().cloned());
+        novas.push((i, ficam));
+    }
+    for (i, ficam) in novas {
+        let p = m.pecas[i].clone().unwrap();
+        m.trocar(i, None);
+        for b in ficam {
+            // As tolerâncias do ajuste são para a imagem ampliada duas vezes.
+            let b: Vec<P> = b.iter().map(|q| [q[0] * 2.0, q[1] * 2.0]).collect();
+            let anel = crate::curvas::ajustar(&b, false, &crate::curvas::Ajuste { quina: 180.0, ..crate::linhas::EIXO });
+            let anel = anel.iter().map(|n| Vertice::em([n.p[0] / 2.0, n.p[1] / 2.0], n.m)).collect();
+            m.acrescentar(p.com_aneis(&m.desenhador, vec![anel]));
+        }
+    }
+    tirados
+}
+
 /// As áreas com trama só se acertam com o mapa inteiro à vista, e as linhas de norte também; um muro ou uma vedação, com
 /// todas as marcas.
 fn das_tramas(p: &Peca) -> bool {
@@ -191,6 +247,7 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
             }
             'j' => {
                 eprintln!("  linhas repetidas: {}, sobras: {}", m.sem_repetidas(&norma().linhas).len(), m.tirar_sobras(&FAMILIAS, &fixo));
+                eprintln!("  curvas sem tinta: {}", curvas_sem_tinta(&mut m, unidade));
                 eprintln!("  linhas ligadas: {}", m.juntar(&["101", "102"]));
                 let mexidos = m.desembaracar(&["503", "504", "505", "506"]);
                 eprintln!("  bifurcações: {} objetos", mexidos.len());
@@ -207,10 +264,12 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
                 // As zonas relidas e o que se acrescentou deixam pontas novas.
                 m.sem_repetidas(&norma().linhas);
                 eprintln!("  bocados de vedação: {}", bocados_de_vedacao(&mut m, 0.35 * unidade, 1.5 * unidade));
+                eprintln!("  curvas sem tinta: {}", curvas_sem_tinta(&mut m, unidade));
                 eprintln!("  curvas ligadas: {} e {}", m.juntar(&["101", "102"]), m.juntar_ate(&["101", "102"], 6.0, 0.5));
                 let curvas = (0..m.pecas.len()).filter(|&i| m.pecas[i].as_ref().is_some_and(|p| matches!(&*p.codigo, "101" | "102"))).collect();
                 m.refinar(1, Some(curvas), &fixo);
                 eprintln!("  pontos em cima de curvas: {}", pontos_nas_curvas(&mut m, unidade));
+                eprintln!("  curvas sem tinta: {}", curvas_sem_tinta(&mut m, unidade));
                 m.esticar_pontos("108", 0.03 * unidade / m.mm);
                 eprintln!("  curtas de mais: {tiradas}, das quais {prolongadas} continuavam outra linha");
             }
