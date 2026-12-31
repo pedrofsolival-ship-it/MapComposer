@@ -1675,6 +1675,32 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                 }
             }
         }
+        // Por cima de um amarelo ou do pavimento o verde escurece, e com uma curva e um limite em cima o anel não fecha nem o
+        // centro se separa do fundo: aí procura-se o próprio anel, na cor da imagem.
+        let verdes = self.limpa.mapa(|c| { let [r, g, b] = c.map(i32::from); g - r > 25 && g - b > 35 && g < 190 });
+        let anel = verdes.ou_tambem(&com_o_de_cima).ou_tambem(&self.limpa.mapa(|c| c.iter().all(|&v| v < 110)));
+        let (r, fora) = (0.082 * self.u, 0.3 * self.u);
+        let mut achados: Vec<(f64, P)> = vec![];
+        for k in manchas(&verdes, true).0 {
+            if k.largura().max(k.altura()) as f64 > 0.75 * self.u || (k.largura().min(k.altura()) as f64) < 0.35 * self.u {
+                continue;
+            }
+            for y in k.y0..=k.y1 {
+                for x in k.x0..=k.x1 {
+                    let c = [x as f64, y as f64];
+                    let (v, a) = (coroa(&verdes, c, r + 1.0, fora - 1.0), coroa(&anel, c, r + 1.0, fora - 1.0));
+                    if v > 0.45 && a > 0.85 && coroa(&verdes, c, 0.0, 1.0) < 0.3 && coroa(&verdes, c, fora + 1.0, fora + 2.5) < 0.15 {
+                        achados.push((v + a, c));
+                    }
+                }
+            }
+        }
+        achados.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, c) in achados {
+            if s.iter().all(|a| dist(a.0, c) > 0.5 * self.u) {
+                s.push((c, false));
+            }
+        }
         s
     }
 
