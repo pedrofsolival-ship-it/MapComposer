@@ -2,7 +2,7 @@
 
 ## Resumo
 
-As cinco prioridades ficaram feitas, dentro dos limites descritos em "O que ficou por fazer". O trabalho está em nove commits no ramo local `claude/project-thread-9uftmm`, a partir do commit `bbee71f` (Rafaires 0.5.5). **Não houve push**: o ramo só existe no ambiente desta tarefa, que é temporário.
+As cinco prioridades ficaram feitas, dentro dos limites descritos em "O que ficou por fazer". O trabalho está no ramo `claude/project-thread-9uftmm`, a partir do commit `bbee71f` (Rafaires 0.5.5). Durante a noite não houve push; o ramo foi enviado para o GitHub às 14:03 UTC, depois de aprovado (PR 12, em rascunho).
 
 - **Execução.** A linha de comandos confere as opções antes de começar. Deixou de parar com falhas internas, de gravar mapas vazios sem aviso e de aceitar opções mal escritas.
 - **Dimensões.** Uma imagem com resoluções diferentes na horizontal e na vertical já não sai deformada; a rotação e a resolução guardadas nos dados EXIF (Exchangeable Image File Format, os dados que a câmara ou o digitalizador escrevem no ficheiro) contam. A resolução corrigida à mão mantém-se. Os tamanhos aparecem em milímetros no papel e em metros no terreno.
@@ -33,7 +33,7 @@ No Rafaires, abra uma imagem e carregue em "Ajustar" (tecla A). O guia está em 
 | `bf39d83` | Abrir um `.ocd` abre o `.omap` com o mesmo nome |
 | `23df554` | Painel "Ajustar imagem", com anular, repor e retoma ao abrir a mesma imagem |
 | `5b150c6` | Plano, guia e versão 0.6.0 |
-| o último | Este relatório e dois textos da janela |
+| `6e6b9d4` | Este relatório e dois textos da janela |
 
 Não se acrescentou nenhuma dependência externa nem nenhum valor das normas ISOM ou ISSprOM.
 
@@ -65,7 +65,7 @@ Os mapas originais só foram lidos. Não há imagens de mapas nos commits.
 
 ## Decisões que lhe cabem
 
-1. **Enviar o ramo para o GitHub?** Recomendado, e com prioridade: enquanto não for enviado, pode perder-se com o ambiente. O repositório é público.
+1. **Enviar o ramo para o GitHub.** Decidido e feito em 2026-12-31.
 2. **Planeamento de percursos.** O pedido dizia para não o quebrar, mas não existe neste repositório. Se está noutro programa, é preciso saber qual.
 3. **Juntar o PR 8** (`claude/project-thread-tayjvw`, correções do mapa de Pinhal Novo)? Não está neste ramo. Junta-se sem conflitos, mas o resultado não foi testado.
 4. **Fazer a versão 0.6.0 para Windows**, para a ensaiar no seu computador.
