@@ -62,7 +62,7 @@ Se `--saida` acabar em `.ocd`, o mapa fica logo no formato OCAD 12. Um `.omap` j
 Primeiro reconhece os símbolos: cada hipótese é desenhada sobre o mapa e fica a que mais o aproxima da imagem. Depois faz o acerto fino, que também se pode usar sozinho num `.omap` já reconhecido:
 
 ```
-cargo run --release -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
+cargo run --release -p mapcomposer -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
 ```
 
 Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vértice, corrige símbolos trocados e acrescenta ou retira o que não coincide. Os passos escolhem-se com `--passos`, uma letra por passo:
@@ -82,7 +82,7 @@ A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--
 ### Uma pasta inteira
 
 ```
-cargo run --release -- pasta --pasta "mapas recebidos" --modo rapido
+cargo run --release -p mapcomposer -- pasta --pasta "mapas recebidos" --modo rapido
 ```
 
 Converte, uma a uma, todas as imagens PNG e JPEG da pasta em `.ocd`, na subpasta `convertidos`, com um `resumo.csv` (erro, objetos, tempo e avisos). Só para mapas de sprint (ISSprOM). Uma imagem que falhe não para as outras, e o trabalho pode ser interrompido e retomado: os mapas já convertidos no mesmo modo não se repetem. Um `.ocd` substituído fica guardado em `convertidos/detalhes`.

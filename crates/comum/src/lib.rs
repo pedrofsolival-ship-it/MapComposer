@@ -3,6 +3,7 @@
 //! Coordenadas em píxeis da imagem recebida, com o centro do primeiro píxel em (0, 0).
 
 mod agitar;
+pub mod ajuste;
 pub mod aliviar;
 pub mod calibrar;
 pub mod caneta;
