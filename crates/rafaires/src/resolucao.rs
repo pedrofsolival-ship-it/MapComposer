@@ -1,20 +1,6 @@
-//! Calcula a resolução de uma imagem que não a diz, pela distância entre as linhas de norte.
+//! O que a resolução quer dizer em milímetros e em metros.
 
 use mapcomposer_comum::geometria::Ponto;
-
-use crate::conversao::Norma;
-
-/// Milímetros entre duas linhas de norte no papel (símbolo 601): 300 m no terreno na ISOM, 30 mm na ISSprOM.
-pub fn entre_linhas(norma: Norma, escala: u32) -> f64 {
-    match norma {
-        Norma::Floresta => 300_000.0 / escala as f64,
-        Norma::Sprint => 30.0,
-    }
-}
-
-pub fn pontos_por_polegada(passo: f64, norma: Norma, escala: u32) -> f64 {
-    (passo / entre_linhas(norma, escala) * 25.4 * 10.0).round() / 10.0
-}
 
 /// O tamanho de uma parte da imagem, para se ver logo se a resolução ou a escala estão erradas.
 pub fn tamanho(lados: Ponto, ppp: f64, escala: u32) -> String {
@@ -26,6 +12,7 @@ pub fn tamanho(lados: Ponto, ppp: f64, escala: u32) -> String {
 #[cfg(test)]
 mod testes {
     use mapcomposer_comum::mapa::Imagem;
+    use mapcomposer_conversor::{pontos_por_polegada, Norma};
     use mapcomposer_comum::resolucao::passo;
 
     use super::*;

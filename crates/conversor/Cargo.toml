@@ -1,0 +1,10 @@
+[package]
+name = "mapcomposer-conversor"
+description = "Da imagem ao mapa, em sprint ou em floresta: o que a linha de comandos e o programa com janela têm em comum"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mapcomposer-comum = { path = "../comum" }
+mapcomposer-isom = { path = "../isom" }
+mapcomposer-issprom = { path = "../issprom" }

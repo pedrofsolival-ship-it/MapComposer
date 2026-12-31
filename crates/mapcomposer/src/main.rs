@@ -3,24 +3,28 @@
 mod pasta;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use mapcomposer_comum::reler::Ciclo;
 use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
-use mapcomposer_comum::leitura::RESOLUCOES;
+use mapcomposer_comum::leitura::{self, RESOLUCOES};
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
+use mapcomposer_conversor::{self as conversor, Definicoes, Norma};
 use mapcomposer_issprom::completar;
-use mapcomposer_issprom::passos::{dar, PASSOS};
+use mapcomposer_issprom::passos::{dar, PASSOS, PASSOS_RAPIDOS};
 
 const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 
-  converter    da imagem ao mapa vetorial, já ajustado (reconhecer e depois acertar)
-               --imagem, --ppp, --simbolos, --saida
+  converter    da imagem ao mapa vetorial, já ajustado. Basta indicar a imagem:
+                 mapcomposer converter --imagem mapa.png
+               o mapa fica ao lado dela, em mapa-convertido.ocd
+               opcionais: --norma, --escala, --ppp, --modo, --recorte, --saida e, só em mapas de sprint inteiros,
+               --passos, --ciclo, --simbolos, --tramas, --comparacao, --desenho, --zonas, --relatorio
   pasta        converte todas as imagens PNG e JPEG de uma pasta, uma a uma, em .ocd (mapas de sprint, ISSprOM)
                --pasta; opcionais: --modo, --ppp, --saida (pasta), --simbolos, --repetir sim
                também se pode escrever só o caminho da pasta: o programa pergunta o resto
@@ -32,13 +36,16 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
                --mapa, --saida
 
   --imagem FICHEIRO      imagem do mapa, tal como foi recebida
-  --ppp N                resolução da imagem, em pontos por polegada
+  --norma NORMA          sprint (ISSprOM, por omissão) ou floresta (ISOM)
+  --escala N             na floresta: 15000 (por omissão), 10000, 7500, 5000 ou 4000
+  --ppp N                resolução da imagem, em pontos por polegada; em converter e em pasta, sem ela, usa-se a que o
+                         ficheiro diz ou a que se calcula pelas linhas de norte
   --simbolos FICHEIRO    conjunto de símbolos ISSprOM do OpenOrienteering Mapper (.omap); por omissão, o que o conversor traz
-  --modo MODO            em pasta: rapido (rascunho, cerca de metade do tempo) ou final (por omissão)
+  --modo MODO            em converter e em pasta: rapido (rascunho, cerca de metade do tempo) ou final (por omissão)
   --tramas FICHEIRO      PNG a criar com os pontos e as riscas das tramas a branco
   --mapa FICHEIRO        mapa .omap a ajustar
   --ignorar FICHEIRO     imagem em que os píxeis brancos não contam (tramas)
-  --recorte X,Y,L,A      trabalha só nesta parte da imagem, em píxeis
+  --recorte X,Y,L,A      trabalha só nesta parte da imagem, em píxeis: canto, largura e altura
   --imagem-recortada F   PNG com essa parte
   --passos LETRAS        r: acerto fino; p: polimento; s: calibrar os símbolos;
                          c: conferência e acerto do que mudou;
@@ -65,7 +72,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 /// Opções que cada comando aceita.
 fn aceites(comando: &str) -> &'static [&'static str] {
     match comando {
-        "converter" => &["imagem", "ppp", "simbolos", "tramas", "passos", "ciclo", "saida", "comparacao", "desenho", "zonas", "relatorio"],
+        "converter" => &["imagem", "norma", "escala", "ppp", "modo", "saida", "recorte", "simbolos", "tramas", "passos", "ciclo", "comparacao", "desenho", "zonas", "relatorio"],
         "pasta" => &["pasta", "modo", "ppp", "saida", "simbolos", "repetir"],
         "reconhecer" => &["imagem", "ppp", "simbolos", "tramas", "saida"],
         "acertar" => &["mapa", "imagem", "ppp", "ignorar", "recorte", "imagem-recortada", "passos", "ciclo", "saida", "comparacao", "desenho", "zonas", "relatorio"],
@@ -139,6 +146,83 @@ impl Opcoes {
     }
 }
 
+/// Uma parte da imagem, escrita como X,Y,LARGURA,ALTURA.
+fn ler_recorte(texto: &str, imagem: &Imagem) -> Resultado<Janela> {
+    let n: Option<Vec<i32>> = texto.split(',').map(|v| v.trim().parse().ok()).collect();
+    let Some([x, y, l, a]) = n.as_deref().and_then(|n| <[i32; 4]>::try_from(n).ok()) else {
+        return Err("--recorte pede X,Y,LARGURA,ALTURA, em píxeis.".into());
+    };
+    Janela::de(Janela { x0: x, y0: y, x1: x.saturating_add(l), y1: y.saturating_add(a) }.caixa(), imagem.largura, imagem.altura)
+        .ok_or("--recorte está fora da imagem.".into())
+}
+
+/// O nome do mapa quando a pessoa não o indica: ao lado da imagem, sem tapar nenhum ficheiro que já lá esteja.
+fn saida_por_omissao(imagem: &Path) -> PathBuf {
+    let nome = imagem.file_stem().unwrap_or_default().to_string_lossy();
+    (1..).map(|n| imagem.with_file_name(if n == 1 { format!("{nome}-convertido.ocd") } else { format!("{nome}-convertido-{n}.ocd") }))
+        .find(|c| !c.exists()).unwrap()
+}
+
+/// Da imagem ao mapa. O que não se indica descobre-se ou fica com o valor habitual.
+fn converter(mut o: Opcoes) -> Resultado<()> {
+    let norma = match o.opcional("norma").unwrap_or("sprint") {
+        "sprint" => Norma::Sprint,
+        "floresta" => Norma::Floresta,
+        n => return Err(format!("--norma tem de ser sprint ou floresta, e não {n}.")),
+    };
+    let escala = match o.opcional("escala") {
+        None => norma.escalas()[0],
+        Some(t) => t.trim_start_matches("1:").parse().ok().filter(|e| norma.escalas().contains(e)).ok_or_else(|| {
+            format!("--escala: nesta norma servem {}.", norma.escalas().iter().map(|e| format!("1:{e}")).collect::<Vec<_>>().join(", "))
+        })?,
+    };
+    let rapido = match o.opcional("modo").unwrap_or("final") {
+        "final" => false,
+        "rapido" => true,
+        m => return Err(format!("--modo tem de ser rapido ou final, e não {m}.")),
+    };
+    // As opções que mostram o trabalho passo a passo só existem no conversor de sprint, com a imagem inteira.
+    let simples = norma == Norma::Floresta || o.opcional("recorte").is_some();
+    if let Some(n) = ["simbolos", "tramas", "passos", "ciclo", "comparacao", "desenho", "zonas", "relatorio"].iter().find(|n| simples && o.opcional(n).is_some()) {
+        return Err(format!("--{n} só serve para mapas de sprint e com a imagem inteira."));
+    }
+    let caminho = PathBuf::from(o.obrigatoria("imagem")?);
+    let lida = leitura::abrir(&caminho)?;
+    if let Some([x, y]) = lida.esticada {
+        println!("O ficheiro diz {x} ppp de lado e {y} de alto: a imagem foi esticada para ficar com as proporções certas.");
+    }
+    let mut d = Definicoes { rapido, ..Definicoes::novas(norma, escala, 0.0) };
+    d.zona = o.opcional("recorte").map(|t| ler_recorte(t, &lida.imagem)).transpose()?;
+    d.ppp = if o.opcional("ppp").is_some() {
+        o.ppp()?
+    } else {
+        let (ppp, origem, duvida) = conversor::descobrir(&lida.imagem, lida.ppp, &d).map_err(|e| format!("{e} (--ppp)"))?;
+        println!("Resolução: {ppp} ppp ({origem}). {duvida}");
+        ppp
+    };
+    let saida = o.opcional("saida").map_or_else(|| saida_por_omissao(&caminho), PathBuf::from);
+    if simples {
+        let pasta = std::env::temp_dir().join(format!("mapcomposer-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).map_err(|e| format!("{}: {e}", pasta.display()))?;
+        let feito = conversor::converter(lida.imagem, &d, &pasta).and_then(|(erro, objetos, aviso)| {
+            let extensao = if saida.extension().is_some_and(|e| e.eq_ignore_ascii_case("omap")) { "omap" } else { "ocd" };
+            std::fs::copy(conversor::ficheiro(&pasta, extensao), &saida).map_err(|e| format!("Não foi possível gravar {}: {e}", saida.display()))?;
+            println!("erro {erro:.3} %, {objetos} objetos. {}", aviso.unwrap_or_default());
+            Ok(())
+        });
+        let _ = std::fs::remove_dir_all(&pasta);
+        feito?;
+    } else {
+        drop(lida);
+        o.0.insert("ppp".into(), d.ppp.to_string());
+        o.0.insert("saida".into(), saida.to_string_lossy().into_owned());
+        o.0.entry("passos".into()).or_insert(if rapido { PASSOS_RAPIDOS } else { PASSOS }.into());
+        reconhecer(&o, true)?;
+    }
+    println!("Mapa gravado em {}", saida.display());
+    Ok(())
+}
+
 fn acertar(o: &Opcoes) -> Resultado<()> {
     let ppp = o.ppp()?;
     let mut ficheiro = Ficheiro::abrir(o.obrigatoria("mapa")?)?;
@@ -147,10 +231,7 @@ fn acertar(o: &Opcoes) -> Resultado<()> {
     let mut mascara = o.opcional("ignorar").map(Imagem::abrir).transpose()?;
     let mut objetos = ficheiro.objetos(ppp);
     if let Some(texto) = o.opcional("recorte") {
-        let n: Vec<i32> = texto.split(',').filter_map(|v| v.parse().ok()).collect();
-        let [x, y, l, a] = n[..] else { return Err("--recorte pede X,Y,LARGURA,ALTURA".into()) };
-        let j = Janela::de(Janela { x0: x, y0: y, x1: x + l, y1: y + a }.caixa(), imagem.largura, imagem.altura)
-            .ok_or("O recorte está fora da imagem.")?;
+        let j = ler_recorte(texto, &imagem)?;
         imagem = imagem.recortar(j);
         mascara = mascara.map(|m| m.recortar(j));
         for v in objetos.iter_mut().flat_map(|o| &mut o.aneis).flatten() {
@@ -260,7 +341,7 @@ fn main() -> ExitCode {
     let resultado = match argumentos.next().as_deref() {
         Some("acertar") => Opcoes::ler("acertar", argumentos).and_then(|o| acertar(&o)),
         Some("reconhecer") => Opcoes::ler("reconhecer", argumentos).and_then(|o| reconhecer(&o, false)),
-        Some("converter") => Opcoes::ler("converter", argumentos).and_then(|o| reconhecer(&o, true)),
+        Some("converter") => Opcoes::ler("converter", argumentos).and_then(converter),
         Some("pasta") => Opcoes::ler("pasta", argumentos).and_then(|o| converter_pasta(&o)),
         Some("exportar") => Opcoes::ler("exportar", argumentos).and_then(|o| exportar(&o)),
         // No Windows, aberto com dois cliques ou com uma pasta largada em cima do programa.

@@ -1654,6 +1654,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "mapcomposer-comum",
+ "mapcomposer-conversor",
  "mapcomposer-issprom",
 ]
 
@@ -1664,6 +1665,15 @@ dependencies = [
  "image",
  "rayon",
  "xmltree",
+]
+
+[[package]]
+name = "mapcomposer-conversor"
+version = "0.1.0"
+dependencies = [
+ "mapcomposer-comum",
+ "mapcomposer-isom",
+ "mapcomposer-issprom",
 ]
 
 [[package]]
@@ -2573,8 +2583,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "mapcomposer-comum",
- "mapcomposer-isom",
- "mapcomposer-issprom",
+ "mapcomposer-conversor",
  "rayon",
  "rfd",
  "serde",

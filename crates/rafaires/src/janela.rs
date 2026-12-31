@@ -10,7 +10,9 @@ use mapcomposer_comum::desenho::Janela as Retangulo;
 use mapcomposer_comum::geometria::{Caixa, Ponto};
 use mapcomposer_comum::leitura::RESOLUCOES;
 
-use crate::resolucao::{entre_linhas, pontos_por_polegada, tamanho};
+use mapcomposer_conversor::{entre_linhas, pontos_por_polegada};
+
+use crate::resolucao::tamanho;
 use crate::abrir::{self, ImagemAberta, MapaAberto};
 use crate::alinhar::{encaixar, Encaixe};
 use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma, Repasse};

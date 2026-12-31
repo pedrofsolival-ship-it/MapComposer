@@ -47,7 +47,7 @@ fn pormenores_pequenos_ficam_com_o_simbolo_certo() {
         let x = 60.0 + 40.0 * k as f64;
         traco(&mut i, [[x, 310.0], [x + 0.01, 310.0]], 0.2 * mm, preto);
     }
-    let simbolos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rafaires/simbolos/isom-2017-2-15000.omap");
+    let simbolos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../conversor/simbolos/isom-2017-2-15000.omap");
     let c = converter_com(&i, &simbolos, 300.0, 15000.0, "", &ciclo(), &std::env::temp_dir().join("pormenores.omap")).unwrap();
     let conta = |codigo: &str| c.objetos.iter().filter(|o| o.codigo == codigo).count();
     let todos: Vec<_> = c.objetos.iter().map(|o| &o.codigo).collect();

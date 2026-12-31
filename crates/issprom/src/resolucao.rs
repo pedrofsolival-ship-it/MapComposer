@@ -25,16 +25,16 @@ pub fn descobrir(imagem: &Imagem, escrita: Option<f64>) -> Resultado<(f64, &'sta
     let concordam = |a: f64, b: f64| (a / b - 1.0).abs() < IGUAL;
     match escrita {
         Some(e) if linhas.is_empty() || concordam(e, linhas[0]) => return Ok((e, "do ficheiro", String::new())),
-        None if linhas.is_empty() => return Err("A imagem não diz a resolução e não se encontraram três linhas de norte: indique-a com --ppp.".into()),
+        None if linhas.is_empty() => return Err("A imagem não diz a resolução e não se encontraram três linhas de norte: indique-a.".into()),
         _ => {}
     }
     // Nem todos os mapas têm as linhas de norte à mesma distância: fica a resolução com que os símbolos se reconhecem melhor.
     let zona = imagem.recortar(zona_cheia(imagem));
     let mut ensaios: Vec<(f64, f64)> = escrita.into_iter().chain(linhas).filter(|p| (100.0..1300.0).contains(p)).map(|p| (erro_com(&zona, p), p)).collect();
     ensaios.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let &(melhor, ppp) = ensaios.first().filter(|m| m.0.is_finite()).ok_or("Não se conseguiu calcular a resolução: indique-a com --ppp.")?;
+    let &(melhor, ppp) = ensaios.first().filter(|m| m.0.is_finite()).ok_or("Não se conseguiu calcular a resolução: indique-a.")?;
     let duvida = ensaios.iter().find(|e| !concordam(e.1, ppp) && e.0 < DUVIDA * melhor)
-        .map(|e| format!("ATENÇÃO: a resolução é duvidosa; se o mapa sair com símbolos errados, repita com --ppp {}.", e.1));
+        .map(|e| format!("ATENÇÃO: a resolução é duvidosa; se o mapa sair com símbolos errados, repita a conversão com {} ppp.", e.1));
     Ok((ppp, if escrita.is_some_and(|e| concordam(e, ppp)) { "do ficheiro" } else { "das linhas de norte" }, duvida.unwrap_or_default()))
 }
 
