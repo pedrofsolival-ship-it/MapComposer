@@ -226,7 +226,7 @@ impl Janela {
         if let Some(ppp) = g.ppp {
             self.encaixe.ppp = ppp;
         }
-        self.aviso += ". Retomou-se o que tinha ajustado nesta imagem; para o desfazer, use \"Ajustar imagem\".";
+        self.aviso += ". Retomou-se o que tinha ajustado nesta imagem; para o desfazer, use o botão \"Ajustar\".";
     }
 
     pub(super) fn guardar_ajustes(&mut self) {

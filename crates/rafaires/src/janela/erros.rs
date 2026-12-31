@@ -85,7 +85,7 @@ impl Janela {
             let aberta = self.imagem.as_ref().map(|i| DaImagem::de(i));
             match (&r.imagem, aberta) {
                 (Some(dele), Some(aberta)) if dele.nome == aberta.nome && dele.bytes == aberta.bytes && dele.ajuste != aberta.ajuste => Err(format!("O relatório foi feito com a imagem \
-                    ajustada de outra maneira: {}. Ponha-a assim em \"Ajustar imagem\" e abra-o outra vez.", match dele.ajuste {
+                    ajustada de outra maneira: {}. Ponha-a assim no painel \"Ajustar imagem\" e abra-o outra vez.", match dele.ajuste {
                         None => "tal como está no ficheiro".to_string(),
                         Some([q, p, a]) => format!("{q} quartos de volta à direita, largura / altura de {} % e ângulo de {}°", decimal(p * 100.0, 1), decimal(a, 2)),
                     })),

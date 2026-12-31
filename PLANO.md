@@ -57,7 +57,7 @@ O conversor completo já existe. O que falta para o que se pediu:
 - [x] **5.1** Converter só as curvas de nível. *Feito quando* um mapa conhecido, desenhado e convertido, devolver as curvas no sítio, e o `.ocd` abrir no OpenOrienteering Mapper. (commit d692d6e)
 
 ### Fim
-- [ ] **6.1** `RELATORIO_NOTURNO.md`, `README.md` e `LEIA-ME.md` em dia.
+- [x] **6.1** `RELATORIO_NOTURNO.md`, `README.md` e `LEIA-ME.md` em dia.
 
 ## Revisão crítica do plano
 
