@@ -10,6 +10,7 @@ use std::time::Instant;
 use mapcomposer_comum::reler::Ciclo;
 use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::geometria::Caixa;
+use mapcomposer_comum::leitura::RESOLUCOES;
 use mapcomposer_comum::mapa::{Imagem, Mapa};
 use mapcomposer_comum::medida::{comparacao, medir, por_simbolo};
 use mapcomposer_comum::omap::{Ficheiro, Objeto, Resultado};
@@ -75,8 +76,6 @@ fn aceites(comando: &str) -> &'static [&'static str] {
 /// Ficheiros que se leem e nunca se podem substituir, e os que se criam.
 const ORIGINAIS: [&str; 4] = ["imagem", "mapa", "simbolos", "ignorar"];
 const CRIADOS: [&str; 6] = ["saida", "tramas", "imagem-recortada", "comparacao", "desenho", "zonas"];
-/// Limites da resolução, em pontos por polegada.
-const RESOLUCOES: std::ops::RangeInclusive<f64> = 50.0..=5000.0;
 
 struct Opcoes(HashMap<String, String>);
 

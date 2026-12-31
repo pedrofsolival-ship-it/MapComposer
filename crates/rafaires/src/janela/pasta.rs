@@ -357,7 +357,7 @@ pub(super) fn campos_da_norma(ui: &mut egui::Ui, d: &mut Definicoes) {
 }
 
 pub(super) fn campo_da_resolucao(ui: &mut egui::Ui, ppp: &mut f64) -> egui::Response {
-    ui.add(egui::DragValue::new(ppp).range(50.0..=2400.0).speed(0.5).suffix(" ppp").max_decimals(1)
+    ui.add(egui::DragValue::new(ppp).range(RESOLUCOES).speed(0.5).suffix(" ppp").max_decimals(1)
         .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().trim_end_matches("ppp").trim().replace(',', ".").parse().ok()))
 }
 

@@ -18,6 +18,7 @@ pub mod icone;
 mod emendar;
 mod juntar;
 pub mod ligar;
+pub mod leitura;
 pub mod lote;
 pub mod manchas;
 pub mod mapa;

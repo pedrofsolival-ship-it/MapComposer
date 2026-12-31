@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, Panel, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use mapcomposer_comum::desenho::Janela as Retangulo;
 use mapcomposer_comum::geometria::{Caixa, Ponto};
+use mapcomposer_comum::leitura::RESOLUCOES;
 
-use crate::resolucao::{entre_linhas, pontos_por_polegada};
+use crate::resolucao::{entre_linhas, pontos_por_polegada, tamanho};
 use crate::abrir::{self, ImagemAberta, MapaAberto};
 use crate::alinhar::{encaixar, Encaixe};
 use crate::conversao::{self, Convertida, Definicoes, EmCurso, Norma, Repasse};
@@ -312,6 +313,9 @@ impl Janela {
                 Chegada::Imagem(Ok(i)) => {
                     let n = &i.niveis[0];
                     self.aviso = format!("{} aberta: {} x {} px", i.nome, n.largura, n.altura);
+                    if let Some([x, y]) = i.esticada {
+                        self.aviso += &format!(". O ficheiro diz {} ppp de lado e {} de alto: a imagem foi esticada para ficar com as proporções certas.", decimal(x, 1), decimal(y, 1));
+                    }
                     self.encaixe = Encaixe::novo(i.ppp.unwrap_or(PPP_POR_OMISSAO));
                     // O mapa convertido era da imagem anterior.
                     if self.convertida.is_some() {
@@ -768,9 +772,9 @@ impl Janela {
                         .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().replace(',', ".").parse().ok())).labelled_by(r.id);
                     ui.end_row();
                 };
-                campo(ui, "Resolução", &mut self.encaixe.ppp, 50.0..=2400.0, " ppp");
-                campo(ui, "Desvio na horizontal", &mut self.encaixe.desvio[0], -20000.0..=20000.0, " px");
-                campo(ui, "Desvio na vertical", &mut self.encaixe.desvio[1], -20000.0..=20000.0, " px");
+                campo(ui, "Resolução", &mut self.encaixe.ppp, RESOLUCOES, " ppp");
+                campo(ui, "Desvio na horizontal", &mut self.encaixe.desvio[0], -100000.0..=100000.0, " px");
+                campo(ui, "Desvio na vertical", &mut self.encaixe.desvio[1], -100000.0..=100000.0, " px");
             });
         });
         if self.encaixe != antes {
@@ -982,7 +986,8 @@ impl Janela {
     pub fn pedir_opcoes(&mut self) {
         let Some(i) = &self.imagem else { return };
         self.a_selecionar = false;
-        self.definicoes.ppp = i.ppp.or(self.usada).unwrap_or(PPP_POR_OMISSAO);
+        // O que a pessoa já corrigiu vale mais do que o ficheiro diz.
+        self.definicoes.ppp = self.usada.or(i.ppp).unwrap_or(PPP_POR_OMISSAO);
         self.calculada = false;
         if let (None, None, Some(passo)) = (i.ppp, self.usada, i.passo) {
             self.definicoes.ppp = pontos_por_polegada(passo, self.definicoes.norma, self.definicoes.escala);
@@ -1105,9 +1110,10 @@ impl Janela {
             let texto = match (self.zona, &self.imagem) {
                 _ if self.a_selecionar => "Arraste sobre a imagem para desenhar a zona a converter. Esc para desistir.".to_string(),
                 (Some(z), Some(i)) => {
-                    let tamanho = [z.0[2] - z.0[0], z.0[3] - z.0[1]];
-                    let parte = 100.0 * tamanho[0] * tamanho[1] / (i.niveis[0].largura * i.niveis[0].altura) as f64;
-                    format!("Zona{}: {} x {} px, {} % da imagem", if ja { " convertida" } else { "" }, tamanho[0], tamanho[1], decimal(parte, if parte < 10.0 { 1 } else { 0 }))
+                    let lados = [z.0[2] - z.0[0], z.0[3] - z.0[1]];
+                    let parte = 100.0 * lados[0] * lados[1] / (i.niveis[0].largura * i.niveis[0].altura) as f64;
+                    let medida = self.usada.or(i.ppp).map_or(String::new(), |ppp| format!(", {}", tamanho(lados, ppp, self.definicoes.escala)));
+                    format!("Zona{}: {} x {} px, {} % da imagem{medida}", if ja { " convertida" } else { "" }, lados[0], lados[1], decimal(parte, if parte < 10.0 { 1 } else { 0 }))
                 }
                 _ => "Mapa convertido, por gravar".into(),
             };
@@ -1171,6 +1177,10 @@ impl Janela {
                     None => format!("Imagem inteira ({} x {} px)", i.niveis[0].largura, i.niveis[0].altura),
                 });
                 ui.end_row();
+                let c = self.zona.unwrap_or(Caixa([0.0, 0.0, i.niveis[0].largura as f64, i.niveis[0].altura as f64])).0;
+                ui.label("Tamanho").on_hover_text("Se não for o do mapa verdadeiro, a resolução ou a escala estão erradas");
+                ui.label(tamanho([c[2] - c[0], c[3] - c[1]], d.ppp, d.escala));
+                ui.end_row();
             });
             ui.add_space(8.0);
             let d = &mut self.definicoes;
@@ -1184,7 +1194,12 @@ impl Janela {
                     ui.label(egui::RichText::new("Antes de converter, o programa confirma-o pelo tamanho dos símbolos e corrige-o se for preciso.").color(tema::FRACO));
                 }
                 ui.add_space(4.0);
-            } else if i.ppp.is_none() {
+            } else if let Some(ppp) = i.ppp {
+                if (ppp - d.ppp).abs() >= 0.05 {
+                    ui.colored_label(tema::ATENCAO, format!("O ficheiro da imagem diz {} ppp.", decimal(ppp, usize::from(ppp.fract() != 0.0))));
+                    ui.add_space(4.0);
+                }
+            } else {
                 ui.colored_label(tema::ATENCAO, "O ficheiro da imagem não diz a resolução. Confirme o valor: com um valor errado, os símbolos são mal lidos.");
                 ui.add_space(4.0);
             }
@@ -1431,7 +1446,7 @@ mod testes {
         let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
         let branca = mapcomposer_comum::mapa::Imagem { largura: 4000, altura: 3000, rgb: vec![[255; 3]; 12_000_000] };
         j.trabalhos += 2;
-        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![branca], ppp: Some(300.0), passo: None }))).unwrap();
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![branca], ppp: Some(300.0), passo: None, ..Default::default() }))).unwrap();
         j.enviar.send(Chegada::Mapa(Ok(crate::abrir::testes::mapa_de_ensaio()))).unwrap();
         j.receber(&ctx);
         esperar(&mut h);
@@ -1440,15 +1455,15 @@ mod testes {
     }
 
     fn com_imagem(h: &mut Harness<'static, Option<Janela>>) {
-        com_imagem_e(h, None);
+        com_imagem_e(h, None, None);
     }
 
-    fn com_imagem_e(h: &mut Harness<'static, Option<Janela>>, passo: Option<f64>) {
+    fn com_imagem_e(h: &mut Harness<'static, Option<Janela>>, ppp: Option<f64>, passo: Option<f64>) {
         h.run_steps(2);
         let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
         let branca = mapcomposer_comum::mapa::Imagem { largura: 1000, altura: 800, rgb: vec![[255; 3]; 800_000] };
         j.trabalhos += 1;
-        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: "nada.png".into(), niveis: vec![branca], ppp: None, passo }))).unwrap();
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "a.png".into(), caminho: "nada.png".into(), niveis: vec![branca], ppp, passo, ..Default::default() }))).unwrap();
         j.receber(&ctx);
         h.run_steps(3);
     }
@@ -1490,6 +1505,29 @@ mod testes {
         h.get_by_label("Fechar").click();
         h.run_steps(3);
         assert!(h.query_by_label_contains("não diz a resolução").is_none());
+    }
+
+    #[test]
+    fn a_resolucao_corrigida_pela_pessoa_vale_mais_do_que_a_do_ficheiro() {
+        let mut h = harness();
+        com_imagem_e(&mut h, Some(300.0), None);
+        let j = h.state_mut().as_mut().unwrap();
+        j.usada = Some(400.0);
+        j.pedir_opcoes();
+        assert_eq!(j.definicoes.ppp, 400.0);
+        h.run_steps(3);
+        h.get_by_label_contains("O ficheiro da imagem diz 300 ppp");
+        h.get_by_label("64 x 51 mm no papel, 254 x 203 m no terreno");
+    }
+
+    #[test]
+    fn uma_resolucao_alta_nao_se_corta() {
+        let mut h = harness();
+        com_imagem_e(&mut h, Some(4000.0), None);
+        let j = h.state_mut().as_mut().unwrap();
+        j.pedir_opcoes();
+        h.run_steps(3);
+        assert_eq!(h.state().as_ref().unwrap().definicoes.ppp, 4000.0);
     }
 
     #[test]
@@ -1561,7 +1599,7 @@ mod testes {
     #[test]
     fn a_resolucao_calculada_acompanha_a_escala() {
         let mut h = harness();
-        com_imagem_e(&mut h, Some(808.0));
+        com_imagem_e(&mut h, None, Some(808.0));
         h.key_press(Key::C);
         h.run_steps(3);
         h.get_by_label_contains("linhas de norte");
@@ -1713,7 +1751,7 @@ mod testes {
         let rgb = (0..400 * 2400).map(|i| if (i / 400) % 2000 < 100 && i % 400 < 200 { [0; 3] } else { [255; 3] }).collect();
         let imagem = mapcomposer_comum::mapa::Imagem { largura: 400, altura: 2400, rgb };
         j.trabalhos += 1;
-        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "r.png".into(), caminho: "r.png".into(), niveis: vec![imagem], ppp: Some(100.0), passo: None }))).unwrap();
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "r.png".into(), caminho: "r.png".into(), niveis: vec![imagem], ppp: Some(100.0), passo: None, ..Default::default() }))).unwrap();
         j.receber(&ctx);
         j.mapa = Some(Arc::new(MapaAberto { caixa: Caixa([0.0, 0.0, 2400.0, 14400.0]), ..crate::abrir::testes::mapa_de_ensaio() }));
         j.ocultos = Arc::new(vec![false; 3]);

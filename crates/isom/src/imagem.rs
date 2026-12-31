@@ -76,16 +76,8 @@ pub fn interpolar(g: &Grelha<f32>, x: f64, y: f64) -> f64 {
 
 /// Abre uma imagem; a transparência fica sobre papel branco.
 pub fn abrir(p: &Path) -> Result<Imagem, String> {
-    let i = image::open(p).map_err(|e| format!("Não foi possível abrir a imagem {}: {e}", p.display()))?.to_rgba8();
-    let (w, h) = i.dimensions();
-    let v = i
-        .pixels()
-        .map(|p| {
-            let a = p[3] as u32;
-            [0, 1, 2].map(|k| ((p[k] as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
-        })
-        .collect();
-    Ok(Grelha { w: w as usize, h: h as usize, v })
+    let i = mapcomposer_comum::leitura::abrir(p)?.imagem;
+    Ok(Grelha { w: i.largura, h: i.altura, v: i.rgb })
 }
 
 pub fn gravar(i: &Imagem, p: &Path) -> Result<(), String> {

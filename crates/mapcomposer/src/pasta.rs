@@ -8,10 +8,10 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use mapcomposer_comum::leitura::{self, RESOLUCOES};
 use mapcomposer_comum::lote::{Linha, Lote};
-use mapcomposer_comum::mapa::Imagem;
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
-use mapcomposer_comum::{ocd, resolucao};
+use mapcomposer_comum::ocd;
 use mapcomposer_issprom::resolucao::descobrir;
 
 /// Os passos de cada modo. O rápido dispensa a última procura vértice a vértice, que é a parte mais demorada.
@@ -109,8 +109,8 @@ fn numero(texto: &str) -> Resultado<Option<f64>> {
     if texto.is_empty() {
         return Ok(None);
     }
-    let ppp = texto.replace(',', ".").parse::<f64>().ok().filter(|p| (50.0..=2400.0).contains(p));
-    ppp.map(Some).ok_or_else(|| format!("A resolução tem de ser um número entre 50 e 2400: {texto}"))
+    let ppp = texto.replace(',', ".").parse::<f64>().ok().filter(|p| RESOLUCOES.contains(p));
+    ppp.map(Some).ok_or_else(|| format!("A resolução tem de ser um número entre {} e {}: {texto}", RESOLUCOES.start(), RESOLUCOES.end()))
 }
 
 /// Converte uma imagem. Devolve o erro e o número de objetos.
@@ -149,9 +149,8 @@ fn resolucao_de(imagem: &Path, indicada: Option<f64>) -> Resultado<(f64, &'stati
     if let Some(ppp) = indicada {
         return Ok((ppp, "indicada", String::new()));
     }
-    let dados = fs::read(imagem).map_err(|e| format!("{}: {e}", imagem.display()))?;
-    let aberta = Imagem::abrir(imagem.to_str().ok_or("O nome da imagem tem caracteres que não se conseguem ler.")?)?;
-    descobrir(&aberta, resolucao::escrita(&dados))
+    let lida = leitura::abrir(imagem)?;
+    descobrir(&lida.imagem, lida.ppp)
 }
 
 /// O erro e o número de objetos da última medida que o conversor escreveu.

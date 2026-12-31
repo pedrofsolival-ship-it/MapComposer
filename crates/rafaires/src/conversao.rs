@@ -16,7 +16,7 @@ use mapcomposer_comum::geometria::Caixa;
 use mapcomposer_comum::mapa::Imagem;
 use mapcomposer_comum::omap::{Ficheiro, Resultado};
 use mapcomposer_comum::reler::Ciclo;
-use mapcomposer_comum::{ocd, progresso, recorte, resolucao};
+use mapcomposer_comum::{leitura, ocd, progresso, recorte, resolucao};
 
 const SPRINT: &[u8] = mapcomposer_issprom::SIMBOLOS;
 const FLORESTA: &[u8] = include_bytes!("../simbolos/isom-2017-2-15000.omap");
@@ -257,7 +257,7 @@ pub fn processo(argumentos: Vec<String>) -> std::process::ExitCode {
     let fazer = || -> Resultado<Option<String>> {
         let [imagem, pasta, resto @ ..] = &argumentos[..] else { return Err("Faltam argumentos.".into()) };
         let mut d = ler_definicoes(resto).ok_or("Argumentos inválidos.")?;
-        let (imagem, escrita) = crate::abrir::ler_imagem(Path::new(imagem))?;
+        let leitura::Lida { imagem, ppp: escrita, .. } = leitura::abrir(Path::new(imagem))?;
         let (mut origem, mut duvida) = ("indicada", String::new());
         if d.ppp == 0.0 {
             dizer("P\t0\tVer a resolução");

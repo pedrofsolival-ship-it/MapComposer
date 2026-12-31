@@ -333,7 +333,7 @@ mod testes {
     /// A 254 ppp, 1 mm são 10 píxeis.
     fn com_um_ponto(em: Ponto) -> Relatorio {
         let rgb = (0..200 * 150).map(|i| [(i % 200) as u8, (i / 200) as u8, 7]).collect();
-        let imagem = ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![Imagem { largura: 200, altura: 150, rgb }], ppp: None, passo: None };
+        let imagem = ImagemAberta { nome: "a.png".into(), caminho: Default::default(), niveis: vec![Imagem { largura: 200, altura: 150, rgb }], ppp: None, passo: None, ..Default::default() };
         let mut r = Relatorio::default();
         let d = Definicoes { zona: Some(Retangulo { x0: 1, y0: 2, x1: 3, y1: 4 }), ..Definicoes::novas(Norma::Floresta, 7500, 254.0) };
         let n = r.assinalar(em, &Arc::new(imagem), &Arc::new(mapa_de_ensaio()), Encaixe { ppp: 254.0, desvio: [20.0, 10.0] }, Some(DaConversao::de(&d))).unwrap();

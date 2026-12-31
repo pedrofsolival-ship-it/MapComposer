@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use mapcomposer_comum::cores::Cores;
 use mapcomposer_comum::desenho::{Desenhador, Forma};
+use mapcomposer_comum::leitura::{self, Lida};
 use mapcomposer_comum::geometria::{lados, soma, vezes, Caixa, Ponto};
 use mapcomposer_comum::mapa::Imagem;
 use mapcomposer_comum::omap::{Ficheiro, Resultado, Tipo};
@@ -18,6 +19,7 @@ use crate::nomes::nome_em_portugues;
 /// Resolução a que ficam guardadas as formas do mapa.
 pub const BASE: f64 = 600.0;
 
+#[derive(Default)]
 pub struct ImagemAberta {
     pub nome: String,
     pub caminho: PathBuf,
@@ -27,6 +29,8 @@ pub struct ImagemAberta {
     pub ppp: Option<f64>,
     /// Se não os disser, a distância em píxeis entre as linhas de norte.
     pub passo: Option<f64>,
+    /// As resoluções que o ficheiro dizia, de lado e de alto, se eram diferentes e a imagem foi esticada.
+    pub esticada: Option<[f64; 2]>,
 }
 
 pub struct ObjetoPronto {
@@ -78,33 +82,9 @@ pub fn e_relatorio(caminho: &Path) -> bool {
 }
 
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
-    let (inteira, ppp) = ler_imagem(caminho)?;
-    let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&inteira) } else { None };
-    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp, passo })
-}
-
-/// A imagem e a resolução dela, se o ficheiro a disser.
-pub fn ler_imagem(caminho: &Path) -> Resultado<(Imagem, Option<f64>)> {
-    let erro = |e: &dyn std::fmt::Display| format!("Não foi possível abrir a imagem {}.\n{e}", nome(caminho));
-    let dados = std::fs::read(caminho).map_err(|e| erro(&e))?;
-    let ppp = resolucao(&dados);
-    let mut leitor = image::ImageReader::new(std::io::Cursor::new(dados)).with_guessed_format().map_err(|e| erro(&e))?;
-    if !matches!(leitor.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
-        return Err(erro(&"São aceites imagens PNG e JPEG."));
-    }
-    leitor.no_limits();
-    let lida = leitor.decode().map_err(|e| erro(&e))?;
-    let (largura, altura) = (lida.width() as usize, lida.height() as usize);
-    // O que for transparente fica com a cor do papel.
-    let rgb = if lida.color().has_alpha() {
-        lida.into_rgba8().as_raw().par_chunks_exact(4).map(|p| {
-            let a = p[3] as u32;
-            [0, 1, 2].map(|i| ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
-        }).collect()
-    } else {
-        lida.into_rgb8().as_raw().par_chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
-    };
-    Ok((Imagem { largura, altura, rgb }, ppp))
+    let Lida { imagem, ppp, esticada } = leitura::abrir(caminho)?;
+    let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&imagem) } else { None };
+    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(imagem), ppp, passo, esticada })
 }
 
 /// A imagem e as metades sucessivas dela.
@@ -126,36 +106,6 @@ fn metade(i: &Imagem) -> Imagem {
         [0, 1, 2].map(|e| ((quatro.iter().map(|c| c[e] as u32).sum::<u32>() + 2) / 4) as u8)
     }).collect();
     Imagem { largura, altura, rgb }
-}
-
-/// Pontos por polegada escritos num PNG ou num JPEG.
-fn resolucao(dados: &[u8]) -> Option<f64> {
-    let ppp = if dados.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut i = 8;
-        loop {
-            let bloco = dados.get(i..)?;
-            let tamanho = u32::from_be_bytes(bloco.get(..4)?.try_into().ok()?) as usize;
-            match bloco.get(4..8)? {
-                b"pHYs" => {
-                    let v = bloco.get(8..17)?;
-                    break (v[8] == 1).then(|| u32::from_be_bytes(v[..4].try_into().unwrap()) as f64 * 0.0254)?;
-                }
-                b"IDAT" => return None,
-                _ => i += 12 + tamanho,
-            }
-        }
-    } else {
-        let j = dados.windows(5).take(1024).position(|w| w == b"JFIF\0")?;
-        let v = dados.get(j + 7..j + 10)?;
-        let n = u16::from_be_bytes([v[1], v[2]]) as f64;
-        match v[0] {
-            1 => n,
-            2 => n * 2.54,
-            _ => return None,
-        }
-    };
-    // Muitos programas escrevem 72 ou 96 sem saberem a resolução.
-    (ppp > 100.0 && ppp < 5000.0).then_some((ppp * 10.0).round() / 10.0)
 }
 
 pub fn mapa(caminho: &Path) -> Resultado<MapaAberto> {
@@ -323,20 +273,5 @@ pub(crate) mod testes {
         assert!(erro("a.png", b"\x89PNG\r\n\x1a\n").contains("Não foi possível abrir a imagem"));
         assert!(erro("a.gif", b"GIF89a").contains("PNG e JPEG"));
         assert!(imagem(Path::new("nada.png")).is_err());
-    }
-
-    #[test]
-    fn a_resolucao_vem_do_ficheiro() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend([0; 17]);
-        assert_eq!(resolucao(&png), None);
-        png.extend(b"\0\0\0\x09pHYs");
-        png.extend([0, 0, 0x2e, 0x23, 0, 0, 0x2e, 0x23, 1]);
-        assert_eq!(resolucao(&png), Some(300.0));
-        let jpeg = |unidade: u8, n: u8| [b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01".as_slice(), &[unidade, 0, n, 0, n, 0, 0]].concat();
-        assert_eq!(resolucao(&jpeg(1, 200)), Some(200.0));
-        assert_eq!(resolucao(&jpeg(2, 100)), Some(254.0));
-        assert_eq!(resolucao(&jpeg(1, 72)), None);
-        assert_eq!(resolucao(&jpeg(0, 1)), None);
     }
 }
