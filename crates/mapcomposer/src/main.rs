@@ -61,17 +61,69 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --zonas FICHEIRO       JSON com as zonas que o ciclo não resolveu, das piores para as melhores, em píxeis da imagem
   --relatorio N          os N símbolos com mais erro";
 
+/// Opções que cada comando aceita.
+fn aceites(comando: &str) -> &'static [&'static str] {
+    match comando {
+        "converter" => &["imagem", "ppp", "simbolos", "tramas", "passos", "ciclo", "saida", "comparacao", "desenho", "zonas", "relatorio"],
+        "pasta" => &["pasta", "modo", "ppp", "saida", "simbolos", "repetir"],
+        "reconhecer" => &["imagem", "ppp", "simbolos", "tramas", "saida"],
+        "acertar" => &["mapa", "imagem", "ppp", "ignorar", "recorte", "imagem-recortada", "passos", "ciclo", "saida", "comparacao", "desenho", "zonas", "relatorio"],
+        _ => &["mapa", "saida"],
+    }
+}
+
+/// Ficheiros que se leem e nunca se podem substituir, e os que se criam.
+const ORIGINAIS: [&str; 4] = ["imagem", "mapa", "simbolos", "ignorar"];
+const CRIADOS: [&str; 6] = ["saida", "tramas", "imagem-recortada", "comparacao", "desenho", "zonas"];
+/// Limites da resolução, em pontos por polegada.
+const RESOLUCOES: std::ops::RangeInclusive<f64> = 50.0..=5000.0;
+
 struct Opcoes(HashMap<String, String>);
 
 impl Opcoes {
-    fn ler(mut lista: impl Iterator<Item = String>) -> Resultado<Self> {
+    fn ler(comando: &str, mut lista: impl Iterator<Item = String>) -> Resultado<Self> {
         let mut saida = HashMap::new();
         while let Some(nome) = lista.next() {
             let nome = nome.strip_prefix("--").ok_or_else(|| format!("Argumento inesperado: {nome}"))?.to_string();
+            if !aceites(comando).contains(&nome.as_str()) {
+                return Err(format!("O comando {comando} não tem a opção --{nome}. Tem estas: --{}.", aceites(comando).join(", --")));
+            }
             let valor = lista.next().ok_or_else(|| format!("Falta o valor de --{nome}"))?;
             saida.insert(nome, valor);
         }
-        Ok(Opcoes(saida))
+        let o = Opcoes(saida);
+        o.conferir(comando)?;
+        Ok(o)
+    }
+
+    /// O que está mal diz-se já, e não ao fim de uma conversão demorada.
+    fn conferir(&self, comando: &str) -> Resultado<()> {
+        if self.opcional("ppp").is_some() {
+            self.ppp()?;
+        }
+        if comando == "pasta" {
+            return Ok(()); // a saída é uma pasta, que se cria
+        }
+        for nome in CRIADOS {
+            let Some(texto) = self.opcional(nome) else { continue };
+            let caminho = Path::new(texto);
+            let pasta = caminho.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            if !pasta.is_dir() {
+                return Err(format!("--{nome}: a pasta {} não existe.", pasta.display()));
+            }
+            let Ok(novo) = caminho.canonicalize() else { continue }; // ainda não existe
+            let mesmo = |o: &&str| self.opcional(o).is_some_and(|o| Path::new(o).canonicalize().is_ok_and(|o| o == novo));
+            if let Some(original) = ORIGINAIS.iter().find(|o| mesmo(o)) {
+                return Err(format!("--{nome} substituía o ficheiro de --{original} ({texto}). Escolha outro nome."));
+            }
+        }
+        if let Some(saida) = self.opcional("saida") {
+            let formatos: &[&str] = if comando == "exportar" { &["ocd"] } else { &["ocd", "omap"] };
+            if !Path::new(saida).extension().is_some_and(|e| formatos.iter().any(|f| e.eq_ignore_ascii_case(f))) {
+                return Err(format!("--saida tem de acabar em .{}.", formatos.join(" ou .")));
+            }
+        }
+        Ok(())
     }
 
     fn obrigatoria(&self, nome: &str) -> Resultado<&str> {
@@ -79,7 +131,8 @@ impl Opcoes {
     }
 
     fn ppp(&self) -> Resultado<f64> {
-        Ok(self.obrigatoria("ppp")?.parse().map_err(|_| "--ppp tem de ser um número")?)
+        self.obrigatoria("ppp")?.replace(',', ".").parse().ok().filter(|p| RESOLUCOES.contains(p))
+            .ok_or_else(|| format!("--ppp tem de ser um número entre {} e {}.", RESOLUCOES.start(), RESOLUCOES.end()))
     }
 
     fn opcional(&self, nome: &str) -> Option<&str> {
@@ -179,6 +232,9 @@ fn reconhecer(o: &Opcoes, ajuste: bool) -> Resultado<()> {
         let t = &achado.tramas;
         Imagem { largura: t.largura, altura: t.altura, rgb: t.v.iter().map(|&t| [if t { 255 } else { 0 }; 3]).collect() }.gravar(saida)?;
     }
+    if objetos.is_empty() {
+        return Err("Não se reconheceu nenhum símbolo. Confirme a imagem e a resolução (--ppp).".into());
+    }
     println!("{} objetos, {:.1} s", objetos.len(), inicio.elapsed().as_secs_f64());
     if ajuste {
         let conta = achado.tramas.v.iter().map(|t| !t).collect();
@@ -203,11 +259,11 @@ fn converter_pasta(o: &Opcoes) -> Resultado<()> {
 fn main() -> ExitCode {
     let mut argumentos = std::env::args().skip(1);
     let resultado = match argumentos.next().as_deref() {
-        Some("acertar") => Opcoes::ler(argumentos).and_then(|o| acertar(&o)),
-        Some("reconhecer") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, false)),
-        Some("converter") => Opcoes::ler(argumentos).and_then(|o| reconhecer(&o, true)),
-        Some("pasta") => Opcoes::ler(argumentos).and_then(|o| converter_pasta(&o)),
-        Some("exportar") => Opcoes::ler(argumentos).and_then(|o| exportar(&o)),
+        Some("acertar") => Opcoes::ler("acertar", argumentos).and_then(|o| acertar(&o)),
+        Some("reconhecer") => Opcoes::ler("reconhecer", argumentos).and_then(|o| reconhecer(&o, false)),
+        Some("converter") => Opcoes::ler("converter", argumentos).and_then(|o| reconhecer(&o, true)),
+        Some("pasta") => Opcoes::ler("pasta", argumentos).and_then(|o| converter_pasta(&o)),
+        Some("exportar") => Opcoes::ler("exportar", argumentos).and_then(|o| exportar(&o)),
         // No Windows, aberto com dois cliques ou com uma pasta largada em cima do programa.
         None if cfg!(windows) => pasta::perguntar(None),
         Some(caminho) if Path::new(caminho).exists() => pasta::perguntar(Some(caminho)),
@@ -223,5 +279,51 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn ler(comando: &str, texto: &str) -> Resultado<Opcoes> {
+        Opcoes::ler(comando, texto.split_whitespace().map(String::from))
+    }
+
+    fn erro(comando: &str, texto: &str) -> String {
+        ler(comando, texto).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn uma_opcao_mal_escrita_nao_passa() {
+        assert!(erro("converter", "--sadia x.ocd").contains("--sadia"));
+        assert!(erro("exportar", "--ppp 300").contains("--ppp"));
+        assert!(ler("converter", "--imagem a.png --ppp 300 --saida x.ocd").is_ok());
+    }
+
+    #[test]
+    fn a_resolucao_tem_de_fazer_sentido() {
+        for ppp in ["0", "-5", "nan", "inf", "abc", "49", "5001"] {
+            assert!(erro("converter", &format!("--ppp {ppp}")).contains("--ppp"), "{ppp}");
+        }
+        assert_eq!(ler("converter", "--ppp 495,3").unwrap().ppp().unwrap(), 495.3);
+    }
+
+    #[test]
+    fn a_saida_confere_se_antes_de_converter() {
+        assert!(erro("converter", "--saida /pasta/que/nao/existe/x.ocd").contains("/pasta/que/nao/existe"));
+        assert!(erro("converter", "--saida x.pdf").contains(".ocd"));
+        assert!(erro("exportar", "--saida x.omap").contains(".ocd"));
+        assert!(ler("converter", "--saida X.OCD").is_ok());
+    }
+
+    #[test]
+    fn um_original_nunca_e_substituido() {
+        let c = std::env::temp_dir().join(format!("mapcomposer-original-{}.png", std::process::id()));
+        std::fs::write(&c, "x").unwrap();
+        let mesmo = c.parent().unwrap().join(".").join(c.file_name().unwrap());
+        let e = erro("converter", &format!("--imagem {} --comparacao {}", c.display(), mesmo.display()));
+        std::fs::remove_file(&c).unwrap();
+        assert!(e.contains("--comparacao"), "{e}");
     }
 }
