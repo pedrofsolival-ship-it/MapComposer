@@ -108,10 +108,20 @@ fn metade(i: &Imagem) -> Imagem {
     Imagem { largura, altura, rgb }
 }
 
+/// O .omap gravado com o .ocd: ao lado dele ou, nas pastas convertidas, na subpasta dos detalhes.
+fn par_do_ocd(ocd: &Path) -> Option<PathBuf> {
+    let nome = ocd.with_extension("omap").file_name()?.to_owned();
+    let pasta = ocd.parent()?;
+    [pasta.join(&nome), pasta.join("detalhes").join(&nome)].into_iter().find(|c| c.is_file())
+}
+
 pub fn mapa(caminho: &Path) -> Resultado<MapaAberto> {
-    if extensao(caminho) == "ocd" {
-        return Err("Esta versão ainda não abre ficheiros .ocd.\nAbra o ficheiro .omap que o conversor grava com o mesmo nome.".into());
-    }
+    let caminho = &if extensao(caminho) == "ocd" {
+        par_do_ocd(caminho).ok_or("Este programa grava ficheiros .ocd, mas ainda não os lê.\nAbra o .omap do mesmo mapa. Se não o tiver, converta a imagem outra vez \
+            e, ao gravar, escolha também o formato .omap.")?
+    } else {
+        caminho.to_path_buf()
+    };
     let ficheiro = Ficheiro::abrir(caminho)?;
     preparar(&ficheiro, nome(caminho))
 }
@@ -256,6 +266,20 @@ pub(crate) mod testes {
         assert_eq!(lista, [("308", "Pântano", 1), ("417", "Árvore grande", 1), ("515", "Muro intransponível", 3)]);
         assert_eq!((m.escala, m.textos, m.norma.as_str(), m.objetos.len()), (4000, 1, "ISSprOM", 5));
         assert_eq!(m.pretos.len(), 5);
+    }
+
+    #[test]
+    fn um_ocd_abre_o_omap_que_se_gravou_com_ele() {
+        let pasta = std::env::temp_dir().join(format!("rafaires-par-{}", std::process::id()));
+        std::fs::create_dir_all(pasta.join("detalhes")).unwrap();
+        let ocd = pasta.join("a.ocd");
+        std::fs::write(&ocd, "x").unwrap();
+        assert!(mapa(&ocd).is_err());
+        std::fs::write(pasta.join("detalhes/a.omap"), MAPA).unwrap();
+        assert_eq!(mapa(&ocd).unwrap().nome, "a.omap");
+        std::fs::rename(pasta.join("detalhes/a.omap"), pasta.join("a.omap")).unwrap();
+        assert_eq!(mapa(&ocd).unwrap().objetos.len(), 5);
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 
     #[test]

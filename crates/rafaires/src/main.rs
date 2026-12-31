@@ -65,7 +65,7 @@ impl eframe::App for Programa {
             let dialogo = match tipo {
                 Tipo::Imagem => rfd::FileDialog::new().set_title("Abrir imagem").add_filter("Imagens (PNG, JPEG)", &["png", "jpg", "jpeg"]),
                 Tipo::Relatorio => rfd::FileDialog::new().set_title("Abrir relatório de erros").add_filter("Relatório de erros (.json)", &["json"]),
-                _ => rfd::FileDialog::new().set_title("Abrir mapa").add_filter("Mapas do Mapper (.omap)", &["omap", "xmap"]),
+                _ => rfd::FileDialog::new().set_title("Abrir mapa").add_filter("Mapas (.omap, .ocd)", &["omap", "xmap", "ocd"]),
             };
             if let Some(caminho) = dialogo.set_parent(frame).pick_file() {
                 self.janela.abrir(ui.ctx(), caminho);
