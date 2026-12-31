@@ -49,10 +49,10 @@ impl TipoDeErro {
     pub fn nome(self) -> &'static str {
         match self {
             Self::PorIndicar => "Por indicar",
-            Self::Falta => "Falta no mapa",
-            Self::AMais => "Está a mais no mapa",
+            Self::Falta => "Falta",
+            Self::AMais => "Está a mais",
             Self::SimboloErrado => "Símbolo errado",
-            Self::PosicaoOuForma => "Posição ou forma errada",
+            Self::PosicaoOuForma => "Forma ou posição",
             Self::CorErrada => "Cor errada",
             Self::Outro => "Outro",
         }
@@ -143,6 +143,11 @@ pub struct PontoDeErro {
     pub numero: u32,
     pub tipo: TipoDeErro,
     pub descricao: String,
+    #[serde(default)]
+    pub como_devia_ser: String,
+    /// Código e nome do símbolo da norma que devia lá estar.
+    #[serde(default)]
+    pub simbolo_certo: Option<String>,
     pub posicao_px: Ponto,
     pub posicao_no_mapa_mm: Ponto,
     /// Versão do programa que mostrava o mapa.
@@ -161,14 +166,23 @@ struct Ficheiro {
     unidades: String,
     imagem: DaImagem,
     pontos: Vec<PontoDeErro>,
+    /// Zonas em que a imagem se dividiu para a rever, e as que já foram vistas.
+    #[serde(default)]
+    zonas: usize,
+    #[serde(default)]
+    zonas_vistas_px: Vec<[f64; 4]>,
 }
 
 #[derive(Default)]
 pub struct Relatorio {
     pub imagem: Option<DaImagem>,
     pub pontos: Vec<PontoDeErro>,
-    /// Há alterações que ainda não estão em nenhum ficheiro.
+    pub zonas: usize,
+    pub vistas: Vec<[f64; 4]>,
+    /// Há alterações que a pessoa ainda não exportou.
     pub por_exportar: bool,
+    /// Há alterações que ainda não estão no rascunho.
+    pub por_guardar: bool,
 }
 
 fn arredondar(v: f64, casas: i32) -> f64 {
@@ -186,6 +200,8 @@ impl Relatorio {
             numero,
             tipo: TipoDeErro::default(),
             descricao: String::new(),
+            como_devia_ser: String::new(),
+            simbolo_certo: None,
             posicao_px: em.map(|v| arredondar(v, 1)),
             posicao_no_mapa_mm: no_mapa(em, encaixe).map(|v| arredondar(v / BASE * 25.4, 2)),
             programa: format!("Rafaires {}", env!("CARGO_PKG_VERSION")),
@@ -194,22 +210,43 @@ impl Relatorio {
             simbolos_no_local: no_local(em, mapa, encaixe),
             recorte,
         });
-        self.por_exportar = true;
+        self.mudou();
         Ok(numero)
+    }
+
+    pub fn mudou(&mut self) {
+        (self.por_exportar, self.por_guardar) = (true, true);
     }
 
     pub fn apagar(&mut self, numero: u32) {
         self.pontos.retain(|p| p.numero != numero);
+        self.mudou();
         self.por_exportar = !self.pontos.is_empty();
     }
 
     pub fn exportar(&mut self, destino: &Path) -> Resultado<()> {
-        let imagem = self.imagem.clone().ok_or("O relatório não tem pontos.")?;
-        let f = Ficheiro { formato: FORMATO.into(), versao_do_formato: VERSAO, unidades: UNIDADES.into(), imagem, pontos: self.pontos.clone() };
-        let texto = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?;
-        std::fs::write(destino, texto).map_err(|e| format!("{}\n{e}", destino.display()))?;
+        self.escrever(destino)?;
         self.por_exportar = false;
         Ok(())
+    }
+
+    /// Guarda o trabalho por acabar. Uma falha a meio não estraga o rascunho anterior.
+    pub fn guardar(&mut self, rascunho: &Path) -> Resultado<()> {
+        let erro = |e: std::io::Error| format!("{}\n{e}", rascunho.display());
+        std::fs::create_dir_all(rascunho.parent().unwrap_or(rascunho)).map_err(erro)?;
+        let novo = rascunho.with_extension("novo");
+        self.escrever(&novo)?;
+        std::fs::rename(&novo, rascunho).map_err(erro)?;
+        self.por_guardar = false;
+        Ok(())
+    }
+
+    fn escrever(&self, destino: &Path) -> Resultado<()> {
+        let imagem = self.imagem.clone().ok_or("O relatório não tem pontos.")?;
+        let f = Ficheiro { formato: FORMATO.into(), versao_do_formato: VERSAO, unidades: UNIDADES.into(), imagem, pontos: self.pontos.clone(),
+            zonas: self.zonas, zonas_vistas_px: self.vistas.clone() };
+        let texto = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?;
+        std::fs::write(destino, texto).map_err(|e| format!("{}\n{e}", destino.display()))
     }
 
     pub fn abrir(caminho: &Path) -> Resultado<Self> {
@@ -223,7 +260,7 @@ impl Relatorio {
             return Err(format!("O relatório {nome} foi feito por uma versão mais recente do Rafaires."));
         }
         let f: Ficheiro = serde_json::from_value(v).map_err(|e| format!("O ficheiro {nome} está incompleto ou estragado.\n{e}"))?;
-        Ok(Relatorio { imagem: Some(f.imagem), pontos: f.pontos, por_exportar: false })
+        Ok(Relatorio { imagem: Some(f.imagem), pontos: f.pontos, zonas: f.zonas, vistas: f.zonas_vistas_px, por_exportar: false, por_guardar: true })
     }
 }
 

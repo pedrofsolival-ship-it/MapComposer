@@ -317,6 +317,7 @@ impl Janela {
         let Some(p) = &self.pasta else { return };
         let (imagem, omap) = (p.lote.mapas[n].imagem.clone(), p.lote.detalhe(n, "omap"));
         let definicoes = if let Estado::Feito(_, d) = &p.estados[n] { Some(*d) } else { None };
+        self.guardar_rascunho();
         if self.em_risco(&Pendente::Abrir(imagem.clone())).contains(&true) {
             self.aviso = "Grave ou feche primeiro o mapa ou o relatório que está aberto.".into();
             return;

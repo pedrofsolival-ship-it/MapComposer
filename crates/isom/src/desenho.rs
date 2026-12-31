@@ -315,6 +315,12 @@ impl<'a> Desenho<'a> {
                 }
             }
         }
+        if let Some(x) = filhos(q, "dash_symbol").next().and_then(|m| filhos(m, "symbol").next()) {
+            for l in partes.iter().skip(1) {
+                let (p, u) = em(l, 0.0);
+                self.ponto(x, p, u[1].atan2(u[0]), s);
+            }
+        }
         for (nome, inicio) in [("start_symbol", true), ("end_symbol", false)] {
             if let Some(x) = filhos(q, nome).next().and_then(|m| filhos(m, "symbol").next()) {
                 if let (Some(a), Some(b)) = (partes.first(), partes.last()) {

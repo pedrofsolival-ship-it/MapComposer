@@ -434,6 +434,12 @@ impl Desenhador {
                 self.ponto(&meio.ponto, p, u[1].atan2(u[0]), saida);
             }
         }
+        if let Some(ponto) = &s.no_traco {
+            for &d in &parte.divisoes {
+                let (p, u) = caminho.em(d);
+                self.ponto(ponto, p, u[1].atan2(u[0]), saida);
+            }
+        }
         for (ponta, d) in s.pontas.iter().zip([0.0, caminho.total()]) {
             if let Some(ponto) = ponta {
                 let (p, u) = caminho.em(d);

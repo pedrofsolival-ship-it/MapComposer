@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, Panel, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use mapcomposer_comum::desenho::Janela as Retangulo;
@@ -19,6 +19,9 @@ use crate::tema::{self, forte, Icone};
 use crate::vista::Vista;
 
 mod erros;
+mod revisao;
+
+use revisao::Revisao;
 mod pasta;
 
 use pasta::{campo_da_resolucao, campos_da_norma, campos_do_repasse, OpcoesDaPasta, Pasta};
@@ -105,6 +108,14 @@ pub struct Janela {
     escolhido: Option<u32>,
     /// O campo da descrição deve receber o que se escrever.
     focar: bool,
+    /// O que se escreveu para procurar um símbolo da norma.
+    procura: String,
+    /// Pasta onde o relatório se guarda sozinho; sem ela, não se guarda.
+    pub rascunhos: Option<PathBuf>,
+    guardado: Instant,
+    revisao: Option<Revisao>,
+    /// Mostrar a zona que se está a rever, assim que se souber o tamanho do painel.
+    ir_a_zona: bool,
     /// O que se faz ao trabalho por gravar assim que a pessoa decidir.
     pendente: Option<Pendente>,
     /// A resolução com que esta imagem foi convertida.
@@ -195,6 +206,11 @@ impl Janela {
             a_assinalar: false,
             escolhido: None,
             focar: false,
+            procura: String::new(),
+            rascunhos: None,
+            guardado: Instant::now(),
+            revisao: None,
+            ir_a_zona: false,
             pendente: None,
             usada: None,
             calculada: false,
@@ -231,6 +247,7 @@ impl Janela {
             self.aviso = "Espere que a conversão acabe, ou cancele-a, para abrir outro ficheiro.".into();
             return;
         }
+        self.guardar_rascunho();
         let pedido = Pendente::Abrir(caminho.clone());
         if self.em_risco(&pedido).contains(&true) {
             self.pendente = Some(pedido);
@@ -262,14 +279,16 @@ impl Janela {
 
     /// O que se perde ao fazer isto: a conversão em curso, o mapa convertido e o relatório.
     fn em_risco(&self, p: &Pendente) -> [bool; 3] {
+        // Com o rascunho em dia, o relatório volta sozinho quando se abrir a imagem.
+        let guardado = self.rascunhos.is_some() && !self.relatorio.por_guardar;
         let (mapa, relatorio) = match p {
-            Pendente::Sair => (true, true),
+            Pendente::Sair => (true, !guardado),
             Pendente::FecharMapa => (true, false),
             Pendente::FecharRelatorio => (false, true),
             Pendente::Abrir(c) if abrir::e_relatorio(c) => (false, true),
             Pendente::Abrir(c) if abrir::e_mapa(c) => (true, false),
             // Os pontos ficam se a imagem for a mesma.
-            Pendente::Abrir(c) => (true, self.imagem.as_ref().is_none_or(|i| i.caminho != *c)),
+            Pendente::Abrir(c) => (true, !guardado && self.imagem.as_ref().is_none_or(|i| i.caminho != *c)),
         };
         [*p == Pendente::Sair && !self.livre(), mapa && !self.gravada, relatorio && self.relatorio.por_exportar]
     }
@@ -300,9 +319,10 @@ impl Janela {
                     }
                     self.usada = None;
                     if self.relatorio.imagem.as_ref().is_some_and(|r| !r.e_a_mesma(&DaImagem::de(&i))) {
-                        self.fechar_relatorio();
+                        self.largar_relatorio();
                     }
                     self.imagem = Some(Arc::new(i));
+                    self.recuperar_rascunho();
                     self.zona = None;
                     self.a_selecionar = false;
                     self.enquadrar = true;
@@ -413,6 +433,12 @@ impl Janela {
                 self.pedir_opcoes();
             } else if k(Key::E) && assinalar {
                 self.trocar_assinalar();
+            } else if k(Key::R) && assinalar {
+                self.trocar_revisao();
+            } else if (k(Key::Space) || k(Key::PageDown)) && self.revisao.is_some() {
+                self.zona_seguinte();
+            } else if (k(Key::Backspace) || k(Key::PageUp)) && self.revisao.is_some() {
+                self.zona_anterior();
             } else if k(Key::Escape) {
                 (self.a_selecionar, self.ancora, self.a_assinalar) = (false, None, false);
             }
@@ -424,6 +450,10 @@ impl Janela {
         self.receber(&ctx);
         self.teclas(&ctx);
         self.a_assinalar &= self.pode_assinalar() && !self.a_selecionar;
+        if !self.a_assinalar {
+            self.revisao = None;
+        }
+        self.guardar_de_vez_em_quando(&ctx);
         let largados: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         largados.into_iter().for_each(|c| self.abrir(&ctx, c));
 
@@ -440,12 +470,15 @@ impl Janela {
             Panel::bottom("pasta").frame(faixa(tema::PAINEL, 10, 6)).show(ui, |ui| self.faixa_da_pasta(ui));
         }
         let tabela = self.ver_pasta && self.pasta.is_some();
+        if !tabela && self.revisao.is_some() {
+            Panel::bottom("revisao").frame(faixa(tema::PAINEL, 10, 6)).show(ui, |ui| self.faixa_da_revisao(ui));
+        }
         if !tabela && (self.a_assinalar || !self.relatorio.pontos.is_empty()) && ui.available_width() > 500.0 {
             Panel::right("erros").default_size(290.0).size_range(230.0..=460.0).resizable(true)
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.painel_dos_erros(ui));
         }
-        // Numa janela estreita, o mapa precisa do espaço todo.
-        if !tabela && self.painel_lateral && ui.available_width() > 700.0 {
+        // Numa janela estreita ou a rever, o mapa precisa do espaço todo.
+        if !tabela && self.revisao.is_none() && self.painel_lateral && ui.available_width() > 700.0 {
             Panel::left("lateral").default_size(300.0).size_range(210.0..=460.0).resizable(true)
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.lateral(ui));
         }
@@ -555,6 +588,9 @@ impl Janela {
             });
             ui.menu_button("Relatório", |ui| {
                 ui.set_min_width(220.0);
+                if item(ui, self.pode_assinalar(), "Rever mapa", "R") {
+                    self.trocar_revisao();
+                }
                 if item(ui, self.pode_assinalar(), "Assinalar erro", "E") {
                     self.trocar_assinalar();
                 }
@@ -608,6 +644,9 @@ impl Janela {
             }
             if botao(ui, Icone::Pasta, "Converter pasta", "Converter todas as imagens de uma pasta", false, self.livre()) {
                 self.escolher = Some(Tipo::Pasta);
+            }
+            if botao(ui, Icone::Rever, "Rever mapa", "Percorrer o mapa zona a zona e assinalar os erros (R)", self.revisao.is_some(), self.pode_assinalar()) {
+                self.trocar_revisao();
             }
             if botao(ui, Icone::Erro, "Assinalar erro", "Marcar no mapa os sítios com erro, para o relatório (E)", self.a_assinalar, self.pode_assinalar()) {
                 self.trocar_assinalar();
@@ -770,12 +809,17 @@ impl Janela {
         }
         let nome = |n: Option<&String>, falta: &str| n.cloned().unwrap_or_else(|| falta.into());
         let (a, b) = (nome(self.imagem.as_ref().map(|i| &i.nome), "Sem imagem"), nome(self.mapa.as_ref().map(|m| &m.nome), "Sem mapa"));
+        let ambos = self.imagem.is_some() && self.mapa.is_some();
+        let (a, b) = if ambos { (format!("Correto: {a}"), format!("Convertido: {b}")) } else { (a, b) };
+        // Enquanto se segura a tecla, a imagem e o mapa trocam de lado: as diferenças saltam à vista.
+        let trocados = ambos && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(Key::X));
+        let [(a, ca), (b, cb)] = if trocados { [(b, 1..2), (a, 0..1)] } else { [(a, 0..1), (b, 1..2)] };
         let area = ui.available_rect_before_wrap();
         let paineis = match self.modo {
             Modo::LadoALado => {
                 let l = ((area.width() - 4.0) / 2.0).floor();
-                vec![(Rect::from_min_size(area.min, egui::vec2(l, area.height())), a, 0..1),
-                    (Rect::from_min_max(Pos2::new(area.min.x + l + 4.0, area.min.y), area.max), b, 1..2)]
+                vec![(Rect::from_min_size(area.min, egui::vec2(l, area.height())), a, ca),
+                    (Rect::from_min_max(Pos2::new(area.min.x + l + 4.0, area.min.y), area.max), b, cb)]
             }
             Modo::Sobrepor => vec![(area, format!("{a} sobre {b}"), 0..2)],
         };
@@ -786,6 +830,9 @@ impl Janela {
             if let Some(c) = self.tela(&mut ui, camadas, i == 0) {
                 sobre_o_mapa = Some(c);
             }
+        }
+        if self.cursor != sobre_o_mapa {
+            ui.ctx().request_repaint(); // a cruz do outro painel
         }
         self.cursor = sobre_o_mapa;
     }
@@ -804,6 +851,9 @@ impl Janela {
             self.painel = painel;
             if std::mem::take(&mut self.enquadrar) {
                 self.vista = Vista::enquadrar(self.papel(), painel);
+            }
+            if let (true, Some(r)) = (std::mem::take(&mut self.ir_a_zona), &self.revisao) {
+                self.vista = Vista::enquadrar(r.zonas[r.atual], painel);
             }
         }
         let no_painel = |p: Pos2| [(p.x - area.min.x) as f64 * ppp, (p.y - area.min.y) as f64 * ppp];
@@ -895,7 +945,19 @@ impl Janela {
             }
             pintor.rect_stroke(z, 0.0, Stroke::new(2.0, tema::DESTAQUE), egui::StrokeKind::Outside);
         }
+        if let Some(r) = &self.revisao {
+            let z = r.zonas[r.atual].0;
+            pintor.rect_stroke(Rect::from_min_max(ponto([z[0], z[1]]), ponto([z[2], z[3]])), 0.0, Stroke::new(1.5, tema::DESTAQUE), egui::StrokeKind::Outside);
+        }
         self.marcadores(&pintor, ponto);
+        if let (None, Some(c), false) = (cursor, self.cursor, sobrepostas) {
+            // O mesmo sítio, no outro lado.
+            let c = ponto(c);
+            for (largura, cor) in [(3.0, Color32::BLACK), (1.0, Color32::WHITE)] {
+                pintor.line_segment([c - egui::vec2(9.0, 0.0), c + egui::vec2(9.0, 0.0)], Stroke::new(largura, cor));
+                pintor.line_segment([c - egui::vec2(0.0, 9.0), c + egui::vec2(0.0, 9.0)], Stroke::new(largura, cor));
+            }
+        }
         cursor.map(|c| self.vista.para_mapa(c, painel))
     }
 
@@ -1147,6 +1209,9 @@ impl Janela {
 
     /// Antes de fechar com trabalho por gravar, pergunta.
     fn despedida(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.guardar_rascunho();
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.sair && self.em_risco(&Pendente::Sair).contains(&true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pendente = Some(Pendente::Sair);
@@ -1637,6 +1702,92 @@ mod testes {
         h.run_steps(3);
         h.get_by_label("Não foi possível abrir o relatório");
         std::fs::remove_file(json).unwrap();
+    }
+
+    /// Uma imagem com um quadrado escuro em cada canto da esquerda, e o mapa de ensaio por cima, a 1000 ppp.
+    fn a_rever(rascunhos: &Path) -> Harness<'static, Option<Janela>> {
+        let mut h = harness();
+        h.run_steps(2);
+        let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
+        j.rascunhos = Some(rascunhos.into());
+        let rgb = (0..400 * 2400).map(|i| if (i / 400) % 2000 < 100 && i % 400 < 200 { [0; 3] } else { [255; 3] }).collect();
+        let imagem = mapcomposer_comum::mapa::Imagem { largura: 400, altura: 2400, rgb };
+        j.trabalhos += 1;
+        j.enviar.send(Chegada::Imagem(Ok(ImagemAberta { nome: "r.png".into(), caminho: "r.png".into(), niveis: vec![imagem], ppp: Some(100.0), passo: None }))).unwrap();
+        j.receber(&ctx);
+        j.mapa = Some(Arc::new(MapaAberto { caixa: Caixa([0.0, 0.0, 2400.0, 14400.0]), ..crate::abrir::testes::mapa_de_ensaio() }));
+        j.ocultos = Arc::new(vec![false; 3]);
+        j.vez += 1;
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn a_revisao_percorre_as_zonas_desenhadas_e_retoma_se() {
+        let pasta = std::env::temp_dir().join(format!("rafaires-rascunhos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let mut h = a_rever(&pasta);
+        h.key_press(Key::R);
+        h.run_steps(3);
+        let j = h.state().as_ref().unwrap();
+        // Zonas de 40 mm a 100 ppp: 3 colunas por 16 linhas, quase todas em branco.
+        let total = j.revisao.as_ref().unwrap().zonas.len();
+        assert!(total > 2 && total < 10, "{total}");
+        assert!(j.a_assinalar && h.query_by_label("Camadas").is_none());
+        clicar_em(&mut h, "Mapa", egui::vec2(10.0, 10.0));
+        h.event(egui::Event::Text("Falta o muro".into()));
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        h.event(egui::Event::Text("Muro inteiro".into()));
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        h.key_press(Key::Space);
+        h.run_steps(3);
+        let j = h.state_mut().as_mut().unwrap();
+        let p = &j.relatorio.pontos[0];
+        assert_eq!((p.descricao.as_str(), p.como_devia_ser.as_str(), j.revisao.as_ref().unwrap().atual), ("Falta o muro", "Muro inteiro", 1));
+        // Fecha-se o programa sem perguntas, porque o rascunho está em dia.
+        j.guardar_rascunho();
+        assert_eq!(j.em_risco(&Pendente::Sair), [false; 3]);
+        assert!(j.em_risco(&Pendente::FecharRelatorio)[2]);
+
+        let mut h = a_rever(&pasta);
+        h.key_press(Key::R);
+        h.run_steps(3);
+        let j = h.state().as_ref().unwrap();
+        assert_eq!((j.relatorio.pontos.len(), j.revisao.as_ref().unwrap().atual), (1, 1));
+        for _ in 1..total {
+            h.key_press(Key::Space);
+            h.run_steps(3);
+        }
+        let j = h.state_mut().as_mut().unwrap();
+        assert!(j.revisao.is_none() && !j.a_assinalar && j.relatorio.vistas.len() == total);
+        j.fechar_relatorio();
+        assert_eq!(std::fs::read_dir(&pasta).unwrap().count(), 0);
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+
+    #[test]
+    fn o_simbolo_certo_procura_se_pelo_nome() {
+        let mut h = harness();
+        com_imagem(&mut h);
+        abrir_dados(&mut h, "a.omap", MAPA.as_bytes());
+        h.key_press(Key::E);
+        h.run_steps(3);
+        clicar_em(&mut h, "Mapa", egui::vec2(20.0, 30.0));
+        h.get_by_label("Símbolo errado").click();
+        h.run_steps(2);
+        h.get_by_value("Por indicar").click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("ARVORE".into()));
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "515 Muro intransponível").is_none());
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "417 Árvore grande").click();
+        h.run_steps(3);
+        let p = &h.state().as_ref().unwrap().relatorio.pontos[0];
+        assert_eq!((p.tipo, p.simbolo_certo.as_deref()), (TipoDeErro::SimboloErrado, Some("417 Árvore grande")));
     }
 
     #[test]

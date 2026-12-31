@@ -51,6 +51,8 @@ pub struct MapaAberto {
     /// Coordenadas em píxeis de uma imagem com BASE pontos por polegada.
     pub objetos: Vec<ObjetoPronto>,
     pub simbolos: Vec<SimboloUsado>,
+    /// Código e nome de todos os símbolos da norma, usados ou não.
+    pub da_norma: Vec<String>,
     pub cores: Cores,
     pub caixa: Caixa,
     /// Textos do mapa, que não se desenham.
@@ -173,7 +175,11 @@ pub fn preparar(ficheiro: &Ficheiro, nome: String) -> Resultado<MapaAberto> {
     let mut quantos: HashMap<&str, usize> = HashMap::new();
     lidos.iter().for_each(|o| *quantos.entry(&o.codigo).or_default() += 1);
     let mut codigos: Vec<&str> = quantos.keys().copied().collect();
-    codigos.sort_by_key(|c| (c.split('.').map(|n| n.parse().unwrap_or(u32::MAX)).collect::<Vec<_>>(), *c));
+    let ordem = |c: &&str| (c.split('.').map(|n| n.parse().unwrap_or(u32::MAX)).collect::<Vec<_>>(), c.to_string());
+    codigos.sort_by_key(ordem);
+    let mut todos: Vec<&str> = nomes.keys().copied().collect();
+    todos.sort_by_key(ordem);
+    let da_norma = todos.iter().map(|c| format!("{c} {}", nome_em_portugues(nomes[c]))).collect();
     let lugar: HashMap<&str, usize> = codigos.iter().enumerate().map(|(i, c)| (*c, i)).collect();
     let impressas = Conjunto { por_codigo: HashMap::new(), cores: cores_impressas(ficheiro.raiz()), nomes_das_cores: HashMap::new() };
     let cor = |codigo: &str| cor_do_simbolo(&conjunto.por_codigo[codigo]).and_then(|p| impressas.cores.get(&p).copied());
@@ -202,7 +208,7 @@ pub fn preparar(ficheiro: &Ficheiro, nome: String) -> Resultado<MapaAberto> {
     contar_textos(ficheiro.raiz(), &mut textos);
     let norma = norma(ficheiro.raiz()).unwrap_or_default();
     let caixa = objetos.iter().map(|o| o.caixa).fold(Caixa::VAZIA, Caixa::unir);
-    Ok(MapaAberto { nome, norma, escala: ficheiro.escala, objetos, simbolos, cores: Cores::novas(&impressas, &desenhador), caixa, textos, pretos })
+    Ok(MapaAberto { nome, norma, escala: ficheiro.escala, objetos, simbolos, da_norma, cores: Cores::novas(&impressas, &desenhador), caixa, textos, pretos })
 }
 
 fn cor_do_ponto(p: &SimboloPonto) -> Cor {

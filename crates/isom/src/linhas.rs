@@ -428,7 +428,9 @@ pub fn poligonal(l: &[P], tolerancia: f64) -> Anel {
     cortar(l, 0, n, tolerancia, &mut c);
     c.push(n);
     // Um troço minúsculo entre dois longos é o canto arredondado pelo esqueleto.
-    while let Some(k) = (1..c.len().saturating_sub(2)).find(|&k| dist(l[c[k]], l[c[k + 1]]) < 10.0) {
+    // Se a linha volta para trás, é o fundo de um U.
+    let volta = |c: &[usize], k: usize| dot(unit(sub(l[c[k]], l[c[k - 1]])), unit(sub(l[c[k + 2]], l[c[k + 1]]))) < -0.5;
+    while let Some(k) = (1..c.len().saturating_sub(2)).find(|&k| dist(l[c[k]], l[c[k + 1]]) < 10.0 && !volta(&c, k)) {
         c[k] = (c[k] + c[k + 1]) / 2;
         c.remove(k + 1);
     }

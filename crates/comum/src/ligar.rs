@@ -278,6 +278,11 @@ impl Mapa {
 
     /// Liga as linhas destes símbolos cujas pontas se continuam. Devolve quantas ligações fez.
     pub fn juntar(&mut self, codigos: &[&str]) -> usize {
+        self.juntar_ate(codigos, PRECO, EM_FRENTE)
+    }
+
+    /// O mesmo, com o erro que cada ligação pode trazer e o cosseno do maior desvio entre as pontas.
+    pub fn juntar_ate(&mut self, codigos: &[&str], preco: f64, em_frente: f64) -> usize {
         let mut feitas = 0;
         loop {
             let pontas = self.pontas(codigos);
@@ -293,12 +298,12 @@ impl Mapa {
                     if g > INTERVALO * self.mm || pa.codigo != pb.codigo || mesma && pa.caixa.tamanho() < 400.0 {
                         continue;
                     }
-                    let frente = if g < 3.0 { escalar(a.d, b.d) < -EM_FRENTE } else { escalar(a.d, v) > EM_FRENTE * g && escalar(b.d, v) < -EM_FRENTE * g };
+                    let frente = if g < 3.0 { escalar(a.d, b.d) < -em_frente } else { escalar(a.d, v) > em_frente * g && escalar(b.d, v) < -em_frente * g };
                     if !frente {
                         continue;
                     }
                     let ponte = Peca::nova(&self.desenhador, pa.codigo.clone(), pa.simbolo.clone(), Tipo::Linha, vec![ligacao(a, b).to_vec()], 0.0);
-                    if g < JUNTAS || comparador.custo(&ponte).0 < PRECO {
+                    if g < JUNTAS || comparador.custo(&ponte).0 < preco {
                         let voltas = 2.0 - escalar(a.d, vezes(v, 1.0 / g.max(1e-9))) + escalar(b.d, vezes(v, 1.0 / g.max(1e-9)));
                         pares.push((g * (1.0 + voltas), x, y));
                     }
