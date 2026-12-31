@@ -58,6 +58,23 @@ fn um_recorte_converte_so_essa_parte() {
 }
 
 #[test]
+fn so_as_curvas_de_nivel_no_sitio_certo() {
+    let i = imagem("curvas");
+    let saida = i.with_file_name("curvas.omap");
+    let (bem, texto) = correr(&i, &["--ppp", "254", "--modo", "rapido", "--so", "curvas", "--saida", saida.to_str().unwrap()]);
+    assert!(bem, "{texto}");
+    let objetos = mapcomposer_comum::omap::Ficheiro::abrir(&saida).unwrap().objetos(254.0);
+    assert!(objetos.len() == 3 && objetos.iter().all(|o| o.codigo == "101"), "{:?}", objetos.iter().map(|o| (&o.codigo, o.aneis[0].first(), o.aneis[0].last())).collect::<Vec<_>>());
+    // Cada ponto das curvas cai na onda que se desenhou.
+    for v in objetos.iter().flat_map(|o| mapcomposer_comum::geometria::achatar(&o.aneis[0])) {
+        let onda = 20.0 * (v[0] / 40.0).sin();
+        let desvio = [100.0, 160.0, 220.0].iter().map(|a| (v[1] - a - onda).abs()).fold(f64::MAX, f64::min);
+        assert!(desvio < 1.0, "{v:?}: {desvio} px");
+    }
+    std::fs::remove_dir_all(i.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn o_que_nao_faz_sentido_diz_se_logo() {
     let i = imagem("erros");
     for (resto, parte) in [

@@ -1052,8 +1052,8 @@ impl Janela {
     }
 
     pub fn nome_a_gravar(&self) -> String {
-        let zona = self.convertida.as_ref().is_some_and(|c| c.definicoes.zona.is_some());
-        format!("{}{}.ocd", self.nome_da_imagem(), if zona { "-zona" } else { "" })
+        let (zona, curvas) = self.convertida.as_ref().map_or((false, false), |c| (c.definicoes.zona.is_some(), c.definicoes.so_curvas));
+        format!("{}{}{}.ocd", self.nome_da_imagem(), if zona { "-zona" } else { "" }, if curvas { "-curvas" } else { "" })
     }
 
     /// Grava o mapa convertido; a extensão diz o formato.
@@ -1520,6 +1520,17 @@ mod testes {
         h.run_steps(3);
         h.get_by_label_contains("O ficheiro da imagem diz 300 ppp");
         h.get_by_label("64 x 51 mm no papel, 254 x 203 m no terreno");
+    }
+
+    #[test]
+    fn pode_pedir_se_so_as_curvas_de_nivel() {
+        let mut h = harness();
+        com_imagem_e(&mut h, Some(300.0), None);
+        h.key_press(Key::C);
+        h.run_steps(3);
+        h.get_by_label("Só curvas de nível").click();
+        h.run_steps(3);
+        assert!(h.state().as_ref().unwrap().definicoes.so_curvas);
     }
 
     #[test]

@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use mapcomposer_comum::ajuste::Ajuste;
 use mapcomposer_comum::desenho::Janela;
-use mapcomposer_comum::geometria::Caixa;
+use mapcomposer_comum::geometria::{achatar, ao_segmento, Caixa, Ponto};
 use mapcomposer_comum::mapa::Imagem;
-use mapcomposer_comum::omap::{Ficheiro, Resultado};
+use mapcomposer_comum::omap::{Ficheiro, Resultado, Tipo};
 use mapcomposer_comum::reler::Ciclo;
 use mapcomposer_comum::{ocd, progresso, recorte, resolucao};
 
@@ -82,13 +83,17 @@ pub struct Definicoes {
     /// Um rascunho, sem o que mais demora para o que melhora.
     pub rapido: bool,
     pub repasse: Repasse,
-    /// Em píxeis da imagem; sem zona, converte-se a imagem inteira.
+    /// Fica só com as curvas de nível.
+    pub so_curvas: bool,
+    /// O que se faz à imagem do ficheiro antes de a converter.
+    pub ajuste: Ajuste,
+    /// Em píxeis da imagem já ajustada; sem zona, converte-se a imagem inteira.
     pub zona: Option<Janela>,
 }
 
 impl Definicoes {
     pub fn novas(norma: Norma, escala: u32, ppp: f64) -> Self {
-        Definicoes { norma, escala, ppp, rapido: false, repasse: Repasse::da_norma(norma), zona: None }
+        Definicoes { norma, escala, ppp, rapido: false, repasse: Repasse::da_norma(norma), so_curvas: false, ajuste: Ajuste::default(), zona: None }
     }
 }
 
@@ -122,7 +127,31 @@ pub fn descobrir(imagem: &Imagem, escrita: Option<f64>, d: &Definicoes) -> Resul
     Ok((pontos_por_polegada(passo, d.norma, d.escala), "das linhas de norte", String::new()))
 }
 
-/// Converte a imagem e grava o mapa em .omap e em .ocd. Devolve o erro, o número de objetos e um aviso, se houver algum a dar.
+/// Curvas de nível, mestras e auxiliares (101, 102 e 103, e os sinais de declive delas), iguais nas duas normas.
+pub fn e_curva_de_nivel(codigo: &str) -> bool {
+    matches!(codigo.split('.').next(), Some("101" | "102" | "103"))
+}
+
+/// Bocados de curva desenhados por cima de outra maior, que no mapa inteiro o olho não separa, mas que à parte só estorvam.
+fn repetidas(linhas: &[Vec<Ponto>], ppp: f64) -> Vec<bool> {
+    // Mais perto do que isto, em milímetros no papel, os dois traços tocam-se. É uma tolerância deste programa, não um valor da norma.
+    let perto = 0.15 * ppp / 25.4;
+    let caixas: Vec<Caixa> = linhas.iter().map(|l| Caixa::de(l.iter().copied())).collect();
+    let lado = |c: &Caixa| (c.0[2] - c.0[0]).hypot(c.0[3] - c.0[1]);
+    (0..linhas.len()).map(|i| !linhas[i].is_empty() && (0..linhas.len()).any(|j| {
+        lado(&caixas[j]) > lado(&caixas[i]) && caixas[j].alargar(perto).toca(&caixas[i])
+            && linhas[i].iter().all(|&p| linhas[j].windows(2).any(|s| ao_segmento(p, s[0], s[1]) <= perto))
+    })).collect()
+}
+
+/// Tira o que não é curva de nível e os bocados repetidos.
+fn ficar_com_curvas<T>(objetos: &mut Vec<T>, ppp: f64, codigo: impl Fn(&T) -> &str, linha: impl Fn(&T) -> Vec<Ponto>) {
+    objetos.retain(|o| e_curva_de_nivel(codigo(o)));
+    let mut fora = repetidas(&objetos.iter().map(linha).collect::<Vec<_>>(), ppp).into_iter();
+    objetos.retain(|_| !fora.next().unwrap());
+}
+
+/// Converte a imagem, já ajustada, e grava o mapa em .omap e em .ocd. Devolve o erro, o número de objetos e um aviso, se houver algum a dar.
 pub fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64, usize, Option<String>)> {
     let (largura, altura) = (imagem.largura, imagem.altura);
     let lida = com_folga(d, largura, altura);
@@ -139,7 +168,10 @@ pub fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64
     std::fs::write(&simbolos, if d.norma == Norma::Sprint { SPRINT } else { FLORESTA }).map_err(erro)?;
     let (omap, ocad) = (ficheiro(pasta, "omap"), ficheiro(pasta, "ocd"));
     let ciclo = ciclo(d.norma).com(&d.repasse.escrever())?;
-    let nada = || "Não se reconheceu nenhum símbolo. Confirme a norma, a escala e a resolução.".to_string();
+    let nada = || match d.so_curvas {
+        true => "Não se encontraram curvas de nível. Confirme a norma, a escala e a resolução.".to_string(),
+        false => "Não se reconheceu nenhum símbolo. Confirme a norma, a escala e a resolução.".to_string(),
+    };
     match d.norma {
         Norma::Sprint => {
             let mut f = Ficheiro::abrir(&simbolos)?;
@@ -148,6 +180,9 @@ pub fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64
             progresso::etapa("Gravar o mapa", 1.0 - GRAVAR, 1.0);
             if let Some(c) = caixa {
                 objetos = recorte::recortar(objetos, &c);
+            }
+            if d.so_curvas {
+                ficar_com_curvas(&mut objetos, d.ppp, |o| &o.codigo, |o| if o.tipo == Tipo::Linha { o.aneis.iter().flat_map(|a| achatar(a)).collect() } else { Vec::new() });
             }
             if objetos.is_empty() {
                 return Err(nada());
@@ -164,6 +199,9 @@ pub fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64
             progresso::etapa("Gravar o mapa", 1.0 - GRAVAR, 1.0);
             if let Some(caixa) = &caixa {
                 c.recortar(caixa);
+            }
+            if d.so_curvas {
+                ficar_com_curvas(&mut c.objetos, d.ppp, |o| &o.codigo, |o| if let isom::omap::Forma::Linha(a) = &o.forma { isom::curvas::achatar(a) } else { Vec::new() });
             }
             if c.objetos.is_empty() {
                 return Err(nada());
@@ -188,4 +226,24 @@ pub fn entre_linhas(norma: Norma, escala: u32) -> f64 {
 
 pub fn pontos_por_polegada(passo: f64, norma: Norma, escala: u32) -> f64 {
     (passo / entre_linhas(norma, escala) * 25.4 * 10.0).round() / 10.0
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn so_as_curvas_de_nivel_e_os_sinais_delas() {
+        assert!(["101", "101.1", "102", "103", "103.1"].iter().all(|c| e_curva_de_nivel(c)));
+        assert!(["104", "104.1", "105", "1010", "201", "515.9", ""].iter().all(|c| !e_curva_de_nivel(c)));
+    }
+
+    #[test]
+    fn um_bocado_por_cima_de_outra_curva_e_repetido() {
+        let longa: Vec<Ponto> = (0..100).map(|x| [x as f64, 0.0]).collect();
+        let l = [longa.clone(), vec![[20.0, 0.5], [30.0, 0.5]], vec![[20.0, 5.0], [30.0, 5.0]], vec![[95.0, 0.0], [120.0, 0.0]], Vec::new()];
+        assert_eq!(repetidas(&l, 254.0), [false, true, false, false, false]);
+        // Duas iguais não se apagam uma à outra.
+        assert_eq!(repetidas(&[longa.clone(), longa], 254.0), [false, false]);
+    }
 }

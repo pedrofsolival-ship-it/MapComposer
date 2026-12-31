@@ -11,6 +11,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use mapcomposer_comum::ajuste::Ajuste;
 use mapcomposer_comum::desenho::Janela;
 use mapcomposer_comum::omap::Resultado;
 use mapcomposer_comum::{leitura, progresso};
@@ -47,27 +48,34 @@ fn ler_definicoes(a: &[String]) -> Option<Definicoes> {
         "floresta" => Norma::Floresta,
         _ => return None,
     };
-    let (rapido, repasse) = match resto {
-        [] => (false, Repasse::da_norma(norma)),
-        [modo, voltas, zonas, meta, hipoteses, divisoes] => {
-            let n = |t: &String| t.parse::<u32>().ok();
-            (modo == "rapido", Repasse { voltas: n(voltas)?, zonas: n(zonas)?, meta: meta.parse().ok()?, hipoteses: n(hipoteses)?, divisoes: n(divisoes)? })
+    let n = |t: &String| t.parse::<u32>().ok();
+    let mut d = Definicoes { zona, ..Definicoes::novas(norma, escala.parse().ok()?, ppp.parse().ok()?) };
+    if let [modo, voltas, zonas, meta, hipoteses, divisoes, resto @ ..] = resto {
+        d.rapido = modo == "rapido";
+        d.repasse = Repasse { voltas: n(voltas)?, zonas: n(zonas)?, meta: meta.parse().ok()?, hipoteses: n(hipoteses)?, divisoes: n(divisoes)? };
+        if let [conteudo, quartos, proporcao, angulo] = resto {
+            d.so_curvas = conteudo == "curvas";
+            d.ajuste = Ajuste { quartos: quartos.parse().ok()?, proporcao: proporcao.parse().ok()?, angulo: angulo.parse().ok()? };
+        } else if !resto.is_empty() {
+            return None;
         }
-        _ => return None,
-    };
-    Some(Definicoes { norma, escala: escala.parse().ok()?, ppp: ppp.parse().ok()?, rapido, repasse, zona })
+    } else if !resto.is_empty() {
+        return None;
+    }
+    Some(d)
 }
 
-fn escrever_definicoes(d: &Definicoes) -> [String; 10] {
+fn escrever_definicoes(d: &Definicoes) -> [String; 14] {
     let r = &d.repasse;
     [
         if d.norma == Norma::Sprint { "sprint" } else { "floresta" }.into(), d.escala.to_string(), d.ppp.to_string(), escrever_zona(d.zona),
         if d.rapido { "rapido" } else { "final" }.into(),
         r.voltas.to_string(), r.zonas.to_string(), r.meta.to_string(), r.hipoteses.to_string(), r.divisoes.to_string(),
+        if d.so_curvas { "curvas" } else { "tudo" }.into(), d.ajuste.quartos.to_string(), d.ajuste.proporcao.to_string(), d.ajuste.angulo.to_string(),
     ]
 }
 
-/// O processo que converte: IMAGEM PASTA NORMA ESCALA PPP ZONA e, se for preciso, MODO e os cinco ajustes do ciclo.
+/// O processo que converte: IMAGEM PASTA NORMA ESCALA PPP ZONA e, se for preciso, MODO os cinco ajustes do ciclo, CONTEUDO e os três ajustes da imagem.
 pub fn processo(argumentos: Vec<String>) -> std::process::ExitCode {
     // Se a janela se fechar, a entrada acaba e o processo também.
     std::thread::spawn(|| {
@@ -88,6 +96,7 @@ pub fn processo(argumentos: Vec<String>) -> std::process::ExitCode {
         let [imagem, pasta, resto @ ..] = &argumentos[..] else { return Err("Faltam argumentos.".into()) };
         let mut d = ler_definicoes(resto).ok_or("Argumentos inválidos.")?;
         let leitura::Lida { imagem, ppp: escrita, .. } = leitura::abrir(Path::new(imagem))?;
+        let imagem = if d.ajuste == Ajuste::default() { imagem } else { d.ajuste.aplicar(&imagem) };
         let (mut origem, mut duvida) = ("indicada", String::new());
         if d.ppp == 0.0 {
             dizer("P\t0\tVer a resolução");
@@ -247,7 +256,9 @@ mod testes {
     #[test]
     fn as_definicoes_passam_para_o_outro_processo() {
         for zona in [None, Some(Janela { x0: 10, y0: 20, x1: 300, y1: 400 })] {
-            let d = Definicoes { rapido: true, repasse: Repasse { voltas: 7, zonas: 90, meta: 0.25, hipoteses: 3, divisoes: 0 }, zona, ..Definicoes::novas(Norma::Floresta, 7500, 495.3) };
+            let d = Definicoes { rapido: true, repasse: Repasse { voltas: 7, zonas: 90, meta: 0.25, hipoteses: 3, divisoes: 0 }, zona, so_curvas: true,
+                ajuste: Ajuste { quartos: 3, proporcao: 1.025, angulo: -1.3 }, ..Definicoes::novas(Norma::Floresta, 7500, 495.3) };
+            assert_eq!(ler_definicoes(&escrever_definicoes(&d)[..10]), Some(Definicoes { so_curvas: false, ajuste: Ajuste::default(), ..d }));
             assert_eq!(ler_definicoes(&escrever_definicoes(&d)), Some(d));
             assert_eq!(ler_definicoes(&escrever_definicoes(&d)[..4]), Some(Definicoes { zona, ..Definicoes::novas(Norma::Floresta, 7500, 495.3) }));
         }

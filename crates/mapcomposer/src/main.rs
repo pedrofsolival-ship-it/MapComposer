@@ -23,7 +23,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   converter    da imagem ao mapa vetorial, já ajustado. Basta indicar a imagem:
                  mapcomposer converter --imagem mapa.png
                o mapa fica ao lado dela, em mapa-convertido.ocd
-               opcionais: --norma, --escala, --ppp, --modo, --recorte, --saida e, só em mapas de sprint inteiros,
+               opcionais: --norma, --escala, --ppp, --modo, --recorte, --so, --saida e, só em mapas de sprint inteiros,
                --passos, --ciclo, --simbolos, --tramas, --comparacao, --desenho, --zonas, --relatorio
   pasta        converte todas as imagens PNG e JPEG de uma pasta, uma a uma, em .ocd (mapas de sprint, ISSprOM)
                --pasta; opcionais: --modo, --ppp, --saida (pasta), --simbolos, --repetir sim
@@ -40,6 +40,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
   --escala N             na floresta: 15000 (por omissão), 10000, 7500, 5000 ou 4000
   --ppp N                resolução da imagem, em pontos por polegada; em converter e em pasta, sem ela, usa-se a que o
                          ficheiro diz ou a que se calcula pelas linhas de norte
+  --so curvas            grava só as curvas de nível (101, 102 e 103)
   --simbolos FICHEIRO    conjunto de símbolos ISSprOM do OpenOrienteering Mapper (.omap); por omissão, o que o conversor traz
   --modo MODO            em converter e em pasta: rapido (rascunho, cerca de metade do tempo) ou final (por omissão)
   --tramas FICHEIRO      PNG a criar com os pontos e as riscas das tramas a branco
@@ -72,7 +73,7 @@ const AJUDA: &str = "Uso: mapcomposer COMANDO [opções]
 /// Opções que cada comando aceita.
 fn aceites(comando: &str) -> &'static [&'static str] {
     match comando {
-        "converter" => &["imagem", "norma", "escala", "ppp", "modo", "saida", "recorte", "simbolos", "tramas", "passos", "ciclo", "comparacao", "desenho", "zonas", "relatorio"],
+        "converter" => &["imagem", "norma", "escala", "ppp", "modo", "saida", "recorte", "so", "simbolos", "tramas", "passos", "ciclo", "comparacao", "desenho", "zonas", "relatorio"],
         "pasta" => &["pasta", "modo", "ppp", "saida", "simbolos", "repetir"],
         "reconhecer" => &["imagem", "ppp", "simbolos", "tramas", "saida"],
         "acertar" => &["mapa", "imagem", "ppp", "ignorar", "recorte", "imagem-recortada", "passos", "ciclo", "saida", "comparacao", "desenho", "zonas", "relatorio"],
@@ -181,17 +182,22 @@ fn converter(mut o: Opcoes) -> Resultado<()> {
         "rapido" => true,
         m => return Err(format!("--modo tem de ser rapido ou final, e não {m}.")),
     };
+    let so_curvas = match o.opcional("so") {
+        None => false,
+        Some("curvas") => true,
+        Some(t) => return Err(format!("--so tem de ser curvas, e não {t}.")),
+    };
     // As opções que mostram o trabalho passo a passo só existem no conversor de sprint, com a imagem inteira.
-    let simples = norma == Norma::Floresta || o.opcional("recorte").is_some();
+    let simples = norma == Norma::Floresta || o.opcional("recorte").is_some() || so_curvas;
     if let Some(n) = ["simbolos", "tramas", "passos", "ciclo", "comparacao", "desenho", "zonas", "relatorio"].iter().find(|n| simples && o.opcional(n).is_some()) {
-        return Err(format!("--{n} só serve para mapas de sprint e com a imagem inteira."));
+        return Err(format!("--{n} só serve para mapas de sprint inteiros, com todos os símbolos."));
     }
     let caminho = PathBuf::from(o.obrigatoria("imagem")?);
     let lida = leitura::abrir(&caminho)?;
     if let Some([x, y]) = lida.esticada {
         println!("O ficheiro diz {x} ppp de lado e {y} de alto: a imagem foi esticada para ficar com as proporções certas.");
     }
-    let mut d = Definicoes { rapido, ..Definicoes::novas(norma, escala, 0.0) };
+    let mut d = Definicoes { rapido, so_curvas, ..Definicoes::novas(norma, escala, 0.0) };
     d.zona = o.opcional("recorte").map(|t| ler_recorte(t, &lida.imagem)).transpose()?;
     d.ppp = if o.opcional("ppp").is_some() {
         o.ppp()?

@@ -53,8 +53,8 @@ impl Pasta {
 
 /// Como o resumo distingue conversões que não se substituem umas às outras.
 fn modo(d: &Definicoes) -> String {
-    let modo = if d.rapido { "rapido" } else { "final" };
-    if d.norma == Norma::Sprint { modo.into() } else { format!("{modo}, floresta 1:{}", d.escala) }
+    let modo = format!("{}{}", if d.rapido { "rapido" } else { "final" }, if d.so_curvas { ", so curvas de nivel" } else { "" });
+    if d.norma == Norma::Sprint { modo } else { format!("{modo}, floresta 1:{}", d.escala) }
 }
 
 fn mapas(n: usize) -> String {
@@ -125,7 +125,7 @@ impl Janela {
 
     fn converter_pasta(&mut self, o: &OpcoesDaPasta) {
         let ppp = if o.descobrir { 0.0 } else { self.definicoes.ppp };
-        let definicoes = Definicoes { ppp, zona: None, ..self.definicoes };
+        let definicoes = Definicoes { ppp, zona: None, ajuste: Default::default(), ..self.definicoes };
         match Lote::abrir(&o.caminho, None, &modo(&definicoes), o.repetir) {
             Ok(lote) => {
                 let estados = lote.mapas.iter().map(|m| if m.ja_feito { Estado::JaFeito } else { Estado::Espera }).collect();
@@ -353,6 +353,9 @@ pub(super) fn campos_da_norma(ui: &mut egui::Ui, d: &mut Definicoes) {
         ui.radio_value(&mut d.rapido, false, "Final").on_hover_text("O melhor resultado");
         ui.radio_value(&mut d.rapido, true, "Rápido").on_hover_text("Um rascunho, em menos tempo e com um pouco mais de erro");
     });
+    ui.end_row();
+    ui.label("Conteúdo");
+    ui.checkbox(&mut d.so_curvas, "Só curvas de nível").on_hover_text("Lê o mapa todo na mesma, mas grava só as curvas de nível (símbolos 101, 102 e 103)");
     ui.end_row();
 }
 

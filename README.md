@@ -51,6 +51,7 @@ O mapa fica ao lado da imagem, em `mapa-convertido.ocd`. A resolução é a que 
 | `--ppp 500` | resolução da imagem | descobre-se |
 | `--modo rapido` | rascunho, em menos tempo | `final` |
 | `--recorte 100,50,800,600` | converte só esta parte: canto, largura e altura, em píxeis | a imagem inteira |
+| `--so curvas` | grava só as curvas de nível (101, 102 e 103) | todos os símbolos |
 | `--saida mapa.omap` | `.ocd` ou `.omap` | `mapa-convertido.ocd` |
 
 São aceites PNG e JPEG. A imagem original nunca é alterada. Se os píxeis não forem quadrados (resoluções diferentes de lado e de alto), a imagem é esticada em memória para ficar com as proporções certas; se o EXIF disser que está deitada, é posta de pé.
