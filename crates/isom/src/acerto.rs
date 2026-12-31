@@ -456,6 +456,9 @@ pub fn acertar(ficheiro: &str, imagem: &Imagem, (tramas, linhas): (&Mascara, &Ma
             't' => {
                 let mexidos = m.unir_tracos(&["103"]);
                 eprintln!("  curvas auxiliares unidas: {}", mexidos.len());
+                // Uma curva auxiliar é uma só linha: vale mais inteira, com uma falha um pouco fora do sítio, do que aos traços.
+                let mexidos = m.unir_tracos_ate(&["103"], 0.9 * unidade, 0.3 * unidade, 0.06 * unidade * unidade);
+                eprintln!("  unidas com mais folga: {}", mexidos.len());
             }
             'k' => {
                 let mm = |v: f64| v * unidade / m.mm;

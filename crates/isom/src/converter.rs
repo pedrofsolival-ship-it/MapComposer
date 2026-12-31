@@ -102,6 +102,29 @@ fn separar_vizinhas(tinta: &Grelha<f32>, meia_largura: f64) -> Mascara {
     m
 }
 
+/// Entre duas linhas pretas a um píxel uma da outra, o papel fica cinzento e passa por preto. É papel o que for mais claro
+/// do que o preto que tem dos dois lados.
+fn abrir_intervalos(tinta: &mut Grelha<f32>, img: &Imagem) {
+    const ALCANCE: i64 = 4;
+    let (w, h) = (img.w as i64, img.h as i64);
+    let luz = img.mapa(|c| c.iter().map(|&v| v as i32).sum::<i32>() / 3);
+    let vales: Vec<usize> = (0..tinta.v.len()).into_par_iter().filter(|&p| {
+        if tinta.v[p] < 0.3 || luz.v[p] < 70 {
+            return false;
+        }
+        let (x, y) = (p as i64 % w, p as i64 / w);
+        let escuro = |dx: i64, dy: i64| (1..=ALCANCE).any(|k| {
+            let (a, b) = (x + k * dx, y + k * dy);
+            a >= 0 && b >= 0 && a < w && b < h && luz.v[(b * w + a) as usize] < luz.v[p] - 60
+        });
+        [(1, 0), (0, 1)].iter().any(|&(dx, dy)| escuro(dx, dy) && escuro(-dx, -dy))
+    }).collect();
+    for p in vales {
+        // Sem tinta nenhuma: a largura de cada linha mede-se até onde ela acaba.
+        tinta.v[p] = 0.0;
+    }
+}
+
 /// Colunas à mesma distância umas das outras: a primeira que cabe na imagem e a distância, se três ou mais o confirmarem.
 fn colunas_iguais(xs: &[f64], largura: f64) -> Option<(f64, f64)> {
     let bate = |x0: f64, d: f64| xs.iter().filter(|&&x| ((x - x0) / d - ((x - x0) / d).round()).abs() * d < 2.5).count();
@@ -555,6 +578,11 @@ impl<'a> Conversor<'a> {
             self.objetos.extend(areas::objetos("310", p.areas));
             self.tramas = self.tramas.ou_tambem(&p.mascara);
             pantano = pantano.ou_tambem(&p.mascara);
+        } else {
+            let (areas, tracos) = self.pantanos_sem_trama(&sobre_azul.ou_tambem(&pantano));
+            self.objetos.extend(areas::objetos("310", areas));
+            self.tramas = self.tramas.ou_tambem(&dilatar(&tracos, 1.5));
+            pantano = pantano.ou_tambem(&dilatar(&tracos, 1.5));
         }
 
         // Zona de acesso proibido, a roxo.
@@ -580,6 +608,54 @@ impl<'a> Conversor<'a> {
         self.castanho();
         self.azul(&pantano, &azul);
         self.preto();
+    }
+
+    /// Pântanos indistintos (310) pequenos de mais para se medir a trama no mapa: grupos de traços azuis deitados, em
+    /// várias filas. Devolve as áreas e os traços.
+    fn pantanos_sem_trama(&self, tapa: &Mascara) -> (Vec<Vec<Anel>>, Mascara) {
+        let u = self.u;
+        // Um traço a cavalo em duas filas de píxeis fica com meia tinta em cada uma: conta o tom, e não a cor cheia.
+        let azulado = self.limpa.mapa(|c| {
+            let [r, g, b] = c.map(|v| v as i32);
+            b > r + 35 && b * 5 > g * 4
+        });
+        let deitados: Vec<Mancha> = manchas(&azulado.menos(tapa), true).0.into_iter()
+            .filter(|k| (k.altura() as f64) < 0.3 * u && (k.largura() as f64) < 1.2 * u && k.largura() > 2 * k.altura())
+            .collect();
+        let perto = |a: &Mancha, b: &Mancha| {
+            let vao = |a0: usize, a1: usize, b0: usize, b1: usize| a0.max(b0) as f64 - a1.min(b1) as f64;
+            vao(a.x0, a.x1, b.x0, b.x1) < 0.6 * u && vao(a.y0, a.y1, b.y0, b.y1) < 0.6 * u
+        };
+        let (mut areas, mut tracos) = (vec![], self.vazia());
+        let mut visto = vec![false; deitados.len()];
+        for i in 0..deitados.len() {
+            if std::mem::replace(&mut visto[i], true) {
+                continue;
+            }
+            let mut grupo = vec![i];
+            let mut n = 0;
+            while let Some(&a) = grupo.get(n) {
+                n += 1;
+                for b in 0..deitados.len() {
+                    if !visto[b] && perto(&deitados[a], &deitados[b]) {
+                        visto[b] = true;
+                        grupo.push(b);
+                    }
+                }
+            }
+            let altura = grupo.iter().map(|&k| deitados[k].y1).max().unwrap() - grupo.iter().map(|&k| deitados[k].y0).min().unwrap();
+            if grupo.len() < 3 || (altura as f64) < 0.5 * u {
+                continue;
+            }
+            let mut m = self.vazia();
+            grupo.iter().flat_map(|&k| &deitados[k].pixeis).for_each(|&p| m.v[p as usize] = true);
+            tracos = tracos.ou_tambem(&m);
+            let cheio = fecho(&m, 0.45 * u).mapa(|x| x as u8 as f32);
+            areas.extend(vetorizar(&cheio, 0.1 * u * u, &CONTORNO).into_iter().map(|z| {
+                z.iter().take(1).map(|a| envolver(&reamostrar(&achatar(a), 1.0), 0.2 * u).into_iter().map(no).collect()).collect()
+            }));
+        }
+        (areas, tracos)
     }
 
     /// Limites da vegetação a verde-escuro (416.1): filas de traços pequenos, mais escuros do que o verde cheio.
@@ -1149,6 +1225,7 @@ impl<'a> Conversor<'a> {
         let mut tinta = self.t.cobertura(&[Preto]);
         // O verde-escuro dos limites já está desenhado.
         tinta.v.iter_mut().zip(&self.escuros.v).filter(|(_, &e)| e).for_each(|(t, _)| *t = 0.0);
+        abrir_intervalos(&mut tinta, &self.limpa);
         let por_cima = self.vazia();
         let minimo = 0.3 * tinta.h as f64;
         self.linhas_de_norte(&mut tinta, &por_cima, "601.1", minimo);
@@ -1448,7 +1525,9 @@ if let Some(eixo) = ponte(&k, m.w, u) {
         let sitios = d.marcas(codigo, &base);
         let longe = |p: P, v: &[P]| v.iter().map(|&q| dist(p, q)).fold(f64::MAX, f64::min);
         let erradas = marcas.iter().filter(|&&p| longe(p, &sitios) > 0.12 * self.u).count();
-        if !volta && matches!(codigo, "513" | "515") && erradas > 0 {
+        // Numa vedação basta um ponto de traço, que recomeça a contagem dos dentes: a linha continua inteira.
+        let vedacao = matches!(codigo, "516" | "518");
+        if !volta && (matches!(codigo, "513" | "515") && erradas > 0 || vedacao && erradas > 2) {
             let mut s: Vec<f64> = marcas.iter().map(|&p| onde_na_linha(&q, p)).collect();
             s.sort_by(f64::total_cmp);
             let total = comprimento(&q);
@@ -1458,7 +1537,11 @@ if let Some(eixo) = ponte(&k, m.w, u) {
                     let passo = dist(base[i - 1].p, base[i].p);
                     if ate + passo > x {
                         if x - ate > 3.0 && ate + passo - x > 3.0 {
-                            base.insert(i, no(ponto_em(&q, x)));
+                            let mut novo = no(ponto_em(&q, x));
+                            if vedacao {
+                                novo.m |= TRACO;
+                            }
+                            base.insert(i, novo);
                         }
                         break;
                     }
@@ -1479,6 +1562,9 @@ if let Some(eixo) = ponte(&k, m.w, u) {
         const OBJETO: f64 = 6.0;
         let melhor_troco = |a: &[No]| {
             let mut com = a.to_vec();
+            // Nas pontas a contagem já começa.
+            com[0].m &= !TRACO;
+            com[a.len() - 1].m &= !TRACO;
             marcar_cantos(&mut com);
             // Cada canto marcado recomeça a contagem: marcam-se só os que põem os dentes no sítio.
             let cantos: Vec<usize> = (0..com.len()).filter(|&i| com[i].m & TRACO != 0).collect();
@@ -1857,6 +1943,18 @@ if let Some(eixo) = ponte(&k, m.w, u) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_papel_entre_duas_linhas_pretas_nao_e_tinta() {
+        // Duas linhas com um intervalo cinzento, e outra com a orla cinzenta só de um lado.
+        let cor = |y: usize| match y { 10..=13 | 16..=21 | 40..=43 => [0u8; 3], 14 | 15 | 44 | 45 => [143; 3], _ => [255; 3] };
+        let img = Grelha { w: 30, h: 60, v: (0..30 * 60).map(|p| cor(p / 30)).collect() };
+        let mut tinta = img.mapa(|c| if c[0] < 200 { 1f32 } else { 0.0 });
+        abrir_intervalos(&mut tinta, &img);
+        let coluna: Vec<usize> = (0..60).filter(|&y| tinta.em(15, y) > 0.5).collect();
+        let certa: Vec<usize> = (10..14).chain(16..22).chain(40..46).collect();
+        assert_eq!(coluna, certa);
+    }
 
     #[test]
     fn so_a_cruz_verde_e_uma_cruz() {
