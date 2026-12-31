@@ -555,6 +555,11 @@ impl<'a> Conversor<'a> {
             self.objetos.extend(areas::objetos("310", p.areas));
             self.tramas = self.tramas.ou_tambem(&p.mascara);
             pantano = pantano.ou_tambem(&p.mascara);
+        } else {
+            let (areas, tracos) = self.pantanos_sem_trama(&sobre_azul.ou_tambem(&pantano));
+            self.objetos.extend(areas::objetos("310", areas));
+            self.tramas = self.tramas.ou_tambem(&dilatar(&tracos, 1.5));
+            pantano = pantano.ou_tambem(&dilatar(&tracos, 1.5));
         }
 
         // Zona de acesso proibido, a roxo.
@@ -580,6 +585,54 @@ impl<'a> Conversor<'a> {
         self.castanho();
         self.azul(&pantano, &azul);
         self.preto();
+    }
+
+    /// Pântanos indistintos (310) pequenos de mais para se medir a trama no mapa: grupos de traços azuis deitados, em
+    /// várias filas. Devolve as áreas e os traços.
+    fn pantanos_sem_trama(&self, tapa: &Mascara) -> (Vec<Vec<Anel>>, Mascara) {
+        let u = self.u;
+        // Um traço a cavalo em duas filas de píxeis fica com meia tinta em cada uma: conta o tom, e não a cor cheia.
+        let azulado = self.limpa.mapa(|c| {
+            let [r, g, b] = c.map(|v| v as i32);
+            b > r + 35 && b * 5 > g * 4
+        });
+        let deitados: Vec<Mancha> = manchas(&azulado.menos(tapa), true).0.into_iter()
+            .filter(|k| (k.altura() as f64) < 0.3 * u && (k.largura() as f64) < 1.2 * u && k.largura() > 2 * k.altura())
+            .collect();
+        let perto = |a: &Mancha, b: &Mancha| {
+            let vao = |a0: usize, a1: usize, b0: usize, b1: usize| a0.max(b0) as f64 - a1.min(b1) as f64;
+            vao(a.x0, a.x1, b.x0, b.x1) < 0.6 * u && vao(a.y0, a.y1, b.y0, b.y1) < 0.6 * u
+        };
+        let (mut areas, mut tracos) = (vec![], self.vazia());
+        let mut visto = vec![false; deitados.len()];
+        for i in 0..deitados.len() {
+            if std::mem::replace(&mut visto[i], true) {
+                continue;
+            }
+            let mut grupo = vec![i];
+            let mut n = 0;
+            while let Some(&a) = grupo.get(n) {
+                n += 1;
+                for b in 0..deitados.len() {
+                    if !visto[b] && perto(&deitados[a], &deitados[b]) {
+                        visto[b] = true;
+                        grupo.push(b);
+                    }
+                }
+            }
+            let altura = grupo.iter().map(|&k| deitados[k].y1).max().unwrap() - grupo.iter().map(|&k| deitados[k].y0).min().unwrap();
+            if grupo.len() < 3 || (altura as f64) < 0.5 * u {
+                continue;
+            }
+            let mut m = self.vazia();
+            grupo.iter().flat_map(|&k| &deitados[k].pixeis).for_each(|&p| m.v[p as usize] = true);
+            tracos = tracos.ou_tambem(&m);
+            let cheio = fecho(&m, 0.45 * u).mapa(|x| x as u8 as f32);
+            areas.extend(vetorizar(&cheio, 0.1 * u * u, &CONTORNO).into_iter().map(|z| {
+                z.iter().take(1).map(|a| envolver(&reamostrar(&achatar(a), 1.0), 0.2 * u).into_iter().map(no).collect()).collect()
+            }));
+        }
+        (areas, tracos)
     }
 
     /// Limites da vegetação a verde-escuro (416.1): filas de traços pequenos, mais escuros do que o verde cheio.
