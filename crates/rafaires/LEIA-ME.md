@@ -32,7 +32,7 @@ No fim, a barra de baixo diz o tempo, o erro (píxeis diferentes da imagem, sem 
 
 ## Converter uma pasta
 
-1. Carregue em "Converter pasta" e escolha a pasta, ou arraste-a para a janela.
+1. Carregue em "Pasta" e escolha a pasta, ou arraste-a para a janela.
 2. Escolha o tipo de mapa, a escala e o modo, que são iguais para todas as imagens da pasta.
 3. Deixe "Descobrir em cada imagem" ligado, ou desligue-o para indicar a resolução.
 4. Carregue em "Converter". A tabela mostra o andamento de cada mapa; convertem-se dois de cada vez.

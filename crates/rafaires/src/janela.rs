@@ -21,9 +21,11 @@ use crate::relatorio::{DaConversao, DaImagem, Relatorio, TipoDeErro};
 use crate::tema::{self, forte, Icone};
 use crate::vista::Vista;
 
+mod ajustes;
 mod erros;
 mod revisao;
 
+use ajustes::{Edicao, Seguinte};
 use revisao::Revisao;
 mod pasta;
 
@@ -62,6 +64,8 @@ enum Chegada {
     /// O mapa que resultou de uma conversão, com o encaixe certo.
     Convertido(Result<MapaAberto, String>, Encaixe),
     Encaixe(Option<Encaixe>, u64),
+    /// A imagem aberta, com outro ajuste.
+    Ajustada(Box<ImagemAberta>, Seguinte),
 }
 
 /// O último desenho recebido, com as texturas de cada camada.
@@ -95,6 +99,9 @@ pub struct Janela {
     a_selecionar: bool,
     /// Onde começou o retângulo que se está a desenhar.
     ancora: Option<Ponto>,
+    edicao: Edicao,
+    /// Pasta onde se guardam os ajustes de cada imagem; sem ela, não se guardam.
+    pub ajustes: Option<PathBuf>,
     pub conversao: Option<EmCurso>,
     pub convertida: Option<Convertida>,
     gravada: bool,
@@ -198,6 +205,8 @@ impl Janela {
             zona: None,
             a_selecionar: false,
             ancora: None,
+            edicao: Edicao::default(),
+            ajustes: None,
             conversao: None,
             convertida: None,
             gravada: true,
@@ -266,7 +275,8 @@ impl Janela {
         if abrir::e_mapa(&caminho) {
             self.trabalhar(ctx, move || Chegada::Mapa(sem_panico(|| abrir::mapa(&caminho))));
         } else {
-            self.trabalhar(ctx, move || Chegada::Imagem(sem_panico(|| abrir::imagem(&caminho))));
+            let ajustes = self.ajustes.clone();
+            self.trabalhar(ctx, move || Chegada::Imagem(sem_panico(|| abrir::imagem_ajustada(&caminho, ajustes.as_deref()))));
         }
     }
 
@@ -328,12 +338,14 @@ impl Janela {
                         self.largar_relatorio();
                     }
                     self.imagem = Some(Arc::new(i));
-                    self.recuperar_rascunho();
                     self.zona = None;
+                    self.retomar_ajustes();
+                    self.recuperar_rascunho();
                     self.a_selecionar = false;
                     self.enquadrar = true;
                     self.acertar(ctx);
                 }
+                Chegada::Ajustada(i, s) => self.receber_ajustada(ctx, *i, s),
                 Chegada::Convertido(Ok(m), encaixe) => {
                     self.vez += 1;
                     self.ocultos = Arc::new(vec![false; m.simbolos.len()]);
@@ -393,6 +405,9 @@ impl Janela {
 
     /// Onde há papel: a imagem inteira ou, sem ela, o que o mapa ocupa.
     fn papel(&self) -> Caixa {
+        if let (Some(z), true) = (self.zona, self.edicao.recortar && self.imagem.is_some() && !self.a_selecionar && !self.edicao.a_puxar()) {
+            return z;
+        }
         if let Some(i) = &self.imagem {
             return Caixa([0.0, 0.0, i.niveis[0].largura as f64, i.niveis[0].altura as f64]);
         }
@@ -415,6 +430,9 @@ impl Janela {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        if ctx.input_mut(|i| i.consume_shortcut(&atalho(Key::Z))) {
+            self.anular(ctx);
+        }
         let meio = self.painel.map(|v| v / 2.0);
         let livre = self.imagem.is_some() && self.livre();
         let assinalar = self.pode_assinalar();
@@ -434,7 +452,9 @@ impl Janela {
             } else if k(Key::F) {
                 self.enquadrar = true;
             } else if k(Key::Z) && livre {
-                self.a_selecionar = !self.a_selecionar;
+                self.trocar_selecao();
+            } else if k(Key::A) && self.imagem.is_some() {
+                self.trocar_edicao();
             } else if k(Key::C) && livre {
                 self.pedir_opcoes();
             } else if k(Key::E) && assinalar {
@@ -447,6 +467,7 @@ impl Janela {
                 self.zona_anterior();
             } else if k(Key::Escape) {
                 (self.a_selecionar, self.ancora, self.a_assinalar) = (false, None, false);
+                self.largar_ferramenta();
             }
         });
     }
@@ -458,6 +479,12 @@ impl Janela {
         self.a_assinalar &= self.pode_assinalar() && !self.a_selecionar;
         if !self.a_assinalar {
             self.revisao = None;
+        }
+        if self.a_assinalar || self.imagem.is_none() {
+            self.edicao.aberta = false;
+        }
+        if !self.edicao.aberta || !self.livre() {
+            self.largar_ferramenta();
         }
         self.guardar_de_vez_em_quando(&ctx);
         let largados: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -484,7 +511,10 @@ impl Janela {
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.painel_dos_erros(ui));
         }
         // Numa janela estreita ou a rever, o mapa precisa do espaço todo.
-        if !tabela && self.revisao.is_none() && self.painel_lateral && ui.available_width() > 700.0 {
+        if !tabela && self.edicao.aberta {
+            Panel::left("ajustes").default_size(300.0).size_range(230.0..=460.0).resizable(true)
+                .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.painel_dos_ajustes(ui));
+        } else if !tabela && self.revisao.is_none() && self.painel_lateral && ui.available_width() > 700.0 {
             Panel::left("lateral").default_size(300.0).size_range(210.0..=460.0).resizable(true)
                 .frame(egui::Frame::new().fill(tema::PAINEL)).show(ui, |ui| self.lateral(ui));
         }
@@ -530,6 +560,7 @@ impl Janela {
                 if item(ui, self.imagem.is_some() && livre, "Fechar imagem", "") {
                     self.imagem = None;
                     self.zona = None;
+                    self.edicao = Edicao::default();
                     self.vez += 1;
                     self.enquadrar = true;
                 }
@@ -576,7 +607,10 @@ impl Janela {
                     self.alargar();
                 }
                 if item(ui, pronta && self.zona.is_some(), "Largar zona", "") {
-                    self.zona = None;
+                    self.largar_zona();
+                }
+                if item(ui, self.imagem.is_some(), "Ajustar imagem", "A") {
+                    self.trocar_edicao();
                 }
                 if item(ui, pronta, "Converter...", "C") {
                     self.pedir_opcoes();
@@ -629,7 +663,7 @@ impl Janela {
             r.clicked()
         };
         let aberto = self.imagem.is_some() || self.mapa.is_some();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if botao(ui, Icone::Imagem, "Abrir imagem", "Abrir a imagem do mapa (Ctrl+O)", false, true) {
                 self.escolher = Some(Tipo::Imagem);
@@ -643,12 +677,15 @@ impl Janela {
             ui.separator();
             let pronta = self.imagem.is_some() && self.livre();
             if botao(ui, Icone::Zona, "Selecionar zona", "Desenhar um retângulo na imagem, para converter só essa parte (Z)", self.a_selecionar, pronta) {
-                self.a_selecionar = !self.a_selecionar;
+                self.trocar_selecao();
+            }
+            if botao(ui, Icone::Ajustar, "Ajustar", "Endireitar, corrigir proporções, recortar, medir e alinhar, sem mudar o ficheiro (A)", self.edicao.aberta, self.imagem.is_some()) {
+                self.trocar_edicao();
             }
             if botao(ui, Icone::Converter, "Converter", "Converter a zona ou a imagem inteira (C)", false, pronta) {
                 self.pedir_opcoes();
             }
-            if botao(ui, Icone::Pasta, "Converter pasta", "Converter todas as imagens de uma pasta", false, self.livre()) {
+            if botao(ui, Icone::Pasta, "Pasta", "Converter todas as imagens de uma pasta", false, self.livre()) {
                 self.escolher = Some(Tipo::Pasta);
             }
             if botao(ui, Icone::Rever, "Rever mapa", "Percorrer o mapa zona a zona e assinalar os erros (R)", self.revisao.is_some(), self.pode_assinalar()) {
@@ -863,9 +900,18 @@ impl Janela {
             }
         }
         let no_painel = |p: Pos2| [(p.x - area.min.x) as f64 * ppp, (p.y - area.min.y) as f64 * ppp];
-        if self.a_selecionar {
-            let onde = |p: Option<Pos2>| p.map(|p| self.vista.para_mapa(no_painel(p), painel));
+        let vista = self.vista;
+        let para_ecra = move |p: Ponto| {
+            let e = vista.para_ecra(p, painel);
+            area.min + egui::vec2((e[0] / ppp) as f32, (e[1] / ppp) as f32)
+        };
+        let para_mapa = move |p: Pos2| vista.para_mapa([(p.x - area.min.x) as f64 * ppp, (p.y - area.min.y) as f64 * ppp], painel);
+        if self.rato_da_edicao(ui, &r, &camadas, para_mapa, para_ecra) {
+            // A ferramenta ou a pega da zona ficou com o rato.
+        } else if self.a_selecionar {
+            let onde = |p: Option<Pos2>| p.map(|p| vista.para_mapa(no_painel(p), painel));
             if r.drag_started() {
+                self.lembrar();
                 self.ancora = onde(ui.input(|i| i.pointer.press_origin()));
             }
             if let (Some(a), Some(b)) = (self.ancora, onde(r.interact_pointer_pos())) {
@@ -873,12 +919,14 @@ impl Janela {
             }
             if r.drag_stopped() && self.ancora.take().is_some() {
                 self.a_selecionar = false;
+                self.edicao.recortar &= self.zona.is_some();
                 let pequena = |z: &Caixa| z.0[2] - z.0[0] < ZONA_MINIMA || z.0[3] - z.0[1] < ZONA_MINIMA;
                 if self.zona.as_ref().is_none_or(pequena) {
                     self.zona = None;
                     self.a_selecionar = true;
                     self.aviso = "A zona é demasiado pequena. Desenhe um retângulo maior.".into();
                 }
+                self.guardar_ajustes();
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if r.dragged() {
@@ -897,7 +945,7 @@ impl Janela {
             if k != 1.0 {
                 self.vista.ampliar(k, c, painel);
             }
-            if r.double_clicked() && !self.a_assinalar {
+            if r.double_clicked() && !self.a_assinalar && self.edicao.ferramenta.is_none() {
                 self.vista.ampliar(2.0, c, painel);
             }
         }
@@ -921,7 +969,7 @@ impl Janela {
             let p = &d.pedido;
             let fim = [0, 1].map(|e| p.origem[e] + [p.largura, p.altura][e] as f64 / p.ampliacao);
             let onde = Rect::from_min_max(ponto(p.origem), ponto(fim));
-            for c in camadas.rev().filter(|&c| self.camadas[c] && [self.imagem.is_some(), self.mapa.is_some()][c]) {
+            for c in camadas.clone().rev().filter(|&c| self.camadas[c] && [self.imagem.is_some(), self.mapa.is_some()][c]) {
                 let Some(t) = &d.texturas[c] else { continue };
                 let mut limite = area;
                 if sobrepostas && c == 0 && self.camadas[1] && self.mapa.is_some() {
@@ -955,6 +1003,7 @@ impl Janela {
             let z = r.zonas[r.atual].0;
             pintor.rect_stroke(Rect::from_min_max(ponto([z[0], z[1]]), ponto([z[2], z[3]])), 0.0, Stroke::new(1.5, tema::DESTAQUE), egui::StrokeKind::Outside);
         }
+        self.desenhar_edicao(&pintor, &camadas, ponto);
         self.marcadores(&pintor, ponto);
         if let (None, Some(c), false) = (cursor, self.cursor, sobrepostas) {
             // O mesmo sítio, no outro lado.
@@ -973,6 +1022,17 @@ impl Janela {
         let limite = [n.largura as f64, n.altura as f64];
         let c = Caixa([0, 1, 2, 3].map(|i| c.0[i].round().clamp(0.0, limite[i % 2])));
         (c.tamanho() > 0.0).then_some(c)
+    }
+
+    fn trocar_selecao(&mut self) {
+        self.largar_ferramenta();
+        self.a_selecionar = !self.a_selecionar;
+    }
+
+    /// Volta a usar a imagem inteira.
+    fn largar_zona(&mut self) {
+        (self.zona, self.edicao.recortar, self.enquadrar) = (None, false, true);
+        self.guardar_ajustes();
     }
 
     /// Acrescenta à zona um terço do tamanho dela para cada lado.
@@ -1006,6 +1066,7 @@ impl Janela {
             Retangulo { x0, y0, x1, y1 }
         });
         self.definicoes.zona = zona;
+        self.definicoes.ajuste = i.ajuste;
         // Uma resolução só calculada confirma-se antes de converter.
         let confirmar = self.calculada && self.definicoes.norma == Norma::Sprint;
         let pedidas = Definicoes { ppp: if confirmar { 0.0 } else { self.definicoes.ppp }, ..self.definicoes };
@@ -1107,7 +1168,7 @@ impl Janela {
     fn faixa_da_zona(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let ja = self.convertida.as_ref().is_some_and(|c| {
-                c.definicoes.zona.map(|z| Caixa([z.x0, z.y0, z.x1, z.y1].map(|v| v as f64))) == self.zona
+                c.definicoes.zona.map(|z| Caixa([z.x0, z.y0, z.x1, z.y1].map(|v| v as f64))) == self.zona && self.imagem.as_ref().is_some_and(|i| i.ajuste == c.definicoes.ajuste)
             });
             let texto = match (self.zona, &self.imagem) {
                 _ if self.a_selecionar => "Arraste sobre a imagem para desenhar a zona a converter. Esc para desistir.".to_string(),
@@ -1129,12 +1190,10 @@ impl Janela {
                 }
                 if self.zona.is_some() {
                     if ui.button("Largar zona").clicked() {
-                        self.zona = None;
-                        self.enquadrar = true;
+                        self.largar_zona();
                     }
                     if ja && ui.button("Converter imagem inteira").clicked() {
-                        self.zona = None;
-                        self.enquadrar = true;
+                        self.largar_zona();
                         self.pedir_opcoes();
                     }
                     if ui.button("Alargar").on_hover_text("Aumenta a zona um terço para cada lado").clicked() {
@@ -1374,19 +1433,32 @@ pub fn titulo(j: &Janela) -> String {
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::*;
     use crate::abrir::testes::MAPA;
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
 
-    fn harness() -> Harness<'static, Option<Janela>> {
+    pub type H = Harness<'static, Option<Janela>>;
+
+    /// Carrega em a, arrasta até b e larga.
+    pub fn arrastar(h: &mut H, a: Pos2, b: Pos2) {
+        h.event(egui::Event::PointerMoved(a));
+        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(b));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    }
+
+    pub fn harness() -> Harness<'static, Option<Janela>> {
         Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(|ui, j: &mut Option<Janela>| {
             j.get_or_insert_with(|| Janela::nova(ui.ctx())).mostrar(ui);
         }, None)
     }
 
-    fn esperar(h: &mut Harness<'static, Option<Janela>>) {
+    pub fn esperar(h: &mut Harness<'static, Option<Janela>>) {
         for _ in 0..500 {
             h.step();
             if !h.state().as_ref().unwrap().ocupada() {
@@ -1398,7 +1470,7 @@ mod testes {
         h.run_steps(3);
     }
 
-    fn abrir_dados(h: &mut Harness<'static, Option<Janela>>, nome: &str, dados: &[u8]) {
+    pub fn abrir_dados(h: &mut Harness<'static, Option<Janela>>, nome: &str, dados: &[u8]) {
         let c = std::env::temp_dir().join(format!("rafaires-j{}-{:?}-{nome}", std::process::id(), std::thread::current().id()));
         std::fs::write(&c, dados).unwrap();
         let ctx = h.ctx.clone();
@@ -1460,7 +1532,7 @@ mod testes {
         com_imagem_e(h, None, None);
     }
 
-    fn com_imagem_e(h: &mut Harness<'static, Option<Janela>>, ppp: Option<f64>, passo: Option<f64>) {
+    pub fn com_imagem_e(h: &mut Harness<'static, Option<Janela>>, ppp: Option<f64>, passo: Option<f64>) {
         h.run_steps(2);
         let (ctx, j) = (h.ctx.clone(), h.state_mut().as_mut().unwrap());
         let branca = mapcomposer_comum::mapa::Imagem { largura: 1000, altura: 800, rgb: vec![[255; 3]; 800_000] };
@@ -1478,13 +1550,7 @@ mod testes {
         h.run_steps(2);
         let area = h.get_by_label("Imagem").rect();
         let (a, b) = (area.center() - egui::vec2(100.0, 80.0), area.center() + egui::vec2(60.0, 40.0));
-        h.event(egui::Event::PointerMoved(a));
-        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-        h.event(egui::Event::PointerMoved(b));
-        h.run_steps(1);
-        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(3);
+        arrastar(&mut h, a, b);
         let j = h.state().as_ref().unwrap();
         let (z, k) = (j.zona.unwrap(), j.vista.ampliacao);
         assert!(!j.a_selecionar && ((z.0[2] - z.0[0]) * k - 160.0).abs() < 2.0 && ((z.0[3] - z.0[1]) * k - 120.0).abs() < 2.0, "{z:?} {k}");
@@ -1678,7 +1744,7 @@ mod testes {
         assert!(h.state().as_ref().unwrap().erro.is_none());
     }
 
-    fn clicar_em(h: &mut Harness<'static, Option<Janela>>, painel: &str, desvio: Vec2) {
+    pub fn clicar_em(h: &mut Harness<'static, Option<Janela>>, painel: &str, desvio: Vec2) {
         let pos = h.get_by_role_and_label(egui::accesskit::Role::Image, painel).rect().center() + desvio;
         h.event(egui::Event::PointerMoved(pos));
         for pressed in [true, false] {

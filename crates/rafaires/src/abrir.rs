@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use mapcomposer_comum::ajuste::Ajuste;
 use mapcomposer_comum::cores::Cores;
 use mapcomposer_comum::desenho::{Desenhador, Forma};
 use mapcomposer_comum::leitura::{self, Lida};
@@ -14,6 +16,7 @@ use mapcomposer_comum::tramas::Trama;
 use rayon::prelude::*;
 use xmltree::Element;
 
+use crate::guardados::{self, Guardado};
 use crate::nomes::nome_em_portugues;
 
 /// Resolução a que ficam guardadas as formas do mapa.
@@ -31,6 +34,35 @@ pub struct ImagemAberta {
     pub passo: Option<f64>,
     /// As resoluções que o ficheiro dizia, de lado e de alto, se eram diferentes e a imagem foi esticada.
     pub esticada: Option<[f64; 2]>,
+    /// O que a pessoa fez à imagem do ficheiro, já aplicado aos níveis.
+    pub ajuste: Ajuste,
+    /// A imagem do ficheiro, se os níveis já não forem os dela.
+    pub original: Option<Arc<Imagem>>,
+    /// O que estava guardado da última vez que se abriu.
+    pub guardado: Option<Guardado>,
+}
+
+impl ImagemAberta {
+    /// Largura e altura da imagem do ficheiro.
+    pub fn lados_da_original(&self) -> [usize; 2] {
+        let i = self.original.as_deref().unwrap_or(&self.niveis[0]);
+        [i.largura, i.altura]
+    }
+
+    /// A mesma imagem com outro ajuste, sempre calculado a partir da do ficheiro.
+    pub fn com_ajuste(&self, ajuste: Ajuste) -> Self {
+        let original = self.original.clone().unwrap_or_else(|| {
+            let i = &self.niveis[0];
+            Arc::new(Imagem { largura: i.largura, altura: i.altura, rgb: i.rgb.clone() })
+        });
+        let nova = ajuste.aplicar(&original);
+        // Direitas, as linhas de norte podem passar a ver-se.
+        let passo = if self.ppp.is_none() { mapcomposer_comum::resolucao::passo(&nova) } else { None };
+        ImagemAberta {
+            nome: self.nome.clone(), caminho: self.caminho.clone(), niveis: niveis(nova), ppp: self.ppp, passo, esticada: self.esticada,
+            ajuste, original: (ajuste != Ajuste::default()).then_some(original), guardado: self.guardado,
+        }
+    }
 }
 
 pub struct ObjetoPronto {
@@ -81,10 +113,19 @@ pub fn e_relatorio(caminho: &Path) -> bool {
     extensao(caminho) == "json"
 }
 
+/// Abre a imagem com os ajustes que a pessoa lhe tinha feito, se houver uma pasta onde se guardem.
+pub fn imagem_ajustada(caminho: &Path, ajustes: Option<&Path>) -> Resultado<ImagemAberta> {
+    let i = ImagemAberta { guardado: ajustes.and_then(|p| guardados::ler(p, caminho)), ..imagem(caminho)? };
+    Ok(match i.guardado {
+        Some(g) if g.ajuste() != Ajuste::default() => i.com_ajuste(g.ajuste()),
+        _ => i,
+    })
+}
+
 pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
     let Lida { imagem, ppp, esticada } = leitura::abrir(caminho)?;
     let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&imagem) } else { None };
-    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(imagem), ppp, passo, esticada })
+    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(imagem), ppp, passo, esticada, ..Default::default() })
 }
 
 /// A imagem e as metades sucessivas dela.

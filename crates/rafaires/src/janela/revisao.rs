@@ -45,7 +45,7 @@ impl Janela {
         let mapa = Caixa([0, 1, 2, 3].map(|e| m.caixa.0[e] * k + d[e % 2])).alargar(self.encaixe.ppp / 25.4 * 2.0);
         let n = i.niveis.len().min(4) - 1; // uma cópia reduzida chega
         let (copia, f) = (&i.niveis[n], (1u32 << n) as f64);
-        let mut zonas: Vec<Caixa> = self.na_imagem(mapa).map(|a| dividir(a, LADO / 25.4 * self.encaixe.ppp)).unwrap_or_default()
+        let mut zonas: Vec<Caixa> = self.na_imagem(mapa).map(|a| self.no_papel(a)).filter(|a| !a.vazia()).map(|a| dividir(a, LADO / 25.4 * self.encaixe.ppp)).unwrap_or_default()
             .into_iter().filter(|z| desenhada(copia, f, z)).collect();
         // Os títulos e os logótipos ficam para o fim: a imagem tem lá alguma coisa, mas o mapa não.
         let (largura, altura) = (copia.largura, copia.altura);
@@ -63,11 +63,17 @@ impl Janela {
         self.relatorio.zonas = zonas.len();
         let atual = self.por_ver(&zonas).unwrap_or(0);
         self.revisao = Some(Revisao { zonas, atual });
-        (self.a_assinalar, self.a_selecionar, self.ancora, self.zona) = (true, false, None, None);
+        (self.a_assinalar, self.a_selecionar, self.ancora) = (true, false, None);
+        self.zona = self.zona.filter(|_| self.edicao.recortar);
         self.modo = Modo::LadoALado;
         self.camadas = [true; 2];
         self.ir_a_zona = true;
         self.aviso = "Compare os dois lados e carregue em cada erro. Espaço passa à zona seguinte.".into();
+    }
+
+    fn no_papel(&self, c: Caixa) -> Caixa {
+        let p = self.papel().0;
+        Caixa([c.0[0].max(p[0]), c.0[1].max(p[1]), c.0[2].min(p[2]), c.0[3].min(p[3])])
     }
 
     fn por_ver(&self, zonas: &[Caixa]) -> Option<usize> {

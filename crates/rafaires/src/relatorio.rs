@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use eframe::egui::ColorImage;
+use mapcomposer_comum::ajuste::Ajuste;
 use mapcomposer_comum::desenho::{Forma, Janela as Retangulo, Tela, VAZIO};
 use mapcomposer_comum::geometria::{Caixa, Ponto};
 use mapcomposer_comum::omap::Resultado;
@@ -68,17 +69,24 @@ pub struct DaImagem {
     /// Tamanho do ficheiro, para distinguir versões da mesma imagem.
     pub bytes: Option<u64>,
     pub ppp_do_ficheiro: Option<f64>,
+    /// Quartos de volta, proporção e ângulo com que a pessoa pôs a imagem direita, por esta ordem; sem eles, é a do ficheiro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ajuste: Option<[f64; 3]>,
+}
+
+fn do_ajuste(a: &Ajuste) -> Option<[f64; 3]> {
+    (*a != Ajuste::default()).then_some([a.quartos as f64, a.proporcao, a.angulo])
 }
 
 impl DaImagem {
     pub fn de(i: &ImagemAberta) -> Self {
         let n = &i.niveis[0];
-        DaImagem { nome: i.nome.clone(), largura: n.largura, altura: n.altura, bytes: std::fs::metadata(&i.caminho).ok().map(|m| m.len()), ppp_do_ficheiro: i.ppp }
+        DaImagem { nome: i.nome.clone(), largura: n.largura, altura: n.altura, bytes: std::fs::metadata(&i.caminho).ok().map(|m| m.len()), ppp_do_ficheiro: i.ppp, ajuste: do_ajuste(&i.ajuste) }
     }
 
     /// O nome e o tamanho chegam: o ficheiro pode ter sido gravado outra vez.
     pub fn e_a_mesma(&self, o: &DaImagem) -> bool {
-        self.nome == o.nome && self.largura == o.largura && self.altura == o.altura
+        self.nome == o.nome && self.largura == o.largura && self.altura == o.altura && self.ajuste == o.ajuste
     }
 }
 
@@ -105,6 +113,9 @@ pub struct DaConversao {
     pub modo: Option<String>,
     #[serde(default)]
     pub ciclo: Option<String>,
+    /// Gravaram-se só as curvas de nível.
+    #[serde(default)]
+    pub so_curvas: bool,
 }
 
 impl DaConversao {
@@ -116,6 +127,7 @@ impl DaConversao {
             zona_px: d.zona.map(|z| [z.x0, z.y0, z.x1, z.y1]),
             modo: Some(if d.rapido { "rapido" } else { "final" }.into()),
             ciclo: Some(d.repasse.escrever()),
+            so_curvas: d.so_curvas,
         }
     }
 }
@@ -265,7 +277,7 @@ impl Relatorio {
 }
 
 /// O ponto nas coordenadas em que o mapa está guardado.
-fn no_mapa(em: Ponto, e: Encaixe) -> Ponto {
+pub fn no_mapa(em: Ponto, e: Encaixe) -> Ponto {
     // O mapa conta do centro do primeiro píxel; a vista, do canto.
     [0, 1].map(|i| (em[i] - 0.5 - e.desvio[i]) / e.escala())
 }

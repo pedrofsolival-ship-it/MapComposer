@@ -4,7 +4,7 @@
 
 use rayon::prelude::*;
 
-use crate::geometria::Ponto;
+use crate::geometria::{Caixa, Ponto};
 use crate::mapa::Imagem;
 
 /// Primeiro os quartos de volta, depois a proporção e no fim o ângulo.
@@ -98,6 +98,20 @@ impl Ajuste {
             2 => [l - q[0], a - q[1]],
             _ => [l - q[1], q[0]],
         }
+    }
+
+    /// Leva uma caixa desenhada na imagem com este ajuste para a imagem com outro: o centro acompanha o que lá está,
+    /// e os lados trocam ou esticam com ela.
+    pub fn levar_caixa(&self, nova: &Ajuste, c: Caixa, original: [usize; 2]) -> Caixa {
+        let centro = nova.para_ajustada(self.para_original(c.centro(), original), original);
+        let estica = |a: &Ajuste| [0, 1].map(|e| a.esticado(original)[e] / a.em_quartos(original)[e] as f64);
+        let (de, para) = (estica(self), estica(nova));
+        let mut lados = [(c.0[2] - c.0[0]) / de[0], (c.0[3] - c.0[1]) / de[1]];
+        if (self.quartos + nova.quartos) % 2 == 1 {
+            lados.swap(0, 1);
+        }
+        let meio = [lados[0] * para[0] / 2.0, lados[1] * para[1] / 2.0];
+        Caixa([centro[0] - meio[0], centro[1] - meio[1], centro[0] + meio[0], centro[1] + meio[1]])
     }
 
     /// Desfaz o ângulo e a proporção, mas não os quartos de volta.
@@ -212,6 +226,20 @@ mod testes {
             // Nada fica cortado e as margens novas são papel.
             assert_eq!(nova.rgb[0], [255; 3]);
         }
+    }
+
+    #[test]
+    fn uma_caixa_acompanha_a_imagem() {
+        let (de, c) = (Ajuste::default(), Caixa([10.0, 20.0, 50.0, 40.0]));
+        let um = Ajuste { quartos: 1, ..de };
+        assert_eq!(de.levar_caixa(&um, c, [200, 120]).0, [80.0, 10.0, 100.0, 50.0]);
+        assert_eq!(um.levar_caixa(&de, Caixa([80.0, 10.0, 100.0, 50.0]), [200, 120]).0, c.0);
+        assert_eq!(de.levar_caixa(&Ajuste { proporcao: 1.5, ..de }, c, [200, 120]).0, [15.0, 20.0, 75.0, 40.0]);
+        // Com um ângulo, o centro segue a imagem e o tamanho mantém-se.
+        let a = Ajuste { angulo: 5.0, ..de };
+        let r = de.levar_caixa(&a, c, [200, 120]);
+        let p = a.para_ajustada([30.0, 30.0], [200, 120]);
+        assert!((r.centro()[0] - p[0]).abs() < 1e-9 && (r.0[2] - r.0[0] - 40.0).abs() < 1e-9);
     }
 
     #[test]

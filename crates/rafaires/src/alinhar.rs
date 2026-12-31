@@ -28,6 +28,49 @@ impl Encaixe {
     }
 }
 
+/// O que os pares de pontos dizem: quanto a imagem está rodada em relação ao mapa e, depois de a pôr direita, o encaixe.
+#[derive(Clone, Copy, Debug)]
+pub struct PorPares {
+    /// Graus, no sentido dos ponteiros do relógio.
+    pub angulo: f64,
+    pub ppp: f64,
+    /// O maior afastamento de um par, em píxeis da imagem.
+    pub erro: f64,
+    centros: [Ponto; 2],
+}
+
+impl PorPares {
+    /// O encaixe com que o centro dos pontos do mapa cai neste sítio da imagem.
+    pub fn encaixe(&self, centro: Ponto) -> Encaixe {
+        let e = Encaixe::novo(self.ppp);
+        Encaixe { desvio: [0, 1].map(|i| centro[i] - 0.5 - self.centros[1][i] * e.escala()), ..e }
+    }
+
+    pub fn centro_na_imagem(&self) -> Ponto {
+        self.centros[0]
+    }
+}
+
+/// A rotação e a escala que melhor juntam os pontos da imagem (em píxeis, contados do canto) aos do mapa (em unidades BASE), por mínimos quadrados.
+pub fn por_pares(pares: &[[Ponto; 2]]) -> Option<PorPares> {
+    let n = pares.len() as f64;
+    let centros = [0, 1].map(|q| [0, 1].map(|e| pares.iter().map(|p| p[q][e]).sum::<f64>() / n));
+    let [mut a, mut b, mut c] = [0.0; 3];
+    let soltos: Vec<[Ponto; 2]> = pares.iter().map(|p| [0, 1].map(|q| [0, 1].map(|e| p[q][e] - centros[q][e]))).collect();
+    for [i, m] in &soltos {
+        a += i[0] * m[0] + i[1] * m[1];
+        b += i[1] * m[0] - i[0] * m[1];
+        c += m[0] * m[0] + m[1] * m[1];
+    }
+    if pares.len() < 2 || c < 1.0 {
+        return None;
+    }
+    let (s, t) = (a / c, b / c);
+    let erro = soltos.iter().map(|[i, m]| (i[0] - s * m[0] + t * m[1]).hypot(i[1] - t * m[0] - s * m[1])).fold(0.0, f64::max);
+    let ppp = s.hypot(t) * BASE;
+    mapcomposer_comum::leitura::RESOLUCOES.contains(&ppp).then_some(PorPares { angulo: t.atan2(s).to_degrees(), ppp, erro, centros })
+}
+
 /// Quanto as linhas têm de cair em preto, a mais do que por acaso, para o encaixe ser aceite.
 const CERTO: f64 = 0.45;
 const PONTOS: usize = 4000;
@@ -179,6 +222,28 @@ mod testes {
         let rgb = desenhar(&pedido).mapa.unwrap().pixels().iter().map(|c| [c.r(), c.g(), c.b()]).collect();
         let grande = Imagem { largura: 700, altura: 600, rgb };
         ImagemAberta { nome: String::new(), caminho: Default::default(), niveis: niveis(grande), ppp, passo: None, ..Default::default() }
+    }
+
+    #[test]
+    fn os_pares_de_pontos_dao_a_rotacao_e_a_resolucao() {
+        let (sen, cos) = 3f64.to_radians().sin_cos();
+        let k = 250.0 / BASE;
+        let mapa = [[100.0, 100.0], [2100.0, 300.0], [900.0, 1500.0]];
+        let na_imagem = |m: Ponto| [40.0 + k * (m[0] * cos - m[1] * sen), 25.0 + k * (m[0] * sen + m[1] * cos)];
+        let mut pares: Vec<[Ponto; 2]> = mapa.iter().map(|&m| [na_imagem(m), m]).collect();
+        for n in [2, 3] {
+            let r = por_pares(&pares[..n]).unwrap();
+            assert!((r.angulo - 3.0).abs() < 1e-9 && (r.ppp - 250.0).abs() < 1e-9 && r.erro < 1e-9, "{r:?}");
+        }
+        // Um ponto mal posto nota-se.
+        pares[2][0][0] += 30.0;
+        assert!(por_pares(&pares).unwrap().erro > 8.0);
+        // Um par só, ou dois no mesmo sítio, não chegam.
+        assert!(por_pares(&pares[..1]).is_none() && por_pares(&[pares[0], pares[0]]).is_none() && por_pares(&[]).is_none());
+        // Direita, o centro dos pontos do mapa cai no centro dos da imagem.
+        let r = por_pares(&[[[10.5, 20.5], [0.0, 0.0]], [[110.5, 20.5], [600.0, 0.0]]]).unwrap();
+        let e = r.encaixe(r.centro_na_imagem());
+        assert!((e.ppp - 100.0).abs() < 1e-9 && (e.desvio[0] - 10.0).abs() < 1e-9 && (e.desvio[1] - 20.0).abs() < 1e-9, "{e:?}");
     }
 
     #[test]

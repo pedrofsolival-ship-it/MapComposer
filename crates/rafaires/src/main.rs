@@ -6,6 +6,7 @@ mod alinhar;
 mod arranque;
 mod conversao;
 mod desenhar;
+mod guardados;
 mod janela;
 mod nomes;
 mod relatorio;
@@ -82,11 +83,11 @@ fn main() -> std::process::ExitCode {
     arranque::abrir(std::env::args_os().skip(1).collect(), janela_do_programa)
 }
 
-/// Onde os relatórios por acabar se guardam sozinhos, na conta de quem usa o computador.
-fn pasta_dos_rascunhos() -> Option<std::path::PathBuf> {
+/// Onde os relatórios por acabar e os ajustes das imagens se guardam sozinhos, na conta de quem usa o computador.
+fn pasta_do_programa() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
         .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-    Some(base.join("Rafaires").join("relatorios"))
+    Some(base.join("Rafaires"))
 }
 
 fn janela_do_programa(opcoes: eframe::NativeOptions, ficheiros: Vec<std::ffi::OsString>) -> eframe::Result {
@@ -98,7 +99,8 @@ fn janela_do_programa(opcoes: eframe::NativeOptions, ficheiros: Vec<std::ffi::Os
     }
     eframe::run_native("Rafaires", eframe::NativeOptions { viewport: ecra, ..opcoes }, Box::new(move |cc| {
         let mut janela = Janela::nova(&cc.egui_ctx);
-        janela.rascunhos = pasta_dos_rascunhos();
+        janela.rascunhos = pasta_do_programa().map(|p| p.join("relatorios"));
+        janela.ajustes = pasta_do_programa().map(|p| p.join("ajustes"));
         ficheiros.into_iter().for_each(|f| janela.abrir(&cc.egui_ctx, f.into()));
         Ok(Box::new(Programa { janela, titulo: String::new(), vezes: 0 }))
     }))
