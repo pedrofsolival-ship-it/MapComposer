@@ -32,29 +32,29 @@ Hipótese excluída: as medidas da grelha no `.ocd` (`g` e `d` do registo 1039) 
 Cada tarefa acaba com os testes todos aprovados e um commit.
 
 ### Prioridade 1: execução
-- [ ] **1.1** Linha de comandos: validar tudo antes de começar (D1 a D5). *Feito quando* cada caso da tabela der uma mensagem em português e código de saída 1, em menos de um segundo.
+- [x] **1.1** Linha de comandos: validar tudo antes de começar (D1 a D5). *Feito quando* cada caso da tabela der uma mensagem em português e código de saída 1, em menos de um segundo. (commit c827a69)
 
 ### Prioridade 2: dimensões
-- [ ] **2.1** Um só leitor de imagens para os dois programas, com a resolução horizontal e vertical, o EXIF e a rotação (D6, D7). *Feito quando* houver testes com PNG de 254 x 127 ppp, JPEG com EXIF e JPEG rodado.
-- [ ] **2.2** A resolução que a pessoa corrige mantém-se, e os limites são os mesmos em todo o lado (D8, D9).
-- [ ] **2.3** Tamanho em milímetros no papel e metros no terreno, na zona e nas opções (D10).
+- [x] **2.1** Um só leitor de imagens para os dois programas, com a resolução horizontal e vertical, o EXIF e a rotação (D6, D7). *Feito quando* houver testes com PNG de 254 x 127 ppp, JPEG com EXIF e JPEG rodado. (commit 18d76cf)
+- [x] **2.2** A resolução que a pessoa corrige mantém-se, e os limites são os mesmos em todo o lado (D8, D9). (commit 18d76cf)
+- [x] **2.3** Tamanho em milímetros no papel e metros no terreno, na zona e nas opções (D10). (commit 18d76cf)
 
 ### Prioridade 3: entraves
-- [ ] **3.1** `mapcomposer converter --imagem mapa.png` chega: resolução descoberta, símbolos incluídos, saída ao lado da imagem, e `--norma floresta` em vez de um segundo programa com argumentos por ordem.
-- [ ] **3.2** Abrir um `.ocd` abre o `.omap` com o mesmo nome, se existir, em vez de dar só um erro.
-- [ ] **3.3** Medir a resolução na imagem com dois pontos e uma distância conhecida.
+- [x] **3.1** `mapcomposer converter --imagem mapa.png` chega: resolução descoberta, símbolos incluídos, saída ao lado da imagem, e `--norma floresta` em vez de um segundo programa com argumentos por ordem. (commit 84182d3)
+- [x] **3.2** Abrir um `.ocd` abre o `.omap` com o mesmo nome, se existir, em vez de dar só um erro. (commit bf39d83)
+- [x] **3.3** Medir a resolução na imagem com dois pontos e uma distância conhecida. (commit 23df554)
 
 ### Prioridade 4: edição gráfica
 Nunca se altera o ficheiro original: guarda-se a lista de ajustes, e a imagem ajustada refaz-se a partir dele.
-- [ ] **4.1** Ajustes da imagem (módulo sem janela): quartos de volta, ângulo fino e proporção; o conversor aplica os mesmos.
-- [ ] **4.2** Janela: endireitar por uma linha, proporções, repor o original.
-- [ ] **4.3** Recorte não destrutivo: arrastar os lados e os cantos da área, medidas, esconder o que fica de fora.
-- [ ] **4.4** Alinhar o mapa com a imagem por pares de pontos.
-- [ ] **4.5** Guardar os ajustes e retomá-los ao abrir a mesma imagem.
+- [x] **4.1** Ajustes da imagem (módulo sem janela): quartos de volta, ângulo fino e proporção; o conversor aplica os mesmos. (commit 972e263 e 23df554)
+- [x] **4.2** Janela: endireitar por uma linha, proporções, repor o original. (commit 23df554)
+- [x] **4.3** Recorte não destrutivo: arrastar os lados e os cantos da área, medidas, esconder o que fica de fora. (commit 23df554)
+- [x] **4.4** Alinhar o mapa com a imagem por pares de pontos. (commit 23df554)
+- [x] **4.5** Guardar os ajustes e retomá-los ao abrir a mesma imagem. (commit 23df554)
 
 ### Prioridade 5: conversão, a começar pelas curvas de nível
 O conversor completo já existe. O que falta para o que se pediu:
-- [ ] **5.1** Converter só as curvas de nível. *Feito quando* um mapa conhecido, desenhado e convertido, devolver as curvas no sítio, e o `.ocd` abrir no OpenOrienteering Mapper.
+- [x] **5.1** Converter só as curvas de nível. *Feito quando* um mapa conhecido, desenhado e convertido, devolver as curvas no sítio, e o `.ocd` abrir no OpenOrienteering Mapper. (commit d692d6e)
 
 ### Fim
 - [ ] **6.1** `RELATORIO_NOTURNO.md`, `README.md` e `LEIA-ME.md` em dia.
@@ -70,3 +70,7 @@ O conversor completo já existe. O que falta para o que se pediu:
 
 - Sem push e sem pull request, como pedido. Também não se copiou o trabalho para fora do repositório.
 - As skills que pedem aprovação do desenho foram seguidas sem essa pausa; o desenho é este documento.
+- A 5.1 foi escrita antes de acabar a prioridade 4, porque mexia na mesma linha de argumentos do conversor que a 4.1. O resto seguiu a ordem pedida.
+- A opção "só curvas de nível" lê o mapa todo e grava só as curvas. Ler só o castanho seria mais rápido, mas sem os muros, os caminhos e as escarpas por perto o programa confundia-os com curvas.
+- Uma curva repetida por cima de outra (traços a tocar-se, a menos de 0,15 mm) sai do resultado. Os 0,15 mm são uma tolerância do programa, não um valor da norma.
+- Os ajustes guardam-se na pasta de dados do Rafaires, ao lado dos relatórios de erros que já lá ficavam, e não junto da imagem.

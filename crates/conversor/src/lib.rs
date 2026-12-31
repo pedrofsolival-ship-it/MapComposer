@@ -210,7 +210,7 @@ pub fn converter(imagem: Imagem, d: &Definicoes, pasta: &Path) -> Resultado<(f64
             isom::omap::gravar(&raiz, &omap)?;
             let certa = c.modelo.para_ocad(&c.objetos, meio, false)?;
             ocd::gravar(certa.as_ref().unwrap_or(&raiz), &ocad)?;
-            let aviso = certa.is_none().then(|| "No ficheiro .ocd, as riscas e os pontos das áreas podem ficar um pouco deslocados.".into());
+            let aviso = (certa.is_none() && !d.so_curvas).then(|| "No ficheiro .ocd, as riscas e os pontos das áreas podem ficar um pouco deslocados.".into());
             Ok((c.erro, c.objetos.len(), aviso))
         }
     }
