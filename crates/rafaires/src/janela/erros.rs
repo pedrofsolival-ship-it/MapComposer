@@ -33,7 +33,9 @@ impl Janela {
     /// Onde o relatório desta imagem se guarda sozinho.
     fn rascunho(&self) -> Option<PathBuf> {
         let i = self.relatorio.imagem.as_ref()?;
-        Some(self.rascunhos.as_ref()?.join(format!("{}-{}x{}-erros.json", i.nome, i.largura, i.altura)))
+        // Os pontos só valem para a imagem com o mesmo ajuste.
+        let ajuste = i.ajuste.map_or(String::new(), |[q, p, a]| format!("-{q}_{p:.4}_{a:.3}"));
+        Some(self.rascunhos.as_ref()?.join(format!("{}-{}x{}{ajuste}-erros.json", i.nome, i.largura, i.altura)))
     }
 
     pub(super) fn guardar_rascunho(&mut self) {
@@ -82,6 +84,11 @@ impl Janela {
         let r = Relatorio::abrir(caminho).and_then(|r| {
             let aberta = self.imagem.as_ref().map(|i| DaImagem::de(i));
             match (&r.imagem, aberta) {
+                (Some(dele), Some(aberta)) if dele.nome == aberta.nome && dele.bytes == aberta.bytes && dele.ajuste != aberta.ajuste => Err(format!("O relatório foi feito com a imagem \
+                    ajustada de outra maneira: {}. Ponha-a assim no painel \"Ajustar imagem\" e abra-o outra vez.", match dele.ajuste {
+                        None => "tal como está no ficheiro".to_string(),
+                        Some([q, p, a]) => format!("{q} quartos de volta à direita, largura / altura de {} % e ângulo de {}°", decimal(p * 100.0, 1), decimal(a, 2)),
+                    })),
                 (Some(dele), Some(aberta)) if !dele.e_a_mesma(&aberta) => Err(format!("O relatório é da imagem {} ({} x {} px), e está aberta a {} ({} x {} px).\n\
                     Abra primeiro a imagem do relatório.", dele.nome, dele.largura, dele.altura, aberta.nome, aberta.largura, aberta.altura)),
                 _ => Ok(r),

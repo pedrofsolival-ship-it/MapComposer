@@ -1654,6 +1654,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "mapcomposer-comum",
+ "mapcomposer-conversor",
  "mapcomposer-issprom",
 ]
 
@@ -1664,6 +1665,15 @@ dependencies = [
  "image",
  "rayon",
  "xmltree",
+]
+
+[[package]]
+name = "mapcomposer-conversor"
+version = "0.1.0"
+dependencies = [
+ "mapcomposer-comum",
+ "mapcomposer-isom",
+ "mapcomposer-issprom",
 ]
 
 [[package]]
@@ -2565,7 +2575,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rafaires"
-version = "0.5.5"
+version = "0.6.0"
 dependencies = [
  "base64",
  "eframe",
@@ -2573,8 +2583,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "mapcomposer-comum",
- "mapcomposer-isom",
- "mapcomposer-issprom",
+ "mapcomposer-conversor",
  "rayon",
  "rfd",
  "serde",

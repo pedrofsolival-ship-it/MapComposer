@@ -1,4 +1,4 @@
-# Rafaires, versão 0.5.5
+# Rafaires, versão 0.6.0
 
 Converte a imagem de um mapa de orientação num mapa OCAD, inteira ou só a zona escolhida, e mostra os dois lado a lado. Também converte de seguida todas as imagens de uma pasta.
 
@@ -30,9 +30,27 @@ No fim, a barra de baixo diz o tempo, o erro (píxeis diferentes da imagem, sem 
 | `machico.png` | Sprint, 1:4000 | 495,3 ppp (píxeis por polegada) |
 | `mira-norte.png` | Floresta, 1:7500 | 300 ppp |
 
+Para gravar só as curvas de nível, ligue "Só curvas de nível" nas opções da conversão. O programa lê o mapa todo na mesma, por isso não acaba mais depressa.
+
+## Ajustar a imagem
+
+Carregue em "Ajustar" (A). O ficheiro da imagem nunca muda: os ajustes ficam guardados neste computador e voltam quando abrir a mesma imagem, mesmo com outro nome. "Anular" (Ctrl+Z) desfaz a última alteração e "Repor a original" desfaz todas.
+
+| Para | Como |
+| --- | --- |
+| Pôr a imagem direita | "Endireitar por uma linha" e arraste ao longo de uma linha que devia estar ao alto ou ao baixo, como uma linha de norte. Também pode escrever o ângulo |
+| Corrigir proporções | Escreva a largura em relação à altura. Se o ficheiro disser resoluções diferentes nos dois sentidos, o programa corrige isto sozinho ao abrir |
+| Usar só uma parte | "Desenhar a área" e puxe os lados e os cantos. "Esconder o que fica de fora" mostra só essa parte; nada se apaga |
+| Saber a resolução | "Medir uma distância", arraste entre dois pontos de que saiba a distância e escreva-a, em milímetros no papel ou metros no terreno |
+| Juntar a imagem a um mapa | "Alinhar por pontos" e carregue no mesmo sítio dos dois lados, em dois sítios afastados ou mais |
+
+Rodar em ângulo ou esticar volta a calcular os píxeis, e as linhas ficam um pouco menos nítidas. Os quartos de volta e o recorte não têm esse efeito. Com erros assinalados, a imagem não se pode ajustar: exporte e feche primeiro o relatório.
+
+Ao converter uma pasta, cada imagem leva os ajustes que já lhe tenha feito.
+
 ## Converter uma pasta
 
-1. Carregue em "Converter pasta" e escolha a pasta, ou arraste-a para a janela.
+1. Carregue em "Pasta" e escolha a pasta, ou arraste-a para a janela.
 2. Escolha o tipo de mapa, a escala e o modo, que são iguais para todas as imagens da pasta.
 3. Deixe "Descobrir em cada imagem" ligado, ou desligue-o para indicar a resolução.
 4. Carregue em "Converter". A tabela mostra o andamento de cada mapa; convertem-se dois de cada vez.
@@ -65,6 +83,7 @@ Cada ponto guarda a posição, os símbolos que lá estão, a norma, a escala, a
 | Ação | Como |
 | --- | --- |
 | Selecionar zona, converter | Z, C |
+| Ajustar a imagem, anular | A, Ctrl+Z |
 | Rever mapa | R |
 | Zona seguinte, zona anterior | Espaço, Backspace |
 | Trocar os lados | Segurar X |
@@ -87,7 +106,7 @@ Ao abrir, o programa experimenta até três modos de desenho e escreve o que aco
 
 ## Ainda não faz
 
-Corrigir o mapa (fases seguintes), abrir `.ocd` (use o `.omap` do mesmo mapa) e mostrar os textos do mapa.
+Corrigir o mapa (fases seguintes), ler `.ocd` (ao abrir um, abre o `.omap` com o mesmo nome, se estiver na mesma pasta ou em `detalhes`) e mostrar os textos do mapa.
 
 ## Compilar
 

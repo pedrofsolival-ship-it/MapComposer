@@ -1,38 +1,8 @@
-//! Resolução de uma imagem: a que o ficheiro diz ou, se não a disser, a que se calcula pelas linhas de norte.
+//! Resolução de uma imagem que não a diz: a que se calcula pelas linhas de norte. A do ficheiro lê-se em `leitura`.
 
 use rayon::prelude::*;
 
 use crate::mapa::Imagem;
-
-/// Pontos por polegada escritos num PNG ou num JPEG.
-pub fn escrita(dados: &[u8]) -> Option<f64> {
-    let ppp = if dados.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut i = 8;
-        loop {
-            let bloco = dados.get(i..)?;
-            let tamanho = u32::from_be_bytes(bloco.get(..4)?.try_into().ok()?) as usize;
-            match bloco.get(4..8)? {
-                b"pHYs" => {
-                    let v = bloco.get(8..17)?;
-                    break (v[8] == 1).then(|| u32::from_be_bytes(v[..4].try_into().unwrap()) as f64 * 0.0254)?;
-                }
-                b"IDAT" => return None,
-                _ => i += 12 + tamanho,
-            }
-        }
-    } else {
-        let j = dados.windows(5).take(1024).position(|w| w == b"JFIF\0")?;
-        let v = dados.get(j + 7..j + 10)?;
-        let n = u16::from_be_bytes([v[1], v[2]]) as f64;
-        match v[0] {
-            1 => n,
-            2 => n * 2.54,
-            _ => return None,
-        }
-    };
-    // Muitos programas escrevem 72 ou 96 sem saberem a resolução.
-    (ppp > 100.0 && ppp < 5000.0).then_some((ppp * 10.0).round() / 10.0)
-}
 
 /// Distância, em píxeis, entre as linhas de norte. Só se procuram linhas ao alto, pelo menos três e à mesma distância.
 pub fn passo(i: &Imagem) -> Option<f64> {
@@ -114,13 +84,5 @@ mod testes {
     fn sem_tres_linhas_nao_se_adivinha() {
         assert_eq!(passo(&com_linhas(&[200, 554])), None);
         assert_eq!(passo(&com_linhas(&[200, 554, 1100])), None);
-    }
-
-    #[test]
-    fn a_resolucao_escrita_num_png() {
-        let png = |ppm: u32| [b"\x89PNG\r\n\x1a\n".as_slice(), &9u32.to_be_bytes(), b"pHYs", &ppm.to_be_bytes(), &ppm.to_be_bytes(), &[1], &[0; 4]].concat();
-        assert_eq!(escrita(&png(11811)), Some(300.0));
-        // 72 ppp é o que muitos programas escrevem sem saberem.
-        assert_eq!(escrita(&png(2835)), None);
     }
 }

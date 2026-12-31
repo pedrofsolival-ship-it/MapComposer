@@ -4,6 +4,7 @@ use egui_extras::{Column, TableBuilder};
 use mapcomposer_comum::lote::{Linha, Lote};
 
 use super::*;
+use crate::guardados;
 
 /// Uma conversão só ocupa uma parte do processador: duas ao mesmo tempo acabam mais cedo do que uma a seguir à outra.
 const JUNTOS: usize = 2;
@@ -53,8 +54,15 @@ impl Pasta {
 
 /// Como o resumo distingue conversões que não se substituem umas às outras.
 fn modo(d: &Definicoes) -> String {
-    let modo = if d.rapido { "rapido" } else { "final" };
-    if d.norma == Norma::Sprint { modo.into() } else { format!("{modo}, floresta 1:{}", d.escala) }
+    let modo = format!("{}{}", if d.rapido { "rapido" } else { "final" }, if d.so_curvas { ", so curvas de nivel" } else { "" });
+    if d.norma == Norma::Sprint { modo } else { format!("{modo}, floresta 1:{}", d.escala) }
+}
+
+/// Cada imagem converte-se com o que a pessoa já lhe tinha ajustado: rotação, proporção, recorte e resolução.
+fn com_os_ajustes(d: Definicoes, imagem: &Path, ajustes: Option<&Path>) -> Definicoes {
+    let Some(g) = ajustes.and_then(|p| guardados::ler(p, imagem)) else { return d };
+    let zona = g.recorte_px.map(|r| r.map(|v| v as i32)).map(|[x0, y0, x1, y1]| Retangulo { x0, y0, x1, y1 });
+    Definicoes { ajuste: g.ajuste(), zona, ppp: g.ppp.unwrap_or(d.ppp), ..d }
 }
 
 fn mapas(n: usize) -> String {
@@ -125,7 +133,7 @@ impl Janela {
 
     fn converter_pasta(&mut self, o: &OpcoesDaPasta) {
         let ppp = if o.descobrir { 0.0 } else { self.definicoes.ppp };
-        let definicoes = Definicoes { ppp, zona: None, ..self.definicoes };
+        let definicoes = Definicoes { ppp, zona: None, ajuste: Default::default(), ..self.definicoes };
         match Lote::abrir(&o.caminho, None, &modo(&definicoes), o.repetir) {
             Ok(lote) => {
                 let estados = lote.mapas.iter().map(|m| if m.ja_feito { Estado::JaFeito } else { Estado::Espera }).collect();
@@ -145,6 +153,7 @@ impl Janela {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(500));
+        let ajustes = self.ajustes.as_deref();
         for n in 0..p.estados.len() {
             let Estado::EmCurso(c) = &mut p.estados[n] else { continue };
             let Some(fim) = c.receber() else { continue };
@@ -177,7 +186,8 @@ impl Janela {
         while !p.parada && p.estados.iter().filter(|e| matches!(e, Estado::EmCurso(_))).count() < juntos {
             let Some(n) = p.estados.iter().position(|e| matches!(e, Estado::Espera)) else { break };
             let avisar = ctx.clone();
-            p.estados[n] = match EmCurso::comecar(&p.lote.mapas[n].imagem, p.definicoes, move || avisar.request_repaint()) {
+            let imagem = &p.lote.mapas[n].imagem;
+            p.estados[n] = match EmCurso::comecar(imagem, com_os_ajustes(p.definicoes, imagem, ajustes), move || avisar.request_repaint()) {
                 Ok(c) => Estado::EmCurso(c),
                 Err(e) => Estado::Falhou(e),
             };
@@ -330,7 +340,8 @@ impl Janela {
 }
 
 /// O tipo de mapa, a escala e o modo, cada um numa linha da grelha.
-pub(super) fn campos_da_norma(ui: &mut egui::Ui, d: &mut Definicoes) {
+/// O tipo e a escala do mapa.
+pub(super) fn campos_do_tipo(ui: &mut egui::Ui, d: &mut Definicoes) {
     let r = ui.label("Tipo de mapa");
     egui::ComboBox::from_id_salt("norma").selected_text(d.norma.nome()).width(230.0).show_ui(ui, |ui| {
         for n in Norma::TODAS {
@@ -348,16 +359,23 @@ pub(super) fn campos_da_norma(ui: &mut egui::Ui, d: &mut Definicoes) {
         }
     }).response.labelled_by(r.id);
     ui.end_row();
+}
+
+pub(super) fn campos_da_norma(ui: &mut egui::Ui, d: &mut Definicoes) {
+    campos_do_tipo(ui, d);
     ui.label("Modo");
     ui.horizontal(|ui| {
         ui.radio_value(&mut d.rapido, false, "Final").on_hover_text("O melhor resultado");
         ui.radio_value(&mut d.rapido, true, "Rápido").on_hover_text("Um rascunho, em menos tempo e com um pouco mais de erro");
     });
     ui.end_row();
+    ui.label("Conteúdo");
+    ui.checkbox(&mut d.so_curvas, "Só curvas de nível").on_hover_text("Lê o mapa todo na mesma, mas grava só as curvas de nível (símbolos 101, 102 e 103)");
+    ui.end_row();
 }
 
 pub(super) fn campo_da_resolucao(ui: &mut egui::Ui, ppp: &mut f64) -> egui::Response {
-    ui.add(egui::DragValue::new(ppp).range(50.0..=2400.0).speed(0.5).suffix(" ppp").max_decimals(1)
+    ui.add(egui::DragValue::new(ppp).range(RESOLUCOES).speed(0.5).suffix(" ppp").max_decimals(1)
         .custom_formatter(|v, _| decimal(v, 1)).custom_parser(|t| t.trim().trim_end_matches("ppp").trim().replace(',', ".").parse().ok()))
 }
 

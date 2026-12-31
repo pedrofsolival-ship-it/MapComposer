@@ -24,16 +24,7 @@ pub struct Imagem {
 impl Imagem {
     /// Abre uma imagem; o que for transparente fica com a cor do papel.
     pub fn abrir(caminho: &str) -> Resultado<Self> {
-        let mut leitor = image::ImageReader::open(caminho).map_err(|e| format!("{caminho}: {e}"))?
-            .with_guessed_format().map_err(|e| format!("{caminho}: {e}"))?;
-        leitor.no_limits();
-        let rgba = leitor.decode().map_err(|e| format!("{caminho}: {e}"))?.into_rgba8();
-        let (largura, altura) = (rgba.width() as usize, rgba.height() as usize);
-        let rgb = rgba.pixels().map(|p| {
-            let a = p[3] as u32;
-            [0, 1, 2].map(|i| ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
-        }).collect();
-        Ok(Imagem { largura, altura, rgb })
+        Ok(crate::leitura::abrir(std::path::Path::new(caminho))?.imagem)
     }
 
     pub fn gravar(&self, caminho: &str) -> Resultado<()> {

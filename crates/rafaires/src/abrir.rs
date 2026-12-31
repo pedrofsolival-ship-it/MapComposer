@@ -2,9 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use mapcomposer_comum::ajuste::Ajuste;
 use mapcomposer_comum::cores::Cores;
 use mapcomposer_comum::desenho::{Desenhador, Forma};
+use mapcomposer_comum::leitura::{self, Lida};
 use mapcomposer_comum::geometria::{lados, soma, vezes, Caixa, Ponto};
 use mapcomposer_comum::mapa::Imagem;
 use mapcomposer_comum::omap::{Ficheiro, Resultado, Tipo};
@@ -13,11 +16,13 @@ use mapcomposer_comum::tramas::Trama;
 use rayon::prelude::*;
 use xmltree::Element;
 
+use crate::guardados::{self, Guardado};
 use crate::nomes::nome_em_portugues;
 
 /// Resolução a que ficam guardadas as formas do mapa.
 pub const BASE: f64 = 600.0;
 
+#[derive(Default)]
 pub struct ImagemAberta {
     pub nome: String,
     pub caminho: PathBuf,
@@ -27,6 +32,37 @@ pub struct ImagemAberta {
     pub ppp: Option<f64>,
     /// Se não os disser, a distância em píxeis entre as linhas de norte.
     pub passo: Option<f64>,
+    /// As resoluções que o ficheiro dizia, de lado e de alto, se eram diferentes e a imagem foi esticada.
+    pub esticada: Option<[f64; 2]>,
+    /// O que a pessoa fez à imagem do ficheiro, já aplicado aos níveis.
+    pub ajuste: Ajuste,
+    /// A imagem do ficheiro, se os níveis já não forem os dela.
+    pub original: Option<Arc<Imagem>>,
+    /// O que estava guardado da última vez que se abriu.
+    pub guardado: Option<Guardado>,
+}
+
+impl ImagemAberta {
+    /// Largura e altura da imagem do ficheiro.
+    pub fn lados_da_original(&self) -> [usize; 2] {
+        let i = self.original.as_deref().unwrap_or(&self.niveis[0]);
+        [i.largura, i.altura]
+    }
+
+    /// A mesma imagem com outro ajuste, sempre calculado a partir da do ficheiro.
+    pub fn com_ajuste(&self, ajuste: Ajuste) -> Self {
+        let original = self.original.clone().unwrap_or_else(|| {
+            let i = &self.niveis[0];
+            Arc::new(Imagem { largura: i.largura, altura: i.altura, rgb: i.rgb.clone() })
+        });
+        let nova = ajuste.aplicar(&original);
+        // Direitas, as linhas de norte podem passar a ver-se.
+        let passo = if self.ppp.is_none() { mapcomposer_comum::resolucao::passo(&nova) } else { None };
+        ImagemAberta {
+            nome: self.nome.clone(), caminho: self.caminho.clone(), niveis: niveis(nova), ppp: self.ppp, passo, esticada: self.esticada,
+            ajuste, original: (ajuste != Ajuste::default()).then_some(original), guardado: self.guardado,
+        }
+    }
 }
 
 pub struct ObjetoPronto {
@@ -77,34 +113,19 @@ pub fn e_relatorio(caminho: &Path) -> bool {
     extensao(caminho) == "json"
 }
 
-pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
-    let (inteira, ppp) = ler_imagem(caminho)?;
-    let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&inteira) } else { None };
-    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(inteira), ppp, passo })
+/// Abre a imagem com os ajustes que a pessoa lhe tinha feito, se houver uma pasta onde se guardem.
+pub fn imagem_ajustada(caminho: &Path, ajustes: Option<&Path>) -> Resultado<ImagemAberta> {
+    let i = ImagemAberta { guardado: ajustes.and_then(|p| guardados::ler(p, caminho)), ..imagem(caminho)? };
+    Ok(match i.guardado {
+        Some(g) if g.ajuste() != Ajuste::default() => i.com_ajuste(g.ajuste()),
+        _ => i,
+    })
 }
 
-/// A imagem e a resolução dela, se o ficheiro a disser.
-pub fn ler_imagem(caminho: &Path) -> Resultado<(Imagem, Option<f64>)> {
-    let erro = |e: &dyn std::fmt::Display| format!("Não foi possível abrir a imagem {}.\n{e}", nome(caminho));
-    let dados = std::fs::read(caminho).map_err(|e| erro(&e))?;
-    let ppp = resolucao(&dados);
-    let mut leitor = image::ImageReader::new(std::io::Cursor::new(dados)).with_guessed_format().map_err(|e| erro(&e))?;
-    if !matches!(leitor.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
-        return Err(erro(&"São aceites imagens PNG e JPEG."));
-    }
-    leitor.no_limits();
-    let lida = leitor.decode().map_err(|e| erro(&e))?;
-    let (largura, altura) = (lida.width() as usize, lida.height() as usize);
-    // O que for transparente fica com a cor do papel.
-    let rgb = if lida.color().has_alpha() {
-        lida.into_rgba8().as_raw().par_chunks_exact(4).map(|p| {
-            let a = p[3] as u32;
-            [0, 1, 2].map(|i| ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
-        }).collect()
-    } else {
-        lida.into_rgb8().as_raw().par_chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
-    };
-    Ok((Imagem { largura, altura, rgb }, ppp))
+pub fn imagem(caminho: &Path) -> Resultado<ImagemAberta> {
+    let Lida { imagem, ppp, esticada } = leitura::abrir(caminho)?;
+    let passo = if ppp.is_none() { mapcomposer_comum::resolucao::passo(&imagem) } else { None };
+    Ok(ImagemAberta { nome: nome(caminho), caminho: caminho.into(), niveis: niveis(imagem), ppp, passo, esticada, ..Default::default() })
 }
 
 /// A imagem e as metades sucessivas dela.
@@ -128,40 +149,20 @@ fn metade(i: &Imagem) -> Imagem {
     Imagem { largura, altura, rgb }
 }
 
-/// Pontos por polegada escritos num PNG ou num JPEG.
-fn resolucao(dados: &[u8]) -> Option<f64> {
-    let ppp = if dados.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut i = 8;
-        loop {
-            let bloco = dados.get(i..)?;
-            let tamanho = u32::from_be_bytes(bloco.get(..4)?.try_into().ok()?) as usize;
-            match bloco.get(4..8)? {
-                b"pHYs" => {
-                    let v = bloco.get(8..17)?;
-                    break (v[8] == 1).then(|| u32::from_be_bytes(v[..4].try_into().unwrap()) as f64 * 0.0254)?;
-                }
-                b"IDAT" => return None,
-                _ => i += 12 + tamanho,
-            }
-        }
-    } else {
-        let j = dados.windows(5).take(1024).position(|w| w == b"JFIF\0")?;
-        let v = dados.get(j + 7..j + 10)?;
-        let n = u16::from_be_bytes([v[1], v[2]]) as f64;
-        match v[0] {
-            1 => n,
-            2 => n * 2.54,
-            _ => return None,
-        }
-    };
-    // Muitos programas escrevem 72 ou 96 sem saberem a resolução.
-    (ppp > 100.0 && ppp < 5000.0).then_some((ppp * 10.0).round() / 10.0)
+/// O .omap gravado com o .ocd: ao lado dele ou, nas pastas convertidas, na subpasta dos detalhes.
+fn par_do_ocd(ocd: &Path) -> Option<PathBuf> {
+    let nome = ocd.with_extension("omap").file_name()?.to_owned();
+    let pasta = ocd.parent()?;
+    [pasta.join(&nome), pasta.join("detalhes").join(&nome)].into_iter().find(|c| c.is_file())
 }
 
 pub fn mapa(caminho: &Path) -> Resultado<MapaAberto> {
-    if extensao(caminho) == "ocd" {
-        return Err("Esta versão ainda não abre ficheiros .ocd.\nAbra o ficheiro .omap que o conversor grava com o mesmo nome.".into());
-    }
+    let caminho = &if extensao(caminho) == "ocd" {
+        par_do_ocd(caminho).ok_or("Este programa grava ficheiros .ocd, mas ainda não os lê.\nAbra o .omap do mesmo mapa. Se não o tiver, converta a imagem outra vez \
+            e, ao gravar, escolha também o formato .omap.")?
+    } else {
+        caminho.to_path_buf()
+    };
     let ficheiro = Ficheiro::abrir(caminho)?;
     preparar(&ficheiro, nome(caminho))
 }
@@ -309,6 +310,20 @@ pub(crate) mod testes {
     }
 
     #[test]
+    fn um_ocd_abre_o_omap_que_se_gravou_com_ele() {
+        let pasta = std::env::temp_dir().join(format!("rafaires-par-{}", std::process::id()));
+        std::fs::create_dir_all(pasta.join("detalhes")).unwrap();
+        let ocd = pasta.join("a.ocd");
+        std::fs::write(&ocd, "x").unwrap();
+        assert!(mapa(&ocd).is_err());
+        std::fs::write(pasta.join("detalhes/a.omap"), MAPA).unwrap();
+        assert_eq!(mapa(&ocd).unwrap().nome, "a.omap");
+        std::fs::rename(pasta.join("detalhes/a.omap"), pasta.join("a.omap")).unwrap();
+        assert_eq!(mapa(&ocd).unwrap().objetos.len(), 5);
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+
+    #[test]
     fn os_ficheiros_errados_dao_uma_mensagem() {
         let erro = |nome: &str, dados: &[u8]| {
             let c = std::env::temp_dir().join(format!("rafaires-{}-{nome}", std::process::id()));
@@ -323,20 +338,5 @@ pub(crate) mod testes {
         assert!(erro("a.png", b"\x89PNG\r\n\x1a\n").contains("Não foi possível abrir a imagem"));
         assert!(erro("a.gif", b"GIF89a").contains("PNG e JPEG"));
         assert!(imagem(Path::new("nada.png")).is_err());
-    }
-
-    #[test]
-    fn a_resolucao_vem_do_ficheiro() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend([0; 17]);
-        assert_eq!(resolucao(&png), None);
-        png.extend(b"\0\0\0\x09pHYs");
-        png.extend([0, 0, 0x2e, 0x23, 0, 0, 0x2e, 0x23, 1]);
-        assert_eq!(resolucao(&png), Some(300.0));
-        let jpeg = |unidade: u8, n: u8| [b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01".as_slice(), &[unidade, 0, n, 0, n, 0, 0]].concat();
-        assert_eq!(resolucao(&jpeg(1, 200)), Some(200.0));
-        assert_eq!(resolucao(&jpeg(2, 100)), Some(254.0));
-        assert_eq!(resolucao(&jpeg(1, 72)), None);
-        assert_eq!(resolucao(&jpeg(0, 1)), None);
     }
 }

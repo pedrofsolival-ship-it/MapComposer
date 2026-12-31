@@ -36,32 +36,34 @@ Os pontos e os riscos são desenhados pelo símbolo, e por isso a sua posição 
 
 ## Utilização
 
-```
-pip install -r requirements.txt
-python -m mapcomposer.converter mapa.png mapa.omap --simbolos "ISSprOM 2019_4000.omap" --ppp 500
-```
-
-- `--simbolos`: conjunto de símbolos incluído na instalação do OpenOrienteering Mapper (pasta `symbol sets/4000`).
-- `--ppp`: resolução da imagem, em pontos por polegada. Dela dependem as dimensões do mapa.
-- As imagens com menos de cerca de 420 ppp são ampliadas, e as cores de outras exportações são levadas para as conhecidas. As que não têm correspondência aparecem num aviso.
-- `--recorte X Y LARGURA ALTURA`: converte apenas uma parte da imagem.
-
-Para obter um ficheiro OCAD, abrir o `.omap` no OpenOrienteering Mapper e gravar como "OCAD version 12".
-
-## Conversor em Rust
-
-Faz a conversão completa, sem Python, a partir da imagem original:
+Quem prefere uma janela usa o [Rafaires](crates/rafaires/LEIA-ME.md). Na linha de comandos basta indicar a imagem:
 
 ```
-cargo run --release -- converter --imagem mapa.png --ppp 500 --simbolos "ISSprOM 2019_4000.omap" --saida mapa.omap --tramas tramas.png --comparacao diferencas.png
+cargo run --release -p mapcomposer -- converter --imagem mapa.png
 ```
+
+O mapa fica ao lado da imagem, em `mapa-convertido.ocd`. A resolução é a que o ficheiro diz ou, se não a disser, a que se calcula pelas linhas de norte; o conjunto de símbolos já vem no programa. O que for preciso mudar indica-se:
+
+| Opção | O que é | Por omissão |
+| --- | --- | --- |
+| `--norma sprint` ou `floresta` | ISSprOM ou ISOM | `sprint` |
+| `--escala 10000` | escala do mapa de floresta | `15000` |
+| `--ppp 500` | resolução da imagem | descobre-se |
+| `--modo rapido` | rascunho, em menos tempo | `final` |
+| `--recorte 100,50,800,600` | converte só esta parte: canto, largura e altura, em píxeis | a imagem inteira |
+| `--so curvas` | grava só as curvas de nível (101, 102 e 103) | todos os símbolos |
+| `--saida mapa.omap` | `.ocd` ou `.omap` | `mapa-convertido.ocd` |
+
+São aceites PNG e JPEG. A imagem original nunca é alterada. Se os píxeis não forem quadrados (resoluções diferentes de lado e de alto), a imagem é esticada em memória para ficar com as proporções certas; se o EXIF disser que está deitada, é posta de pé.
+
+## Como converte os mapas de sprint
 
 Se `--saida` acabar em `.ocd`, o mapa fica logo no formato OCAD 12. Um `.omap` já feito passa-se com `exportar --mapa mapa.omap --saida mapa.ocd`.
 
 Primeiro reconhece os símbolos: cada hipótese é desenhada sobre o mapa e fica a que mais o aproxima da imagem. Depois faz o acerto fino, que também se pode usar sozinho num `.omap` já reconhecido:
 
 ```
-cargo run --release -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
+cargo run --release -p mapcomposer -- acertar --mapa mapa.omap --imagem mapa.png --ppp 500 --saida acertado.omap --comparacao diferencas.png
 ```
 
 Desenha o mapa como o programa que fez a imagem, ajusta a posição de cada vértice, corrige símbolos trocados e acrescenta ou retira o que não coincide. Os passos escolhem-se com `--passos`, uma letra por passo:
@@ -81,7 +83,7 @@ A imagem deve ser a original, sem ampliação nem alteração das cores. Com `--
 ### Uma pasta inteira
 
 ```
-cargo run --release -- pasta --pasta "mapas recebidos" --modo rapido
+cargo run --release -p mapcomposer -- pasta --pasta "mapas recebidos" --modo rapido
 ```
 
 Converte, uma a uma, todas as imagens PNG e JPEG da pasta em `.ocd`, na subpasta `convertidos`, com um `resumo.csv` (erro, objetos, tempo e avisos). Só para mapas de sprint (ISSprOM). Uma imagem que falhe não para as outras, e o trabalho pode ser interrompido e retomado: os mapas já convertidos no mesmo modo não se repetem. Um `.ocd` substituído fica guardado em `convertidos/detalhes`.
@@ -91,9 +93,9 @@ Converte, uma a uma, todas as imagens PNG e JPEG da pasta em `.ocd`, na subpasta
 
 A resolução vem do ficheiro ou, se ele não a disser, da distância entre as linhas de norte (30 ou 50 mm), confirmada pelos símbolos. Sem três linhas de norte é preciso indicá-la com `--ppp`. No Windows basta largar a pasta em cima do programa.
 
-## Mapas de floresta (Rust)
+## Mapas de floresta: controlo passo a passo
 
-O programa `mapcomposer-isom` converte a imagem de um mapa de floresta, com símbolos da ISOM 2017-2 (International Specification for Orienteering Maps), num ficheiro `.omap`:
+Para converter, chega `mapcomposer converter --norma floresta`. O programa `mapcomposer-isom` serve para estudar o conversor: os argumentos vão por ordem e escolhem-se os passos do acerto.
 
 ```
 cargo run --release -p mapcomposer-isom -- mapa.png "ISOM 2017-2_15000.omap" 300 7500 saida rrdrzjscapftzjcapfkmptmpl
